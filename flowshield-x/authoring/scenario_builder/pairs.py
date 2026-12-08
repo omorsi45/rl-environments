@@ -95,9 +95,10 @@ class Pair:
         }
 
     def write(self, directory) -> None:
-        root = Path(directory) / self.pair_id
-        self.world_a.write(root / "worldA")
-        self.world_b.write(root / "worldB")
+        root = Path(directory).joinpath(self.pair_id)
+        self.world_a.write(root.joinpath("worldA"))
+        self.world_b.write(root.joinpath("worldB"))
+        root.mkdir(parents=True, exist_ok=True)
         with root.joinpath("pair.json").open("w", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(self.pair_json(), indent=2, sort_keys=True) + "\n")
 
