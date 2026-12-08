@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import sqlite3
 from pathlib import Path
 
 from independent_oracle.business_model import BusinessModel
 from independent_oracle.history_checker import CheckResult, check_log
 from independent_oracle.policy_model import PolicyOracle
+from meridian.constants import INVOCATION_CPU_S, MSG_LIMIT, SCENARIO_CPU_S
 from meridian.runtime import RunResult, run_scenario
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +35,87 @@ def check(obs_path: Path) -> CheckResult:
 def run_and_check(scenario_dir: Path, controller_dir: Path, tmp_path: Path) -> CheckResult:
     """Run `controller_dir` on `scenario_dir`, then check the log: [TEMP-4] to [TEMP-6] and the business outcomes."""
     return check(run(scenario_dir, controller_dir, tmp_path).obs_path)
+
+
+def judged_runner(controller_dir: Path, scenarios: Path, tmp_path_factory):
+    """`judged(sid) -> (RunResult, CheckResult)`: one run and one judgement per scenario, cached by the caller's
+    module-scoped fixture."""
+    cache: dict = {}
+
+    def get(sid: str):
+        if sid not in cache:
+            result = run(scenarios / sid, controller_dir, tmp_path_factory.mktemp(sid))
+            cache[sid] = (result, check(result.obs_path))
+        return cache[sid]
+
+    return get
+
+
+def read_log(result: RunResult) -> list[dict]:
+    """The observation log of a run, one record per line."""
+    return [json.loads(line) for line in Path(result.obs_path).read_text().splitlines()]
+
+
+def assert_passes_within_budget(result: RunResult, outcome: CheckResult) -> None:
+    """The scenario is judged ok, the run completed, and the design budgets hold: under 10% of the scenario CPU,
+    under 10% of the invocation CPU, under 25% of the message limit."""
+    stats = json.loads((Path(result.obs_path).parent / "stats.json").read_text())
+    assert outcome.ok, [(v.kind, v.replica, v.tuple, v.tick, v.expected, v.observed) for v in outcome.violations[:5]]
+    assert stats["status"] == "completed"
+    assert stats["crashes"].get("budget_cpu", 0) == 0
+    assert stats["cpu_seconds"] < 0.10 * SCENARIO_CPU_S, stats["cpu_seconds"]
+    assert stats["max_invocation_cpu_seconds"] < 0.10 * INVOCATION_CPU_S, stats["max_invocation_cpu_seconds"]
+    assert stats["max_invocation_messages"] < 0.25 * MSG_LIMIT, stats["max_invocation_messages"]
+
+
+def checkpoint_commands_of(result: RunResult, prefix: str) -> list[dict]:
+    """The checkpoint commands of a run; every one is a `checkpoint.put` of a key under `prefix`, and there is at
+    least one."""
+    commands = [r for r in read_log(result) if r["k"] == "cmd" and r["op"].startswith("checkpoint.")]
+    assert commands, "the controller records its progress"
+    assert all(r["op"] == "checkpoint.put" and r["args"]["key"].startswith(prefix) for r in commands)
+    return commands
+
+
+def scenario_versions(scenario_dir: Path) -> tuple[dict, list[dict]]:
+    """The scenario and every version of every source record: the initial ones and the scenario's commits."""
+    scenario = json.loads((scenario_dir / "scenario.json").read_text())
+    versions: list[dict] = []
+    con = sqlite3.connect(scenario_dir / "initial" / "state.sqlite")
+    for row in con.execute(
+        "select source, record_id, record_version, committed_at, effective_at, deleted, body from versions"
+    ):
+        versions.append(
+            {
+                "source": row[0],
+                "record_id": row[1],
+                "record_version": row[2],
+                "committed_at": row[3],
+                "effective_at": row[4],
+                "deleted": bool(row[5]),
+                "body": json.loads(row[6]),
+            }
+        )
+    con.close()
+    latest = {}
+    for v in versions:
+        key = (v["source"], v["record_id"])
+        latest[key] = max(latest.get(key, 0), v["record_version"])
+    for commit in sorted(scenario["commits"], key=lambda c: c["tick"]):
+        key = (commit["source"], commit["record_id"])
+        latest[key] = latest.get(key, 0) + 1
+        versions.append(
+            {
+                "source": commit["source"],
+                "record_id": commit["record_id"],
+                "record_version": latest[key],
+                "committed_at": commit["tick"],
+                "effective_at": commit["tick"] if commit["effective_at"] is None else commit["effective_at"],
+                "deleted": commit["deleted"],
+                "body": commit["body"],
+            }
+        )
+    return scenario, versions
 
 
 def sources_stamp() -> str:

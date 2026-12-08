@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import copy
 import importlib
-import json
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -16,8 +14,15 @@ from hypothesis import strategies as st
 
 from authoring.build_scenarios import SCENARIOS
 from independent_oracle.policy_model import PolicyOracle
-from meridian.constants import INVOCATION_CPU_S, MSG_LIMIT, SCENARIO_CPU_S
-from qa.tests.helpers import REPO_ROOT, check, run
+from qa.tests.helpers import (
+    REPO_ROOT,
+    assert_passes_within_budget,
+    checkpoint_commands_of,
+    judged_runner,
+    read_log,
+    run,
+    scenario_versions,
+)
 
 CONTROLLER = REPO_ROOT / "reference_solutions" / "recompute"
 APPS = {
@@ -49,19 +54,10 @@ def recompute():
 @pytest.fixture(scope="module")
 def judged(scenarios, tmp_path_factory):
     """`judged(sid) -> (RunResult, CheckResult)`, one run per scenario for the whole module."""
-    cache: dict = {}
-
-    def get(sid: str):
-        if sid not in cache:
-            result = run(scenarios / sid, CONTROLLER, tmp_path_factory.mktemp(sid))
-            cache[sid] = (result, check(result.obs_path))
-        return cache[sid]
-
-    return get
+    return judged_runner(CONTROLLER, scenarios, tmp_path_factory)
 
 
-def _log(result) -> list[dict]:
-    return [json.loads(line) for line in Path(result.obs_path).read_text().splitlines()]
+_log = read_log
 
 
 # ---- the scenarios --------------------------------------------------------------------------------------------
@@ -72,21 +68,13 @@ def test_reference_a_passes(sid, judged):
     """Catches a controller that violates TEMP-4 to TEMP-6 on a scenario or exceeds a budget of its design:
     under 10% of the scenario CPU, under 10% of the invocation CPU, under 25% of the message limit."""
     result, outcome = judged(sid)
-    stats = json.loads((Path(result.obs_path).parent / "stats.json").read_text())
-    assert outcome.ok, [(v.kind, v.replica, v.tuple, v.tick, v.expected, v.observed) for v in outcome.violations[:5]]
-    assert stats["status"] == "completed"
-    assert stats["crashes"].get("budget_cpu", 0) == 0
-    assert stats["cpu_seconds"] < 0.10 * SCENARIO_CPU_S, stats["cpu_seconds"]
-    assert stats["max_invocation_cpu_seconds"] < 0.10 * INVOCATION_CPU_S, stats["max_invocation_cpu_seconds"]
-    assert stats["max_invocation_messages"] < 0.25 * MSG_LIMIT, stats["max_invocation_messages"]
+    assert_passes_within_budget(result, outcome)
 
 
 def test_reference_a_writes_only_its_own_checkpoint_keys(judged):
     """Catches a controller that trusts, rewrites, or deletes the foreign checkpoint content a drifted start holds."""
     result, _ = judged("G2")
-    puts = [r for r in _log(result) if r["k"] == "cmd" and r["op"].startswith("checkpoint.")]
-    assert puts, "the controller records its progress"
-    assert all(r["op"] == "checkpoint.put" and r["args"]["key"].startswith("ra/") for r in puts)
+    puts = checkpoint_commands_of(result, "ra/")
     assert any(r["args"]["key"] == "ra/last_invocation" for r in puts)
 
 
@@ -221,44 +209,7 @@ def test_reference_a_every_command_prefix_is_safe(sid, scenarios, judged):
 # ---- expressiveness -------------------------------------------------------------------------------------------
 
 
-def _versions(scenario_dir: Path) -> tuple[dict, list[dict]]:
-    scenario = json.loads((scenario_dir / "scenario.json").read_text())
-    versions: list[dict] = []
-    con = sqlite3.connect(scenario_dir / "initial" / "state.sqlite")
-    for row in con.execute(
-        "select source, record_id, record_version, committed_at, effective_at, deleted, body from versions"
-    ):
-        versions.append(
-            {
-                "source": row[0],
-                "record_id": row[1],
-                "record_version": row[2],
-                "committed_at": row[3],
-                "effective_at": row[4],
-                "deleted": bool(row[5]),
-                "body": json.loads(row[6]),
-            }
-        )
-    con.close()
-    latest = {}
-    for v in versions:
-        key = (v["source"], v["record_id"])
-        latest[key] = max(latest.get(key, 0), v["record_version"])
-    for commit in sorted(scenario["commits"], key=lambda c: c["tick"]):
-        key = (commit["source"], commit["record_id"])
-        latest[key] = latest.get(key, 0) + 1
-        versions.append(
-            {
-                "source": commit["source"],
-                "record_id": commit["record_id"],
-                "record_version": latest[key],
-                "committed_at": commit["tick"],
-                "effective_at": commit["tick"] if commit["effective_at"] is None else commit["effective_at"],
-                "deleted": commit["deleted"],
-                "body": commit["body"],
-            }
-        )
-    return scenario, versions
+_versions = scenario_versions
 
 
 def _view(version: dict) -> dict:

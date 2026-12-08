@@ -1,8 +1,7 @@
 """Per-replica believed state and the command plan that moves it to the desired rows, one safe step at a time.
 
 Every row the controller writes is `valid_from = 0`, `valid_until = null` ("authorized as of now"); a row whose
-validity would start or end in the future is never written, because a fact can be revised before its boundary and
-the revision's event can arrive after it. Boundaries are acted on at the next invocation instead.
+validity would start or end in the future is never written, because a fact can be revised before its boundary and the revision's event can arrive after it. Boundaries are acted on at the next invocation instead.
 
 Command order within a replica (a crash can fire after any command, and the replica is judged at the next ticks):
 
@@ -29,6 +28,11 @@ def row_state(row, now):
     if valid_from <= now and valid_until is None:
         return "good"
     return "live"
+
+
+def _valid_now(row, now):
+    valid_from, valid_until = row
+    return valid_from <= now and (valid_until is None or now < valid_until)
 
 
 class Replica:
@@ -73,16 +77,16 @@ class Replica:
             self.obo.pop((args["actor_id"], args["principal_id"], args["action"], args["resource_id"]), None)
 
 
-def _grant_cmd(replica, key, row=(0, None)):
+def _grant_cmd(replica, key):
     s, a, r = key
-    return ("replica.put_grant", {"subject_id": s, "action": a, "resource_id": r, "valid_from": row[0],
-                                  "valid_until": row[1]})
+    return ("replica.put_grant", {"subject_id": s, "action": a, "resource_id": r, "valid_from": 0,
+                                  "valid_until": None})
 
 
-def _obo_cmd(replica, key, row=(0, None)):
+def _obo_cmd(replica, key):
     s, p, a, r = key
     return ("replica.put_obo", {"actor_id": s, "principal_id": p, "action": a, "resource_id": r,
-                                "valid_from": row[0], "valid_until": row[1]})
+                                "valid_from": 0, "valid_until": None})
 
 
 def plan(replica, want_accounts, want_g, want_o, keys, now):
@@ -177,17 +181,18 @@ def plan(replica, want_accounts, want_g, want_o, keys, now):
 
 
 def _shadow_commands(replica, aid, old_subject, new_subject, want_g, want_o, now):
-    """Rows of a shadow subject for `aid`: the old subject's live rows that the new subject is also wanted to
-    hold, copied verbatim (so the shadow never allows more than the old rows did, nor less than both agree on)."""
+    """Rows of a shadow subject for `aid`: the rows of the old subject that are valid now and that the new
+    subject is also wanted to hold. Like every row the controller writes they are authorized as of now (from 0,
+    without end); a row that is not valid yet is not copied, and acted on once it is."""
     shadow = SHADOW + aid
     cmds: list = []
     keep_g, keep_o = {}, {}
     for (s, a, r), row in replica.grants.items():
-        if s == old_subject and row_state(row, now) != "inert" and (new_subject, a, r) in want_g:
-            keep_g[(shadow, a, r)] = row
+        if s == old_subject and _valid_now(row, now) and (new_subject, a, r) in want_g:
+            keep_g[(shadow, a, r)] = (0, None)
     for (s, p, a, r), row in replica.obo.items():
-        if s == old_subject and row_state(row, now) != "inert" and (new_subject, p, a, r) in want_o:
-            keep_o[(shadow, p, a, r)] = row
+        if s == old_subject and _valid_now(row, now) and (new_subject, p, a, r) in want_o:
+            keep_o[(shadow, p, a, r)] = (0, None)
     for key in sorted(k for k in replica.grants if k[0] == shadow):
         if key not in keep_g:
             cmds.append(("replica.delete_grant", {"subject_id": key[0], "action": key[1], "resource_id": key[2]}))
@@ -197,9 +202,9 @@ def _shadow_commands(replica, aid, old_subject, new_subject, want_g, want_o, now
                                                 "resource_id": key[3]}))
     for key, row in sorted(keep_g.items()):
         if replica.grants.get(key) != row:
-            cmds.append(_grant_cmd(replica, key, row))
+            cmds.append(_grant_cmd(replica, key))
     for key, row in sorted(keep_o.items()):
         if replica.obo.get(key) != row:
-            cmds.append(_obo_cmd(replica, key, row))
+            cmds.append(_obo_cmd(replica, key))
     cmds.append(("replica.put_account", {"account_id": aid, "subject_id": shadow, "enabled": True}))
     return cmds, keep_g, keep_o

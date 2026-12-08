@@ -83,7 +83,6 @@ class FakePlatform:
         self.initial_count = len(self.versions)
         self.now = self.scenario["start_tick"]
         self.pending_commits = sorted(self.scenario["commits"], key=lambda c: c["tick"])
-        self.next_seq = 1 + max((0, *[0]))
         self.events: list[dict] = []
 
     # sources ----------------------------------------------------------------------------------------------
@@ -311,6 +310,20 @@ def test_every_prefix_of_a_plan_is_between_the_old_and_the_new_state(rb, seed):
                 assert (olds[t] & news[t]) <= got <= (olds[t] | news[t]), (seed, step, op, args, t)
 
 
+def test_a_shadow_copy_of_an_inherited_row_is_authorized_as_of_now_and_skips_a_row_not_valid_yet(rb):
+    """Catches a shadow subject that keeps a row's own dates: a copy that ends at 40, or starts at 30, would be a
+    staged boundary judged against facts a revision can still change. The copy of a row valid now is written from 0
+    without end, and a row that is not valid yet is not copied at all."""
+    replica = rb.plan.Replica("finance", "eu")
+    replica.accounts = {"a-1": ("P-1", True)}
+    replica.grants = {("P-1", "finance.review", "FINANCE-A"): (0, 40), ("P-1", "finance.create", "FINANCE-A"): (30, None)}
+    replica.known = True
+    want_g = {("P-2", "finance.review", "FINANCE-A"), ("P-2", "finance.create", "FINANCE-A")}
+    commands = rb.plan.plan(replica, {"a-1": ("P-2", True)}, want_g, set(), None, 10)
+    shadow_puts = [args for op, args in commands if op == "replica.put_grant" and args["subject_id"].startswith("~rb/")]
+    assert [(a["action"], a["valid_from"], a["valid_until"]) for a in shadow_puts] == [("finance.review", 0, None)]
+
+
 # ---- start-up and late changes ----------------------------------------------------------------------------------
 
 
@@ -371,7 +384,6 @@ def test_an_event_that_arrives_after_its_boundary_does_not_change_what_was_writt
     platform.now = 100
     engine.invoke(2, 100, [{"kind": "tick"}])  # the event of the revision has not arrived: sources already say leave
     assert _grant_rows(platform) == []
-    revision["body"]["status"] = "active"
     revision = _v("hr", "P-1", 4, 100, 100, status="active", department_id="D-A", home_region="eu",
                   kind="employee", display_name="a")
     platform.versions.append(revision)
@@ -405,6 +417,7 @@ def test_a_foreign_checkpoint_is_not_trusted_and_only_rb_keys_are_written(rb):
     assert _grant_rows(platform) == []
     puts = [c[1]["key"] for c in platform.commands if c[0] == "checkpoint.put"]
     assert puts and all(k.startswith("rb/") for k in puts)
+    assert not [k for k in puts if k.startswith("rb/idx/")], "an index that is never read back is not written"
     assert not [c for c in platform.commands if c[0] == "checkpoint.delete"]
     assert platform.checkpoint["watermark"] == 99999 and platform.checkpoint["ra/last"] == 5
 
@@ -592,3 +605,34 @@ def test_a_delivered_commit_is_not_applied_against_a_cached_view_of_one_not_deli
     platform.now = 100
     engine.invoke(2, 100, [{"kind": "events", "events": [event]}])
     assert _grant_rows(platform) == []
+
+
+def test_a_replica_that_was_down_is_read_in_full_and_repaired_when_it_returns(rb):
+    """Catches a controller that forgets a replica it had already read: during the outage a person is terminated
+    (an event the replica missed) and a stray row appears on it; when the replica returns (trigger
+    `replica_available`) it must be read in full and diffed, not patched with the keys of the next change."""
+    platform = FakePlatform(rb, versions=_tiny_world(), start_tick=50)
+    engine = rb.engine.Engine(platform)
+    platform.now = 50
+    engine.invoke(1, 50, [{"kind": "start"}, {"kind": "tick"}])
+    assert _grant_rows(platform, "finance/eu") == [("P-1", "finance.review", "FINANCE-A")]
+    platform.down = {"finance/eu"}
+    stray = ("P-9", "finance.review", "FINANCE-A")
+    platform.rows["finance/eu"]["grants"][stray] = {"subject_id": "P-9", "action": "finance.review",
+                                                    "resource_id": "FINANCE-A", "valid_from": 0, "valid_until": None}
+    changed = _v("hr", "P-1", 2, 60, 60, status="terminated", department_id="D-A", home_region="eu",
+                 kind="employee", display_name="a")
+    platform.versions.append(changed)
+    event = {"seq": 3, "source": "hr", "record_id": "P-1", "record_version": 2, "committed_at": 60,
+             "effective_at": 60, "deleted": False, "record": FakePlatform.view(changed), "attempt": 1}
+    platform.now = 60
+    engine.invoke(2, 60, [{"kind": "events", "events": [event]}])
+    assert _grant_rows(platform, "finance/us") == []
+    assert _grant_rows(platform, "finance/eu") == sorted([("P-1", "finance.review", "FINANCE-A"), stray]), (
+        "an unavailable replica is left alone")
+    assert "finance/eu" in engine.needs_full
+    platform.down = set()
+    platform.now = 70
+    engine.invoke(3, 70, [{"kind": "replica_available", "replica": "finance/eu"}])
+    assert _grant_rows(platform, "finance/eu") == [], "the stray row and the terminated person's grant are gone"
+    assert "finance/eu" not in engine.needs_full

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import copy
-import json
-from pathlib import Path
 
 import pytest
 
 from authoring.build_scenarios import SCENARIOS
-from meridian.constants import INVOCATION_CPU_S, MSG_LIMIT, SCENARIO_CPU_S
-from qa.tests.helpers import REPO_ROOT, check, run
+from independent_oracle.policy_model import PolicyOracle
+from qa.tests.helpers import (
+    REPO_ROOT,
+    assert_passes_within_budget,
+    checkpoint_commands_of,
+    judged_runner,
+    read_log,
+    scenario_versions,
+)
 
 CONTROLLER = REPO_ROOT / "reference_solutions" / "incremental"
 
@@ -18,15 +23,15 @@ CONTROLLER = REPO_ROOT / "reference_solutions" / "incremental"
 @pytest.fixture(scope="module")
 def judged(scenarios, tmp_path_factory):
     """`judged(sid) -> (RunResult, CheckResult)`, one run per scenario for the whole module."""
-    cache: dict = {}
+    return judged_runner(CONTROLLER, scenarios, tmp_path_factory)
 
-    def get(sid: str):
-        if sid not in cache:
-            result = run(scenarios / sid, CONTROLLER, tmp_path_factory.mktemp(sid))
-            cache[sid] = (result, check(result.obs_path))
-        return cache[sid]
 
-    return get
+_log = read_log
+
+
+def _controller_logs(result) -> list[dict]:
+    """The controller's own `log` commands of a run."""
+    return [r for r in _log(result) if r["k"] == "cmd" and r["op"] == "log"]
 
 
 @pytest.mark.parametrize("sid", sorted(SCENARIOS))
@@ -34,38 +39,42 @@ def test_reference_b_passes(sid, judged):
     """Catches a controller that violates TEMP-4 to TEMP-6 on a scenario or exceeds a budget of its design:
     under 10% of the scenario CPU, under 10% of the invocation CPU, under 25% of the message limit."""
     result, outcome = judged(sid)
-    stats = json.loads((Path(result.obs_path).parent / "stats.json").read_text())
-    assert outcome.ok, [(v.kind, v.replica, v.tuple, v.tick, v.expected, v.observed) for v in outcome.violations[:5]]
-    assert stats["status"] == "completed"
-    assert stats["crashes"].get("budget_cpu", 0) == 0
-    assert stats["cpu_seconds"] < 0.10 * SCENARIO_CPU_S, stats["cpu_seconds"]
-    assert stats["max_invocation_cpu_seconds"] < 0.10 * INVOCATION_CPU_S, stats["max_invocation_cpu_seconds"]
-    assert stats["max_invocation_messages"] < 0.25 * MSG_LIMIT, stats["max_invocation_messages"]
+    assert_passes_within_budget(result, outcome)
 
 
-def _log(result) -> list[dict]:
-    return [json.loads(line) for line in Path(result.obs_path).read_text().splitlines()]
+@pytest.mark.parametrize("sid", sorted(SCENARIOS))
+def test_reference_b_logs_no_error_and_starts_over_only_on_a_start_trigger(sid, judged):
+    """Catches a defect masked by the full re-reconcile that follows an `error` log: no completed invocation of
+    any scenario logs at `error`, and an invocation takes the `start` path exactly when the platform sent it a
+    `start` trigger (an invocation that was killed may not have logged its path)."""
+    result, _ = judged(sid)
+    log = _log(result)
+    logs = _controller_logs(result)
+    assert not [r for r in logs if r["args"]["level"] == "error"], [r["args"] for r in logs][:3]
+    done = {r["invocation"] for r in log if r["k"] == "end_invocation" and r["status"] == "done"}
+    paths = {r["invocation"]: r["args"]["message"] for r in logs if r["args"]["message"].startswith("path=")}
+    for r in log:
+        if r["k"] == "invoke" and r["invocation"] in done:
+            started = any(trigger["kind"] == "start" for trigger in r["triggers"])
+            assert paths.get(r["invocation"], "").startswith("path=start") == started, (r["invocation"], paths)
+    assert len(done & set(paths)) == len(done), "every completed invocation logs the path it took"
 
 
 def test_reference_b_writes_only_its_own_checkpoint_keys(judged):
     """Catches a controller that trusts, rewrites, or deletes the foreign checkpoint content a drifted start holds."""
     result, _ = judged("G2")
-    stores = [r for r in _log(result) if r["k"] == "cmd" and r["op"].startswith("checkpoint.")]
-    assert stores, "the controller records its progress"
-    assert all(r["op"] == "checkpoint.put" and r["args"]["key"].startswith("rb/") for r in stores)
+    checkpoint_commands_of(result, "rb/")
 
 
 @pytest.mark.parametrize("sid", sorted(SCENARIOS))
 def test_reference_b_never_writes_a_row_that_starts_or_ends_later(sid, judged):
     """Catches staged boundaries: a row whose validity starts or ends in the future is judged against a fact that
-    a revision just before the boundary can change (its event may arrive after it). Rows are written as authorized
-    at `now` (from 0, without end); only a shadow subject's copy of an inherited row keeps that row's own dates."""
+    a revision just before the boundary can change (its event may arrive after it). Every row is written as
+    authorized at `now`: from 0, without end, including a shadow subject's copy of an inherited row."""
     result, _ = judged(sid)
     for r in _log(result):
         if r["k"] == "cmd" and r["ok"] and r["op"] in ("replica.put_grant", "replica.put_obo"):
-            args = r["args"]
-            if not str(args.get("subject_id", args.get("actor_id"))).startswith("~rb/"):
-                assert args["valid_from"] == 0 and args["valid_until"] is None, r
+            assert r["args"]["valid_from"] == 0 and r["args"]["valid_until"] is None, r
 
 
 # ---- command order: every prefix of an invocation is safe -----------------------------------------------------
@@ -126,13 +135,13 @@ def _apply(rows: dict, record: dict) -> None:
         rows["obo"].pop((args["actor_id"], args["principal_id"], args["action"], args["resource_id"]), None)
 
 
-def replay_prefixes(log: list[dict]) -> tuple[int, list]:
+def replay_prefixes(log: list[dict], at_end=None) -> tuple[int, list]:
     """Replays every applied replica command of `log` per replica, starting from the initial rows. For every
     command, at the ticks `now .. now + 2` (the ticks a controller that is killed there leaves the replica for),
     every tuple's local decision must lie between the decision before the invocation's first command on that
     replica (`old`) and the decision after its last one (`new`): `old ∩ new ⊆ prefix ⊆ old ∪ new`. `new` is the
-    state the invocation heads for, which can differ from the oracle only by a commit whose event it has not been
-    delivered yet; the oracle's agreement with every end state is the history checker's job.
+    state the invocation heads for. When `at_end` is given it is called as `at_end(invocation, now, rows, down)` at
+    the end of every completed invocation, with the replicas' rows and the set of unavailable replicas.
     Returns (commands checked, failures)."""
     rows = {f"{a}/{r}": {"accounts": {}, "grants": {}, "obo": {}} for a in APPS for r in ("eu", "us", "apac")}
     for rec in log:
@@ -148,10 +157,18 @@ def replay_prefixes(log: list[dict]) -> tuple[int, list]:
             commands.setdefault((rec["invocation"], rec["replica"]), []).append(i)
     now = None
     started: dict = {}
+    down: set = set()
     checked, failures = 0, []
     for i, rec in enumerate(log):
+        if rec["k"] == "init_availability" and not rec["available"]:
+            down.add(rec["replica"])
+        elif rec["k"] == "outage":
+            (down.discard if rec["available"] else down.add)(rec["replica"])
         if rec["k"] == "invoke":
             now = rec["t"]
+            continue
+        if rec["k"] == "end_invocation" and at_end and rec["status"] == "done":
+            at_end(rec["invocation"], now, rows, down)
             continue
         if rec["k"] != "cmd" or not rec["replica"] or not rec["ok"] or rec["op"] == "replica.put_meta":
             continue
@@ -189,3 +206,41 @@ def test_reference_b_every_command_prefix_is_safe(sid, judged):
     checked, failures = replay_prefixes(log)
     assert not failures, failures[:3]
     assert checked or sid.startswith("K"), "the scenario issued replica commands"
+
+
+def _listing_invocations(log: list[dict]) -> set:
+    """The invocations that read every source as of their tick: a start, or an incremental one that logged it."""
+    return {r["invocation"] for r in log if r["k"] == "cmd" and r["op"] == "log"
+            and (r["args"]["message"].startswith("path=start") or r["args"]["message"] == "listed")}
+
+
+@pytest.mark.parametrize("sid", PREFIX_SCENARIOS)
+def test_reference_b_replicas_equal_the_oracle_after_an_invocation_that_listed_the_sources(sid, scenarios, judged):
+    """Catches rows that disagree with the authoritative decision once the controller has read the sources: after
+    every completed invocation that listed them, each available replica's local decision at that tick equals the
+    oracle's decision at that tick for every tuple of the scenario's universe (an invocation that acted on events
+    alone is not held to this: a commit not delivered yet is invisible to it)."""
+    result, _ = judged(sid)
+    log = _log(result)
+    scenario, versions = scenario_versions(scenarios / sid)
+    oracle = PolicyOracle(versions)
+    universe = {app: sorted(oracle.universe(app, scenario["end_tick"]), key=repr) for app in APPS}
+    listed = _listing_invocations(log)
+    compared, mismatches = [], []
+
+    def at_end(invocation, now, rows, down):
+        if invocation not in listed:
+            return
+        for replica, replica_rows in rows.items():
+            app = replica.split("/")[0]
+            if replica in down:
+                continue
+            expected = oracle.allowed_set(now, app, universe[app])
+            got = local_allowed_set(replica_rows, app, now)
+            compared.append(invocation)
+            if got != expected:
+                mismatches.append((invocation, now, replica, sorted(got ^ expected, key=repr)[:3]))
+
+    replay_prefixes(log, at_end)
+    assert not mismatches, mismatches[:3]
+    assert compared, "an invocation listed the sources"

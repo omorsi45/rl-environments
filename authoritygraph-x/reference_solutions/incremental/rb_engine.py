@@ -26,7 +26,6 @@ class Engine:
         self.idx: dict = {name: {} for name in SOURCES}
         self.sched: list = []
         self.sched_set: set = set()
-        self.idx_dirty: set = set()
         self.sched_dirty = False
         self.stale_written = None
         self.broken = True
@@ -69,7 +68,6 @@ class Engine:
             known = self.idx[source].get(view["record_id"], 0)
             if view["record_version"] > known:
                 self.idx[source][view["record_id"]] = view["record_version"]
-                self.idx_dirty.add(source)
 
     def _start(self, now, events):
         lists = {source: self._list(source) for source in SOURCES}
@@ -84,7 +82,6 @@ class Engine:
                 self._schedule_record(source, view)
         self._restore_schedule()
         self._schedule_events(events)
-        self.idx_dirty = set(SOURCES)
         self.sched_dirty = True
         self.needs_full = set(REPLICA_IDS)
         self.pend = {rid: set() for rid in REPLICA_IDS}
@@ -119,7 +116,6 @@ class Engine:
             source = event["source"]
             if source in self.idx and event["record_version"] > self.idx[source].get(event["record_id"], 0):
                 self.idx[source][event["record_id"]] = event["record_version"]
-                self.idx_dirty.add(source)
                 hint = True
         self._schedule_events(events)
         due, timed = self._pop_due()
@@ -131,6 +127,7 @@ class Engine:
                 hint = hint or bool(self._diff(source, lists[source]))
         if not hint:
             return
+        self.client.log("info", "listed")
         changes: list = []
         for source in SOURCES:
             if source not in lists:
@@ -204,9 +201,6 @@ class Engine:
 
     def _persist(self, invocation):
         put = self.client.command
-        for source in sorted(self.idx_dirty):
-            put("checkpoint.put", key=f"{CKPT}idx/{source}", value=self.idx[source])
-        self.idx_dirty = set()
         if self.sched_dirty:
             put("checkpoint.put", key=CKPT + "sched", value=[list(e) for e in sorted(self.sched)])
             self.sched_dirty = False
@@ -226,9 +220,11 @@ class Engine:
             events = [e for t in triggers if t["kind"] == "events" for e in t["events"]]
             if self.broken or any(t["kind"] == "start" for t in triggers):
                 self.broken = True
+                self.client.log("info", "path=start")
                 self._start(now, events)
                 self.broken = False
             else:
+                self.client.log("info", "path=incremental")
                 self._incremental(now, triggers)
             for trigger in triggers:
                 if trigger["kind"] == "replica_available":
