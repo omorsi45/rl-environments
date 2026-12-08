@@ -18,7 +18,7 @@ variable {E : Engine}
 
 /-! ### Abstract step facts -/
 
-theorem step_committed {a : Abs} {o : Op} {r : Receipt}
+private theorem step_committed {a : Abs} {o : Op} {r : Receipt}
     (h : (a.step o).1 = .committed r) :
     ∃ t, o = .commit t ∧ findReceipt (receipts a.log) t.id = none ∧
       r = ⟨a.log.length + 1, t.id, digest t⟩ ∧ (a.step o).2.log = a.log ++ [t] := by
@@ -35,7 +35,7 @@ theorem step_committed {a : Abs} {o : Op} {r : Receipt}
   | compact c => simp only [Abs.step] at h; split at h <;> simp at h
   | audit => simp [Abs.step] at h
 
-theorem step_receipts {a : Abs} {o : Op} {rs : List Receipt}
+private theorem step_receipts {a : Abs} {o : Op} {rs : List Receipt}
     (h : (a.step o).1 = .receipts rs) : o = .audit ∧ rs = receipts a.log := by
   cases o with
   | commit t =>
@@ -50,7 +50,7 @@ theorem step_receipts {a : Abs} {o : Op} {rs : List Receipt}
   | compact c => simp only [Abs.step] at h; split at h <;> simp at h
   | audit => simp [Abs.step] at h; exact ⟨rfl, h.symm⟩
 
-theorem step_snapshotted {a : Abs} {o : Op} {s : Nat}
+private theorem step_snapshotted {a : Abs} {o : Op} {s : Nat}
     (h : (a.step o).1 = .snapshotted s) : o = .snapshot ∧ s = a.log.length := by
   cases o with
   | commit t =>
@@ -65,7 +65,7 @@ theorem step_snapshotted {a : Abs} {o : Op} {s : Nat}
   | compact c => simp only [Abs.step] at h; split at h <;> simp at h
   | audit => simp [Abs.step] at h
 
-theorem step_snapshot_pin (a : Abs) : a.log.length ∈ (a.step .snapshot).2.pins := by
+private theorem step_snapshot_pin (a : Abs) : a.log.length ∈ (a.step .snapshot).2.pins := by
   simp only [Abs.step]
   split
   · rename_i hc
@@ -78,18 +78,18 @@ section Translate
 
 variable {h : List Event} {res : List Bool}
 
-theorem zip_get_of_get (hl : res.length = h.length) {i : Nat} {e : Event} (he : h[i]? = some e) :
+private theorem zip_get_of_get (hl : res.length = h.length) {i : Nat} {e : Event} (he : h[i]? = some e) :
     ∃ b, (h.zip res)[i]? = some (e, b) := by
   have hi : i < h.length := (List.getElem?_eq_some_iff.1 he).1
   have hr : i < res.length := by omega
   exact ⟨res[i], by rw [zip_getElem?_of_length hl, he]; simp [List.getElem?_eq_getElem hr]⟩
 
-theorem get_of_zip_get {i : Nat} {e : Event} {b : Bool} (hz : (h.zip res)[i]? = some (e, b)) :
+private theorem get_of_zip_get {i : Nat} {e : Event} {b : Bool} (hz : (h.zip res)[i]? = some (e, b)) :
     h[i]? = some e := by
   simp only [List.getElem?_zip_eq_some] at hz
   exact hz.1
 
-theorem resps_op (hl : res.length = h.length)
+private theorem resps_op (hl : res.length = h.length)
     (hr : resps E h = (Abs.init.run (h.zip res)).1) {i : Nat} {o : Op}
     (hi : h[i]? = some (.op o)) :
     (resps E h)[i]? = some (some ((absAt Abs.init (h.zip res) i).step o).1) ∧
@@ -101,7 +101,7 @@ theorem resps_op (hl : res.length = h.length)
   · rw [absAt_succ_of hz]
     rfl
 
-theorem resp_some_at (hl : res.length = h.length)
+private theorem resp_some_at (hl : res.length = h.length)
     (hr : resps E h = (Abs.init.run (h.zip res)).1) {i : Nat} {x : Resp}
     (hx : (resps E h)[i]? = some (some x)) :
     ∃ o, h[i]? = some (.op o) ∧ ((absAt Abs.init (h.zip res) i).step o).1 = x ∧
@@ -125,7 +125,7 @@ theorem resp_some_at (hl : res.length = h.length)
 
 end Translate
 
-theorem step_readAt_pinned {a : Abs} {s : Nat} (k : Key) (hp : s ∈ a.pins) :
+private theorem step_readAt_pinned {a : Abs} {s : Nat} (k : Key) (hp : s ∈ a.pins) :
     (a.step (.readAt s k)).1 = .value (lookup (materialize (a.log.take s)) k) := by
   simp [Abs.step, Abs.available, hp]
 
