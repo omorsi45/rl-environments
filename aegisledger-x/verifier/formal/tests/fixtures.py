@@ -598,6 +598,12 @@ def engine_a_submission() -> Path:
                   REPO / "reference_solutions" / "common", dest=_fixture_path("engine-a-submission"))
 
 
+def engine_b_submission() -> Path:
+    """Engine B as a submission: `snapshot_oriented` merged with `common`, in a fresh directory."""
+    return merged(REPO / "reference_solutions" / "snapshot_oriented",
+                  REPO / "reference_solutions" / "common", dest=_fixture_path("engine-b-submission"))
+
+
 def submission_with(base: Path, name: str, edit) -> Path:
     """Copy the submission `base` to `$AEGIS_BUILD/fixtures/<name>-<uuid>`, call `edit(copy)` (which
     raises on a missing anchor) and return the copy."""
