@@ -1,8 +1,8 @@
 """Import independence check (Global Constraints of the plan).
 
 ``scan_imports`` walks every ``.py`` file under a repository root, resolves absolute imports with
-``ast`` and applies the five independence rules. Relative imports are not resolved: by construction
-they stay inside their own package.
+``ast`` and applies the five independence rules. Relative imports are resolved against the importing
+file's package, so ``from .. import policy_model`` is checked as ``independent_oracle.policy_model``.
 """
 
 import ast
@@ -39,14 +39,35 @@ def _hits(name: str, prefix: str) -> bool:
     return name == prefix or name.startswith(prefix + ".")
 
 
-def _imports(tree: ast.AST):
-    """Yield (lineno, module, candidates): `candidates` adds `module.name` for `from module import name`."""
+def _package_of(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """Package path of the file at `parts` (relative to the root); `src/` is the import root."""
+    package = parts[:-1]
+    return package[1:] if package[:1] == ("src",) else package
+
+
+def _imports(tree: ast.AST, package: tuple[str, ...]):
+    """Yield (lineno, module, candidates): `candidates` adds `module.name` for `from module import name`.
+
+    Relative imports are resolved against `package`: level 1 is the package itself and each further
+    level strips one trailing component. An import that climbs above the root is skipped.
+    """
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield node.lineno, alias.name, [alias.name]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            yield node.lineno, node.module, [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                base: list[str] = []
+            elif node.level - 1 > len(package):
+                continue
+            else:
+                base = list(package[: len(package) - (node.level - 1)])
+            if node.module:
+                base += node.module.split(".")
+            module = ".".join(base) or "." * node.level
+            prefix = ".".join(base)
+            names = [f"{prefix}.{a.name}" if prefix else a.name for a in node.names]
+            yield node.lineno, module, ([prefix] if prefix else []) + names
 
 
 def _own_names(directory: Path) -> frozenset[str]:
@@ -92,7 +113,7 @@ def scan_imports(root: Path) -> list[Violation]:
         elif _under(parts, CONTROLLER):
             closed_pkg = "controller"
         own = _own_names(path.parent) if closed_pkg else frozenset()
-        for lineno, module, candidates in _imports(tree):
+        for lineno, module, candidates in _imports(tree, _package_of(parts)):
 
             def add(rule: str, name: str) -> None:
                 found.append(Violation(rel.as_posix(), lineno, name, rule))
@@ -167,6 +188,18 @@ def test_independence_rules_hold():
             "history-checker-independent",
             "independent_oracle.business_model",
         ),
+        (
+            "src/independent_oracle/history_checker/a.py",
+            "from .. import policy_model\n",
+            "history-checker-independent",
+            "independent_oracle.policy_model",
+        ),
+        (
+            "src/independent_oracle/history_checker/a.py",
+            "from ..business_model import x\n",
+            "history-checker-independent",
+            "independent_oracle.business_model",
+        ),
         ("src/meridian/a.py", "import verifier.bundle\n", "meridian-independent", "verifier.bundle"),
         ("src/meridian/a.py", "from authoring import incident\n", "meridian-independent", "authoring"),
         (
@@ -195,6 +228,7 @@ def test_independence_rules_hold():
             "independent_oracle",
         ),
         ("reference_solutions/incremental/a.py", "import pytest\n", "closed-world", "pytest"),
+        ("controller/a.py", "from .. import x\n", "closed-world", ".."),
         ("controller/a.py", "import meridian.constants\n", "closed-world", "meridian.constants"),
         (
             "controller/a.py",
@@ -214,6 +248,7 @@ def test_scanner_flags_each_forbidden_import(tmp_path, rel, source, rule, module
     [
         {"src/independent_oracle/a.py": "import json\nfrom independent_oracle import b\nfrom . import c\n"},
         {"src/independent_oracle/history_checker/a.py": "from independent_oracle import events\n"},
+        {"src/independent_oracle/history_checker/a.py": "from .checker import x\nfrom . import b\n"},
         {
             "src/meridian/a.py": (
                 "import sqlite3\nfrom meridian import constants\nfrom independent_oracle import history_checker\n"
