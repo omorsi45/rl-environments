@@ -49,7 +49,7 @@ with a `lean-toolchain` file, such as `specification/`.
 | `make test-behavioral` | Runs the behavioral verifier's tests, including the full suite on engine A and on the three mutants (slow, about 25 minutes) |
 | `make test-fast` | All four test targets without the tests marked `slow` (about 1 minute) |
 | `make test` | `test-spec`, `test-python`, `test-oracle`, `test-behavioral` |
-| `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build` (warnings do not fail it, so a `sorry` still yields a binary; set `AEGIS_WFAIL=1` to add `--wfail`); runs no policy scan, so it is not the grading build by itself; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide |
+| `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build` (warnings do not fail it, so a `sorry` still yields a binary; set `AEGIS_WFAIL=1` to add `--wfail`); runs no policy scan, so it is not the grading build by itself; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide. Set `AEGIS_KEEP_LAKE=1` (exactly `1`; authoring only, never the grading path) to carry the previous build's `.lake` over so Lean rebuilds only what changed. Engine A needs the shared proof lemmas: `sh scripts/build_solution.sh reference_solutions/journal_oriented reference_solutions/common` |
 
 Later tasks add more targets.
 

@@ -4,7 +4,7 @@
 Merges the trusted specification tree with the editable files of a solver's
 submission (and optional author-supplied overlays) into a clean build directory.
 
-    assemble.py --trusted <dir> --submission <dir> [--overlay <dir> ...] --out <dir>
+    assemble.py --trusted <dir> --submission <dir> [--overlay <dir> ...] [--keep-lake] --out <dir>
 
 Rules:
   * --out must be a strict descendant of $AEGIS_BUILD after realpath on both,
@@ -26,6 +26,12 @@ Rules:
     place with os.replace after the old output was renamed aside; if the move
     fails the old output is restored, so a failure never leaves a half-assembled
     output and never loses the previous one.
+  * --keep-lake (authoring only, for incremental builds): once the staged tree is
+    fully written, an existing <out>/.lake directory (a real directory, never a
+    link) is moved into it just before the swap, and moved back on any failure.
+    Without the option the old `.lake` goes away with the old output. The trusted
+    tree's own `.lake` is never copied in either mode. The grading path never
+    passes the option.
   * <out>/assembly.json records {"copied", "ignored", "overlaid"} (sorted,
     relative, POSIX separators). "copied" lists allowed files taken from the
     submission, "overlaid" allowed files taken from overlays (whether or not they
@@ -197,7 +203,30 @@ def remove_path(path):
             pass
 
 
-def assemble(trusted, submission, overlays, out):
+def take_lake(out_real, staging):
+    """Move the old output's `.lake` into `staging`; return (old, new) paths, or None.
+
+    Only a real directory is moved: a link named `.lake` is left to go away with the old
+    output. The staged tree never has a `.lake` of its own (the trusted one is not copied).
+    """
+    old = os.path.join(out_real, ".lake")
+    if os.path.islink(old) or not os.path.isdir(old):
+        return None
+    new = os.path.join(staging, ".lake")
+    os.rename(old, new)
+    return old, new
+
+
+def give_back_lake(kept):
+    """Undo take_lake after a failure (best effort: the original error is what matters)."""
+    old, new = kept
+    try:
+        os.rename(new, old)
+    except OSError:
+        pass
+
+
+def assemble(trusted, submission, overlays, out, keep_lake=False):
     out_real = resolve_out(out)
 
     inputs = [("trusted", trusted), ("submission", submission)]
@@ -246,16 +275,22 @@ def assemble(trusted, submission, overlays, out):
             os.path.join(staging, "assembly.json"),
             (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"),
         )
-        aside = None
-        if os.path.lexists(out_real):
-            # Keep the old output until the new one is in place.
-            aside = os.path.join(parent, ".assemble-old-" + uuid.uuid4().hex)
-            os.rename(out_real, aside)
+        kept = take_lake(out_real, staging) if keep_lake else None
         try:
-            os.replace(staging, out_real)
+            aside = None
+            if os.path.lexists(out_real):
+                # Keep the old output until the new one is in place.
+                aside = os.path.join(parent, ".assemble-old-" + uuid.uuid4().hex)
+                os.rename(out_real, aside)
+            try:
+                os.replace(staging, out_real)
+            except BaseException:
+                if aside is not None:
+                    os.rename(aside, out_real)
+                raise
         except BaseException:
-            if aside is not None:
-                os.rename(aside, out_real)
+            if kept is not None:
+                give_back_lake(kept)
             raise
         if aside is not None:
             remove_path(aside)
@@ -275,10 +310,15 @@ def main(argv=None):
         default=[],
         help="author-supplied overlay tree (repeatable; later overlays win)",
     )
+    parser.add_argument(
+        "--keep-lake",
+        action="store_true",
+        help="authoring only: carry the previous output's .lake over into the new output",
+    )
     parser.add_argument("--out", required=True, help="output directory under $AEGIS_BUILD")
     args = parser.parse_args(argv)
     try:
-        assemble(args.trusted, args.submission, args.overlay, args.out)
+        assemble(args.trusted, args.submission, args.overlay, args.out, args.keep_lake)
     except Refused as err:
         print("assemble.py: refused: %s" % err, file=sys.stderr)
         return EXIT_REFUSED

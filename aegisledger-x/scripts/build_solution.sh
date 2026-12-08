@@ -5,8 +5,10 @@
 # any overlays, which win over the solution) into $AEGIS_BUILD/<name>, then
 # runs `lake build` there (with `--wfail` only when AEGIS_WFAIL=1, for authoring:
 # grading builds tolerate warnings so a solver's `sorry` or lint warning does not
-# cost the binary; `sorry` is caught later by the axiom audit). On success the last stdout line is the
-# absolute path of the built `aegis` binary. All other output (assembler
+# cost the binary; `sorry` is caught later by the axiom audit). With AEGIS_KEEP_LAKE=1 (exactly
+# that value; authoring only) the previous build's `.lake` is carried over into the new
+# assembly, so Lean rebuilds only what changed; the grading path never passes it. On
+# success the last stdout line is the absolute path of the built `aegis` binary. All other output (assembler
 # messages, lake output) goes to stderr. Exit status is non-zero on any failure
 # (2 for a refused argument or path).
 #
@@ -72,6 +74,9 @@ for abs in $overlay_args; do
     set -- "$@" --overlay "$abs"
 done
 IFS=$oldifs
+if [ "${AEGIS_KEEP_LAKE:-}" = "1" ]; then
+    set -- "$@" --keep-lake
+fi
 set -- "$@" --out "$out"
 
 python "$AEGIS_REPO/verifier/formal/assemble.py" "$@" >&2 || fail "assembly failed" "$?"

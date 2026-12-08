@@ -516,7 +516,7 @@ def stub_lake(tmp_path):
 
 
 def run_build(args, env_extra=None, stub=None):
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k != "AEGIS_KEEP_LAKE"}
     if stub is not None:
         # env.sh only prepends elan and venv when missing from PATH; under make they
         # are already there, so the stub in front of them stays first.
@@ -604,3 +604,184 @@ def test_failed_replace_restores_the_old_output(tmp_path, trusted, out_dir, monk
     assert (out_dir / "keep.txt").read_text() == "keep"
     assert not (out_dir / "assembly.json").exists()
     assert build_listing() == before  # no staging or aside directory left
+
+
+# --keep-lake: authoring-only incremental builds. The previous output's `.lake` moves into the
+# new tree just before the swap; the trusted tree's own `.lake` is never copied in either mode.
+
+
+def make_trusted_with_lake(tmp_path):
+    fake = tmp_path / "trusted"
+    write(fake, "Aegis/Spec/Abstract.lean", "-- spec\n")
+    write(fake, "lakefile.toml", "name = 'x'\n")
+    write(fake, ".lake/build/trusted-junk.olean", "junk")
+    return fake
+
+
+def seed_old_output(out_dir):
+    out_dir.mkdir(parents=True)
+    (out_dir / "stale.txt").write_text("old")
+    marker = out_dir / ".lake" / "marker"
+    marker.parent.mkdir()
+    marker.write_text("kept")
+    return marker
+
+
+def test_keep_lake_preserves_the_previous_lake_dir(tmp_path, out_dir):
+    fake = make_trusted_with_lake(tmp_path)
+    marker = seed_old_output(out_dir)
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl.lean", "-- mine\n")
+    result = run_assemble(
+        ["--trusted", fake, "--submission", sub, "--keep-lake", "--out", out_dir]
+    )
+    assert result.returncode == 0, result.stderr
+    assert marker.read_text() == "kept"
+    assert not (out_dir / "stale.txt").exists()  # everything else is replaced
+    assert not (out_dir / ".lake/build/trusted-junk.olean").exists()
+    assert (out_dir / "Aegis/Impl.lean").read_text() == "-- mine\n"
+    assert (out_dir / "assembly.json").exists()
+    assert not [n for n in build_listing() if n.startswith(".assemble-")]  # no staging or aside left
+
+
+def test_without_keep_lake_the_previous_lake_dir_is_dropped(tmp_path, out_dir):
+    fake = make_trusted_with_lake(tmp_path)
+    marker = seed_old_output(out_dir)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    result = run_assemble(["--trusted", fake, "--submission", sub, "--out", out_dir])
+    assert result.returncode == 0, result.stderr
+    assert not marker.exists()
+    assert not (out_dir / ".lake").exists()
+
+
+def test_keep_lake_without_a_previous_output_is_a_plain_assembly(tmp_path, out_dir):
+    fake = make_trusted_with_lake(tmp_path)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    result = run_assemble(
+        ["--trusted", fake, "--submission", sub, "--keep-lake", "--out", out_dir]
+    )
+    assert result.returncode == 0, result.stderr
+    assert not (out_dir / ".lake").exists()  # the trusted .lake is not copied either
+
+
+def test_keep_lake_never_copies_the_trusted_lake_dir(tmp_path, out_dir):
+    fake = make_trusted_with_lake(tmp_path)
+    marker = seed_old_output(out_dir)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    assert run_assemble(
+        ["--trusted", fake, "--submission", sub, "--keep-lake", "--out", out_dir]
+    ).returncode == 0
+    assert sorted(p.name for p in (out_dir / ".lake").iterdir()) == ["marker"]
+    assert marker.read_text() == "kept"
+
+
+def test_keep_lake_ignores_a_symlinked_lake_dir(tmp_path, out_dir):
+    fake = make_trusted_with_lake(tmp_path)
+    out_dir.mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "marker").write_text("outside")
+    os.symlink(elsewhere, out_dir / ".lake", target_is_directory=True)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    result = run_assemble(
+        ["--trusted", fake, "--submission", sub, "--keep-lake", "--out", out_dir]
+    )
+    assert result.returncode == 0, result.stderr
+    assert not (out_dir / ".lake").exists()
+    assert (elsewhere / "marker").read_text() == "outside"
+
+
+def test_failed_replace_with_keep_lake_restores_output_and_lake(
+    tmp_path, out_dir, monkeypatch, capsys
+):
+    module = load_assemble()
+    fake = make_trusted_with_lake(tmp_path)
+    marker = seed_old_output(out_dir)
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl.lean", "-- mine\n")
+    before = build_listing()
+
+    def boom(*args, **kwargs):
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(module.os, "replace", boom)
+    code = module.main(
+        ["--trusted", str(fake), "--submission", str(sub), "--keep-lake", "--out", str(out_dir)]
+    )
+    assert code == 1, capsys.readouterr().err
+    assert (out_dir / "stale.txt").read_text() == "old"
+    assert marker.read_text() == "kept"
+    assert not (out_dir / "assembly.json").exists()
+    assert build_listing() == before  # no staging or aside directory left
+
+
+def test_failure_before_the_swap_with_keep_lake_leaves_the_lake_dir(
+    tmp_path, out_dir, monkeypatch, capsys
+):
+    module = load_assemble()
+    fake = make_trusted_with_lake(tmp_path)
+    marker = seed_old_output(out_dir)
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl.lean", "-- mine\n")
+    before = build_listing()
+
+    def boom(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(module, "write_file", boom)
+    code = module.main(
+        ["--trusted", str(fake), "--submission", str(sub), "--keep-lake", "--out", str(out_dir)]
+    )
+    assert code == 1, capsys.readouterr().err
+    assert marker.read_text() == "kept"
+    assert build_listing() == before
+
+
+def test_failed_move_aside_with_keep_lake_restores_the_lake_dir(
+    tmp_path, out_dir, monkeypatch, capsys
+):
+    """The lake dir is already in the staged tree when moving the old output aside fails."""
+    module = load_assemble()
+    fake = make_trusted_with_lake(tmp_path)
+    marker = seed_old_output(out_dir)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    before = build_listing()
+    real_rename = os.rename
+
+    def flaky(src, dst, *args, **kwargs):
+        if os.fspath(src) == str(out_dir.resolve()):
+            raise OSError(errno.EIO, "I/O error")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(module.os, "rename", flaky)
+    code = module.main(
+        ["--trusted", str(fake), "--submission", str(sub), "--keep-lake", "--out", str(out_dir)]
+    )
+    assert code == 1, capsys.readouterr().err
+    assert marker.read_text() == "kept"
+    assert (out_dir / "stale.txt").read_text() == "old"
+    assert build_listing() == before
+
+
+def test_build_script_keep_lake_only_when_env_is_exactly_one(tmp_path, stub_lake):
+    name = "bs-" + uuid.uuid4().hex[:8]
+    sol = tmp_path / name
+    write(sol, "Aegis/Impl.lean")
+    out = aegis_build() / name
+    marker = out / ".lake" / "marker"
+    try:
+        assert run_build([sol], stub=stub_lake).returncode == 0
+        for value, survives in (("1", True), ("0", False), ("true", False), ("", False), (None, False)):
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("kept")
+            env_extra = {} if value is None else {"AEGIS_KEEP_LAKE": value}
+            result = run_build([sol], env_extra=env_extra, stub=stub_lake)
+            assert result.returncode == 0, result.stderr
+            assert marker.exists() == survives, value
+    finally:
+        shutil.rmtree(out, ignore_errors=True)

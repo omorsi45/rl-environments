@@ -22,9 +22,13 @@ def _require_build_dir():
 
 @pytest.fixture(scope="session")
 def engine_a_bin() -> Path:
-    """Compiled engine A (reference_solutions/journal_oriented), built once per session."""
+    """Compiled engine A (journal_oriented plus the `common` proof overlay), built once per session."""
     _require_build_dir()
-    return builds.build(_REPO_ROOT / "reference_solutions" / "journal_oriented", name="oracle_engine_a")
+    return builds.build(
+        _REPO_ROOT / "reference_solutions" / "journal_oriented",
+        _REPO_ROOT / "reference_solutions" / "common",
+        name="oracle_engine_a",
+    )
 
 
 @pytest.fixture(scope="session")
