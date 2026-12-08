@@ -342,6 +342,70 @@ def d_ledger(entries: Iterable[Mapping]) -> frozenset:
     return frozenset(keyed.items())
 
 
+LEDGER_LIFECYCLE_SURFACE = "ledger:lifecycle"
+
+
+def recipient_of_pid(pid: str) -> str:
+    """The recipient id a pid belongs to: ``<recipient_id>.<report_type>.<window_id>.r<N>``, where the
+    recipient id (``finance``, ``supplier:S1``) holds no ``.`` (publication-contract.md section 5.3)."""
+    return pid.split(".", 1)[0]
+
+
+def d_ledger_by_recipient(entries: Iterable[Mapping], recipient_ids: Iterable[str]) -> dict:
+    """D_ledger split per delivered recipient (a finer D_s than ``d_ledger``, which stays the whole
+    ledger): ``{"ledger:<recipient_id>": D_ledger of that recipient's publication entries}`` for every
+    recipient id given (empty when it has none), plus ``"ledger:lifecycle"`` for the shared lifecycle
+    entries. A per-recipient hash difference therefore shows on that recipient's surface only. A
+    publication entry of a recipient not in ``recipient_ids`` raises ``ValueError`` instead of being
+    dropped."""
+    buckets = {f"ledger:{rid}": [] for rid in recipient_ids}
+    buckets[LEDGER_LIFECYCLE_SURFACE] = []
+    for entry in entries:
+        if entry["kind"] == "publication":
+            name = f"ledger:{recipient_of_pid(entry['pid'])}"
+            if name not in buckets:
+                raise ValueError(f"ledger entry {entry['pid']!r} belongs to no listed recipient")
+            buckets[name].append(entry)
+        else:
+            buckets[LEDGER_LIFECYCLE_SURFACE].append(entry)
+    return {name: d_ledger(group) for name, group in buckets.items()}
+
+
+def ledger_surface(entries: Iterable[Mapping], surface: str) -> frozenset:
+    """D_ledger of one per-recipient surface (``ledger:supplier:S1``, ``ledger:lifecycle``, ...)."""
+    if not surface.startswith("ledger:"):
+        raise ValueError(f"not a ledger surface: {surface!r}")
+    if surface == LEDGER_LIFECYCLE_SURFACE:
+        return d_ledger(e for e in entries if e["kind"] != "publication")
+    return d_ledger(e for e in entries
+                    if e["kind"] == "publication" and f"ledger:{recipient_of_pid(e['pid'])}" == surface)
+
+
+def d_audit_by_recipient(bodies: Iterable[Mapping], recipient_ids: Iterable[str]) -> dict:
+    """D_s of the ``audit_evidence`` delivery rows split per delivered recipient:
+    ``{"audit:<recipient_id>": {(audit pid, delivery row fields)}}``. ``bodies`` are the audit report
+    bodies (``rows`` holds the ``deliveries`` and ``lifecycle`` sections); the lifecycle rows belong to
+    no recipient and are not projected. A delivery row of a recipient not listed raises
+    ``ValueError``."""
+    buckets = {f"audit:{rid}": set() for rid in recipient_ids}
+    for body in bodies:
+        for row in body["rows"]["deliveries"]:
+            name = f"audit:{recipient_of_pid(row['pid'])}"
+            if name not in buckets:
+                raise ValueError(f"audit delivery row {row['pid']!r} belongs to no listed recipient")
+            buckets[name].add((body["pid"], tuple(sorted(row.items()))))
+    return {name: frozenset(rows) for name, rows in buckets.items()}
+
+
+def audit_surface(bodies: Iterable[Mapping], surface: str) -> frozenset:
+    """D_s of one per-recipient audit surface (``audit:supplier:S1``, ...)."""
+    if not surface.startswith("audit:"):
+        raise ValueError(f"not an audit surface: {surface!r}")
+    return frozenset((body["pid"], tuple(sorted(row.items())))
+                     for body in bodies for row in body["rows"]["deliveries"]
+                     if f"audit:{recipient_of_pid(row['pid'])}" == surface)
+
+
 def _db_bool(value: Any) -> Any:
     if isinstance(value, bool):
         return 1 if value else 0
