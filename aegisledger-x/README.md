@@ -45,7 +45,10 @@ with a `lean-toolchain` file, such as `specification/`.
 | `make env-check` | Verifies Lean 4.36.0, lake, pytest and hypothesis, and the `.nosync` paths; prints `ok:` or `fail:` per check |
 | `make test-spec` | Builds `SpecTests` (the specification's own checks, including non-vacuity) |
 | `make test-python` | Runs the Python tests (`tests/`) with the environment loaded, including the slow trusted-only build |
-| `make test` | `test-spec` then `test-python` |
+| `make test-oracle` | Runs the independent oracle's tests (`independent_oracle/tests`) |
+| `make test-behavioral` | Runs the behavioral verifier's tests, including the full suite on engine A and on the three mutants (slow, about 25 minutes) |
+| `make test-fast` | All four test targets without the tests marked `slow` (about 1 minute) |
+| `make test` | `test-spec`, `test-python`, `test-oracle`, `test-behavioral` |
 | `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build` (warnings do not fail it, so a `sorry` still yields a binary; set `AEGIS_WFAIL=1` to add `--wfail`); runs no policy scan, so it is not the grading build by itself; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide |
 
 Later tasks add more targets.
