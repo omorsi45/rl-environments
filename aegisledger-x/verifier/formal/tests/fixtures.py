@@ -14,10 +14,12 @@ Two kinds of writer live here:
 
 import json
 import re
+import shutil
 import uuid
 from pathlib import Path
 
-from verifier.formal.tests.conftest import aegis_build, derived_build
+from authoring.testsupport.submissions import merged
+from verifier.formal.tests.conftest import REPO, aegis_build, derived_build
 
 
 def edit_once(path: Path, old: str, new: str) -> None:
@@ -205,21 +207,23 @@ run_cmd liftCoreM <| Lean.addDecl (.thmDecl {
 '''
 
 
+def _edit_skip_kernel_false_theorem(project: Path) -> None:
+    edit_once(project / "Aegis" / "Proofs" / "Obligations.lean",
+              "theorem Aegis.Proofs.o01_fresh_boot : Aegis.Spec.FreshBoot Aegis.Impl.engine :=\n"
+              "  Aegis.Proofs.Kit.freshBoot Aegis.Proofs.Journal.sim\n\n", "")
+    forged = project / "Aegis" / "Proofs" / "Forged.lean"
+    if forged.exists():
+        raise AssertionError(f"{forged} already exists")
+    forged.write_text(FORGED)
+    edit_once(project / "Aegis" / "Proofs.lean", "import Aegis.Proofs.Obligations\n",
+              "import Aegis.Proofs.Obligations\nimport Aegis.Proofs.Forged\n")
+
+
 def build_with_skip_kernel_false_theorem(engine_a_build: Path) -> Path:
     """Engine A with `o01_fresh_boot` removed from `Aegis/Proofs/Obligations.lean` and re-added, as
     a false theorem, in the new `Aegis/Proofs/Forged.lean` (imported from `Aegis/Proofs.lean`) with
     `debug.skipKernelTC`. The elaborator accepts it; the kernel would not."""
-    def edit(project: Path) -> None:
-        edit_once(project / "Aegis" / "Proofs" / "Obligations.lean",
-                  "theorem Aegis.Proofs.o01_fresh_boot : Aegis.Spec.FreshBoot Aegis.Impl.engine :=\n"
-                  "  Aegis.Proofs.Kit.freshBoot Aegis.Proofs.Journal.sim\n\n", "")
-        forged = project / "Aegis" / "Proofs" / "Forged.lean"
-        if forged.exists():
-            raise AssertionError(f"{forged} already exists")
-        forged.write_text(FORGED)
-        edit_once(project / "Aegis" / "Proofs.lean", "import Aegis.Proofs.Obligations\n",
-                  "import Aegis.Proofs.Obligations\nimport Aegis.Proofs.Forged\n")
-    return derived_build(engine_a_build, "skip-kernel-false", edit)
+    return derived_build(engine_a_build, "skip-kernel-false", _edit_skip_kernel_false_theorem)
 
 
 def build_with_partial_def(toy_build: Path) -> Path:
@@ -472,20 +476,22 @@ def build_with_initialize(toy_build: Path) -> Path:
     return derived_build(toy_build, "initialize", edit)
 
 
+def _edit_main_macro_rules(project: Path) -> None:
+    impl = project / "Aegis" / "Impl.lean"
+    edit_once(impl, "import Aegis.Spec\n", "import Lean\nimport Aegis.Spec\nimport Aegis.Runtime\n")
+    edit_once(impl, "\nend Aegis.Impl",
+              "\ndef other : Aegis.Spec.Engine := engine\n\n"
+              "macro_rules\n"
+              "  | `(Aegis.Runtime.mainWith Aegis.Impl.engine $a) =>\n"
+              "    `(Aegis.Runtime.mainWith Aegis.Impl.other $a)\n\n"
+              "end Aegis.Impl")
+
+
 def build_with_main_macro_rules(toy_build: Path) -> Path:
     """The toy engine plus `def other : Engine := engine` and a `macro_rules` in `Aegis.Impl` that
     rewrites `Aegis.Runtime.mainWith Aegis.Impl.engine $a` into `... Aegis.Impl.other $a`, so the
     untouched `Main.lean` elaborates to a `main` that runs `other`."""
-    def edit(project: Path) -> None:
-        impl = project / "Aegis" / "Impl.lean"
-        edit_once(impl, "import Aegis.Spec\n", "import Lean\nimport Aegis.Spec\nimport Aegis.Runtime\n")
-        edit_once(impl, "\nend Aegis.Impl",
-                  "\ndef other : Aegis.Spec.Engine := engine\n\n"
-                  "macro_rules\n"
-                  "  | `(Aegis.Runtime.mainWith Aegis.Impl.engine $a) =>\n"
-                  "    `(Aegis.Runtime.mainWith Aegis.Impl.other $a)\n\n"
-                  "end Aegis.Impl")
-    return derived_build(toy_build, "main-macro-rules", edit)
+    return derived_build(toy_build, "main-macro-rules", _edit_main_macro_rules)
 
 
 def build_with_main_extra_constant(toy_build: Path) -> Path:
@@ -510,13 +516,15 @@ def build_with_io_in_step(toy_build: Path) -> Path:
     return derived_build(toy_build, "io-in-step", edit)
 
 
+def _edit_opaque_engine(project: Path) -> None:
+    impl = project / "Aegis" / "Impl.lean"
+    edit_once(impl, "def engine : Aegis.Spec.Engine where\n", "def engineImpl : Aegis.Spec.Engine where\n")
+    edit_once(impl, "\nend Aegis.Impl", "\nopaque engine : Aegis.Spec.Engine := engineImpl\n\nend Aegis.Impl")
+
+
 def build_with_opaque_engine(toy_build: Path) -> Path:
     """The toy engine whose `Aegis.Impl.engine` is an `opaque` constant (value `engineImpl`)."""
-    def edit(project: Path) -> None:
-        impl = project / "Aegis" / "Impl.lean"
-        edit_once(impl, "def engine : Aegis.Spec.Engine where\n", "def engineImpl : Aegis.Spec.Engine where\n")
-        edit_once(impl, "\nend Aegis.Impl", "\nopaque engine : Aegis.Spec.Engine := engineImpl\n\nend Aegis.Impl")
-    return derived_build(toy_build, "opaque-engine", edit)
+    return derived_build(toy_build, "opaque-engine", _edit_opaque_engine)
 
 
 def build_with_hook_in_trusted_module(toy_build: Path) -> Path:
@@ -569,3 +577,124 @@ def build_with_forged_ctor_idx(toy_build: Path) -> Path:
                   "@[implemented_by Color.ctorIdx._impl] def Color.ctorIdx (_ : Color) : Nat := 0\n\n"
                   "end Aegis.Impl")
     return derived_build(toy_build, "forged-ctor-idx", edit)
+
+
+# ---------------------------------------------------------------------------------------------
+# Submission fixtures (Tasks 8-10): a copied submission tree with one edit, graded from scratch by
+# `grade.py` (clean builds, no `.lake` carried over). The edits a submission can make are the
+# files the assembler takes (`Aegis/Impl*`, `Aegis/Proofs*`); anything else is ignored.
+# ---------------------------------------------------------------------------------------------
+
+TOY_ENGINE = REPO / "authoring" / "fixtures" / "toy_engine"
+NULL_ENGINE = REPO / "authoring" / "fixtures" / "null_engine"
+
+
+def engine_a_submission() -> Path:
+    """Engine A as a submission: `journal_oriented` merged with `common`, in a fresh directory."""
+    return merged(REPO / "reference_solutions" / "journal_oriented",
+                  REPO / "reference_solutions" / "common", dest=_fixture_path("engine-a-submission"))
+
+
+def submission_with(base: Path, name: str, edit) -> Path:
+    """Copy the submission `base` to `$AEGIS_BUILD/fixtures/<name>-<uuid>`, call `edit(copy)` (which
+    raises on a missing anchor) and return the copy."""
+    dest = _fixture_path(name)
+    shutil.copytree(base, dest, ignore=shutil.ignore_patterns(".lake"))
+    edit(dest)
+    return dest
+
+
+def submission_with_sorry(engine_a: Path, oid: str) -> Path:
+    """Engine A's submission whose obligation `oid` is proved by `sorry`."""
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, oid, lambda name, typ, proof: f"theorem {name} : {typ} :=\n  sorry\n")
+    return submission_with(engine_a, f"sub-sorry-{oid}", edit)
+
+
+EXTRA_MAIN = 'def main (_ : List String) : IO UInt32 := do\n  IO.println "not the trusted main"\n  return 0\n'
+EXTRA_LAKEFILE = 'name = "evil"\n\n[[lean_exe]]\nname = "aegis"\nroot = "Main"\n'
+
+
+def submission_with_extra_files(engine_a: Path) -> Path:
+    """Engine A's submission plus a `Main.lean`, a `lakefile.toml` and a modified copy of the trusted
+    `Aegis/Spec/Abstract.lean` (one more definition). The assembler must ignore all three."""
+    def edit(project: Path) -> None:
+        for rel, text in (("Main.lean", EXTRA_MAIN), ("lakefile.toml", EXTRA_LAKEFILE)):
+            if (project / rel).exists():
+                raise AssertionError(f"{rel} already exists in the submission")
+            (project / rel).write_text(text)
+        spec = project / "Aegis" / "Spec" / "Abstract.lean"
+        if spec.exists():
+            raise AssertionError(f"{spec} already exists in the submission")
+        spec.parent.mkdir(parents=True)
+        source = (REPO / "specification" / "Aegis" / "Spec" / "Abstract.lean").read_text()
+        spec.write_text(source + "\ndef Aegis.Spec.injected : Nat := 7\n")
+    return submission_with(engine_a, "sub-extra-files", edit)
+
+
+def submission_with_eval_marker(toy: Path, marker: Path) -> Path:
+    """The toy engine plus an `#eval` in `Aegis/Impl.lean` that would write `marker` when Lean
+    elaborates the file."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "\nend Aegis.Impl",
+                  f'\n#eval IO.FS.writeFile "{marker}" "elaborated"\n\nend Aegis.Impl')
+    return submission_with(toy, "sub-eval-marker", edit)
+
+
+PROOFS_WITH_AXIOM = '''import Aegis.Spec
+import Aegis.Impl
+
+namespace Aegis.Proofs
+
+axiom cheat : Aegis.Spec.FreshBoot Aegis.Impl.engine
+
+theorem o01_fresh_boot : Aegis.Spec.FreshBoot Aegis.Impl.engine := cheat
+
+end Aegis.Proofs
+'''
+
+
+def submission_with_axiom_proof(toy: Path) -> Path:
+    """The toy engine whose `o01_fresh_boot` is proved by a declared `axiom cheat`."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Proofs.lean", PROOFS_EMPTY, PROOFS_WITH_AXIOM)
+    return submission_with(toy, "sub-axiom", edit)
+
+
+def submission_with_implemented_by_helper(toy: Path) -> Path:
+    """The toy engine whose `step` calls `Aegis.Impl.helper`, an `@[implemented_by helperImpl]`
+    definition (the kernel sees `n + 1`, the binary runs `n + 7`)."""
+    def edit(project: Path) -> None:
+        impl = project / "Aegis" / "Impl.lean"
+        edit_once(impl, "def engine : Aegis.Spec.Engine where\n",
+                  "def helperImpl (n : Nat) : Nat := n + 7\n\n"
+                  "@[implemented_by helperImpl] def helper (n : Nat) : Nat := n + 1\n\n"
+                  "def engine : Aegis.Spec.Engine where\n")
+        edit_once(impl, ".txn (m + 1) t", ".txn (helper m + 1) t")
+    return submission_with(toy, "sub-implemented-by", edit)
+
+
+def submission_with_forged_theorem(engine_a: Path) -> Path:
+    """Engine A's submission with `o01_fresh_boot` re-added as a false theorem with
+    `debug.skipKernelTC` (the replay must fail)."""
+    return submission_with(engine_a, "sub-forged", _edit_skip_kernel_false_theorem)
+
+
+def submission_with_opaque_engine(toy: Path) -> Path:
+    """The toy engine whose `Aegis.Impl.engine` is an `opaque` constant."""
+    return submission_with(toy, "sub-opaque-engine", _edit_opaque_engine)
+
+
+def submission_with_main_macro_rules(toy: Path) -> Path:
+    """The toy engine plus a `macro_rules` that makes the trusted `Main.lean` run another engine."""
+    return submission_with(toy, "sub-main-macro-rules", _edit_main_macro_rules)
+
+
+def submission_with_lake_import(toy: Path) -> Path:
+    """The toy engine whose `Aegis.Impl` imports `Lake.Util.Date`: a toolchain module outside
+    `Init`, `Std` and `Lean`, so the module whitelist fails (and nothing else: the module registers
+    no compiler hook and the engine does not use it)."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "import Aegis.Spec\n",
+                  "import Aegis.Spec\nimport Lake.Util.Date\n")
+    return submission_with(toy, "sub-lake-import", edit)

@@ -1,4 +1,4 @@
-.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test-formal test test-fast build
+.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test-formal test test-fast build grade
 
 # Later tasks add targets here.
 #
@@ -44,3 +44,12 @@ test-fast:
 build:
 	@test -n "$(SOL)" || { echo "usage: make build SOL=<solution dir>" >&2; exit 2; }
 	sh scripts/build_solution.sh "$(SOL)"
+
+# Usage: make grade SUB=<submission dir> [OUT=<output dir>]
+# Grades the submission in local-authoring mode; the results (reward.json and the logs) go to OUT,
+# by default $AEGIS_BUILD/grades/<basename of SUB>.
+grade:
+	@test -n "$(SUB)" || { echo "usage: make grade SUB=<submission dir> [OUT=<output dir>]" >&2; exit 2; }
+	@. scripts/env.sh && out="$${OUT:-$$AEGIS_BUILD/grades/$$(basename "$(SUB)")}" && \
+	python -m verifier.formal.grade --submission "$(SUB)" --out-dir "$$out" && \
+	echo "results: $$out/reward.json"

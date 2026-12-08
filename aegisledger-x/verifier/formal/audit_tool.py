@@ -91,10 +91,12 @@ def _ignored(rel: Path) -> bool:
     return any(fnmatch.fnmatchcase(rel.name, pattern) for pattern in IGNORED_FILE_PATTERNS)
 
 
-def spec_hash(spec_dir) -> str:
+def spec_hash(spec_dir, exclude=None) -> str:
     """SHA-256 (hex) over the sorted relative paths and contents of every file under `spec_dir`,
     skipping `.lake` directories and the litter patterns above. Each file contributes its posix
-    relative path, a NUL, the decimal content length, a NUL and the content.
+    relative path, a NUL, the decimal content length, a NUL and the content. `exclude`, when given,
+    is a predicate on the posix relative path of a file: files it accepts are left out (the grader
+    uses it to hash only the trusted files of an assembled project).
 
     How grading uses it: the grader hashes the trusted files of the assembled copy (the tree it
     is about to build) BEFORE the build and compares that hash with the one recorded in the
@@ -105,6 +107,8 @@ def spec_hash(spec_dir) -> str:
     for path in root.rglob("*"):
         rel = path.relative_to(root)
         if _ignored(rel) or not path.is_file():
+            continue
+        if exclude is not None and exclude(rel.as_posix()):
             continue
         files.append((rel.as_posix(), path))
     files.sort(key=lambda item: item[0])
@@ -163,6 +167,21 @@ def run_tool(binary, *args, timeout=RUN_TIMEOUT_SECONDS) -> str:
     return result.stdout
 
 
+def audit_command(project, fingerprint, obligations, out, binary=None) -> list:
+    """The argument vector of `aegis-audit audit` (what `audit` runs). The grader runs it itself, so
+    it can apply its own environment, user and timeout; run it with `tool_env()` or an environment
+    without `LEAN_SYSROOT` and `LEAN_PATH`."""
+    exe = _binary(binary)
+    return [str(exe), "audit", "--sysroot", sysroot(), "--project", str(Path(project).resolve()),
+            "--fingerprint", str(fingerprint), "--obligations", str(obligations), "--out", str(out)]
+
+
+def tool_env() -> dict:
+    """The environment `audit` gives the tool (the caller's, without `AEGIS_KEEP_LAKE`,
+    `LEAN_SYSROOT` and `LEAN_PATH`)."""
+    return _tool_env()
+
+
 def audit(project, fingerprint, obligations, out, timeout=RUN_TIMEOUT_SECONDS, binary=None) -> dict:
     """Audit the built submission at `project`: load its `Aegis` and `Main` modules, check the
     module whitelist and the equality of the trusted modules with `fingerprint`, replay every
@@ -177,9 +196,7 @@ def audit(project, fingerprint, obligations, out, timeout=RUN_TIMEOUT_SECONDS, b
     out = Path(out)
     # a stale result must never be read as this run's, whatever happens to the tool
     out.unlink(missing_ok=True)
-    command = [str(exe), "audit", "--sysroot", sysroot(), "--project", str(Path(project).resolve()),
-               "--fingerprint", str(fingerprint), "--obligations", str(obligations),
-               "--out", str(out)]
+    command = audit_command(project, fingerprint, obligations, out, binary=exe)
     try:
         result = subprocess.run(command, capture_output=True, text=True, env=_tool_env(),
                                 timeout=timeout)

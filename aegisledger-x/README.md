@@ -47,8 +47,10 @@ with a `lean-toolchain` file, such as `specification/`.
 | `make test-python` | Runs the Python tests (`tests/`) with the environment loaded, including the slow trusted-only build |
 | `make test-oracle` | Runs the independent oracle's tests (`independent_oracle/tests`) |
 | `make test-behavioral` | Runs the behavioral verifier's tests, including the full suite on engine A and on the three mutants (slow, about 25 minutes) |
-| `make test-fast` | All four test targets without the tests marked `slow` (about 1 minute) |
-| `make test` | `test-spec`, `test-python`, `test-oracle`, `test-behavioral` |
+| `make test-formal` | Runs the formal verifier's tests (`verifier/formal`): policy scanners, audit tool, grader |
+| `make test-fast` | All five test targets without the tests marked `slow` (about 1 minute) |
+| `make test` | `test-spec`, `test-python`, `test-oracle`, `test-behavioral`, `test-formal` |
+| `make grade SUB=<dir> [OUT=<dir>]` | Grades a submission in local-authoring mode (see Grading below); results in `OUT`, by default `$AEGIS_BUILD/grades/<basename of SUB>` |
 | `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build` (warnings do not fail it, so a `sorry` still yields a binary; set `AEGIS_WFAIL=1` to add `--wfail`); runs no policy scan, so it is not the grading build by itself; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide. Set `AEGIS_KEEP_LAKE=1` (exactly `1`; authoring only, never the grading path) to carry the previous build's `.lake` over so Lean rebuilds only what changed. Engine A needs the shared proof lemmas: `sh scripts/build_solution.sh reference_solutions/journal_oriented reference_solutions/common` |
 
 Later tasks add more targets.
@@ -87,3 +89,49 @@ without resolving the default `Aegis` root (which imports the missing `Aegis.Imp
 ## Engine A's proofs
 
 Engine A (`reference_solutions/journal_oriented`, with the `reference_solutions/common` overlay) carries closed proofs of all 17 obligations in `Aegis/Proofs/Obligations.lean` (`Aegis/Proofs.lean` only imports it), under the names listed in `specification/obligations.json`. The graded tree holds no `#guard`, `#guard_msgs` or other `#`-command beyond `#check` and `#print`, so it passes the policy scan (`python -m verifier.formal.policy_scan <assembled project>`). The `#guard` sanity checks of engine A against the abstract model live in the authoring-only overlay `reference_solutions/journal_oriented_checks` (its `Aegis/Proofs.lean` imports `Aegis.Proofs.Obligations` and `Aegis.Proofs.Sanity`); build them with `AEGIS_WFAIL=1 sh scripts/build_solution.sh reference_solutions/journal_oriented reference_solutions/common reference_solutions/journal_oriented_checks`. Never grade with that overlay. Build and check the graded tree with `. scripts/env.sh && AEGIS_WFAIL=1 sh scripts/build_solution.sh reference_solutions/journal_oriented reference_solutions/common` (add `AEGIS_KEEP_LAKE=1` for incremental authoring builds; warnings are errors, so a `sorry` fails the build). The independent check is `python -m pytest tests/test_reference_a_proofs.py -q --basetemp=$AEGIS_BUILD/pytest-p3` (marked `slow`): it rebuilds engine A into a unique build directory, generates a `Check.lean` that restates every obligation as `example : <Prop> Aegis.Impl.engine := @<theorem>` from the JSON, and asserts that Lean accepts it and that each theorem's axioms are a subset of `propext`, `Classical.choice` and `Quot.sound`. The same file holds negative controls (a theorem paired with the wrong Prop, and a missing theorem), which must make the harness fail.
+
+## Grading
+
+`verifier/formal/grade.py` grades one submission (a directory with the solver's `Aegis/` tree)
+end to end:
+
+```sh
+. scripts/env.sh
+python -m verifier.formal.grade --submission <dir> --out-dir <dir> [--fingerprint PATH] [--budget-seconds N]
+# or: make grade SUB=<dir> [OUT=<dir>]
+```
+
+Engine A as a submission is the merged tree of `reference_solutions/journal_oriented` and
+`reference_solutions/common` (`authoring/testsupport/submissions.py`, `merged`). Steps, in order:
+assemble the trusted `specification/` with the submission's `Aegis/Impl*` and `Aegis/Proofs*` files
+into a fresh `$AEGIS_BUILD/grade-<id>/project` (everything else in the submission is ignored and
+listed in `assembly.json`); check the hash of the copy's trusted files against the fingerprint's
+`spec_hash`; the policy scan of the solver files (a violation stops the grade, nothing is built);
+`lake build` with a clean environment; the audit (`aegis-audit audit`); the behavioral suite, only
+when the audit gates `modules_ok`, `trusted_equal`, `replay_ok`, `engine_ok`, `main_ok` and
+`dependency_ok` all hold. Without `--fingerprint` the grader builds and fingerprints
+`specification/` itself under `$AEGIS_BUILD/trusted-ref/` (rebuilt when the specification, the
+toolchain or the audit tool changes).
+
+Outputs in `--out-dir`: `reward.json`, `reward.txt`, `grade-log.json` (every step's command, exit
+code, duration and the first 4000 characters of its output), `build.log`, `audit.json`,
+`behavioral.json`, `policy.json`, `assembly.json`. `reward.json` fields:
+
+| Field | Meaning |
+|---|---|
+| `reward` | 1 iff `policy_ok`, `build_ok`, `audit_ok`, every behavioral case passed, and no resource timeout or infrastructure error; else 0 |
+| `policy_ok` | the policy check passed (null with the test-only `--skip-policy`) |
+| `build_ok` | the build succeeded (null when it did not run) |
+| `audit_ok` | the audit's `ok`: all six gates and all 17 obligations (null when it did not run) |
+| `obligations_proven` | obligations the audit counted (present, the exact statement, axioms within `propext`, `Classical.choice`, `Quot.sound`, and a successful kernel replay) |
+| `refinement_proven` | the same for o03-o06 |
+| `o01` .. `o17` | per obligation: counted |
+| `behavioral_passed`, `behavioral_total`, `behavioral_infrastructure_failures` | from the behavioral results (null when the suite did not run) |
+| `defect_claimed`, `defect_witness_valid` | `Aegis.Proofs.defect_witness` exists; the audit found it valid (null without an audit) |
+| `seconds` | wall time of the grade |
+| `untrusted_local` | true for a local-authoring grade (author-controlled submissions only) |
+| `resource_timeout` | a build or audit timeout, a replay `deep_recursion`, or a behavioral `resource:`/`timeout:` failure (a solver failure, separable in calibration) |
+| `infrastructure_error` | a verifier-side fault (the audit tool crashed, the trusted-file hash differs, the behavioral runner failed): not a solver failure |
+
+Exit status: 0 when `reward.json` was written, 2 when the grader refused to run (nothing is
+written), 1 when the grader itself failed.
