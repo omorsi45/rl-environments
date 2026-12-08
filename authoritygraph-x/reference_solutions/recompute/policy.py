@@ -1,14 +1,14 @@
 """The authorization policy as replica rows: `desired_rows(snapshot, now)`.
 
 Pure: no I/O, no clock. `snapshot` maps each source name to the list of record views `sources.list` returned at
-`now` (current state), and may hold `snapshot["history"] = {source: {record_id: [version views]}}` from
-`sources.history` for the records whose pending future-dated versions matter (`hr`, `services`, `policies`).
+`now` (the current state [SRC-1]; future-dated versions are not part of it and are not looked for).
 
 The result is `{replica: {"accounts": {account_id: row}, "grants": {(subject, action, resource): row},
-"obo": {(actor, principal, action, resource): row}}}` for all 12 replicas. A grants or obo row carries the first
-run of ticks, from `now` on, in which its tuple is authorized: a row authorized now starts at the earliest tick
-from which the sources show it continuously authorized (0 when nothing time-limited bounds it) and ends at the
-earliest known future tick at which it stops being authorized; a row authorized only later starts at that tick.
+"obo": {(actor, principal, action, resource): row}}}` for all 12 replicas. A row exists exactly for the tuples
+authorized at `now`; it never ends (`valid_until` is null) because a boundary that lies ahead is not trusted: a fact
+can be revised just before it, and the event can arrive after it. The controller sees every change at its next
+invocation, and every change is a flip with a propagation window. `valid_from` is the earliest tick from which the
+row has been continuously authorized, when a time-limited fact (an exception or a delegation) bounds it, else 0.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ ACTIONS = {
 }
 REGIONS = ("eu", "us", "apac")
 ACTION_APP = {action: app for app, actions in ACTIONS.items() for action in actions}
-TIMED_SOURCES = ("hr", "services", "policies")
 _VERSION_FIELDS = ("record_id", "record_version", "committed_at", "effective_at", "deleted")
 
 
@@ -33,75 +32,12 @@ def _body(view: dict) -> dict:
     return {key: value for key, value in view.items() if key not in _VERSION_FIELDS}
 
 
-def _as_version(view: dict) -> dict:
-    return {
-        "record_version": view["record_version"],
-        "committed_at": view["committed_at"],
-        "effective_at": view["effective_at"],
-        "deleted": bool(view.get("deleted", False)),
-        "body": _body(view),
-    }
-
-
-class _Versions:
-    """Every known version of every record of one source; `at(t)` resolves the current state rule [SRC-1]."""
-
-    def __init__(self, snapshot: dict, source: str) -> None:
-        history = snapshot.get("history", {}).get(source, {})
-        by_id: dict[str, list[dict]] = {}
-        for view in snapshot.get(source, []):
-            if view["record_id"] not in history:
-                by_id[view["record_id"]] = [_as_version(view)]
-        for record_id, views in history.items():
-            by_id[record_id] = sorted((_as_version(v) for v in views), key=lambda v: v["record_version"])
-        self.by_id = by_id
-        self._memo: dict[int, dict[str, dict]] = {}
-
-    def at(self, t: int) -> dict[str, dict]:
-        """`record_id -> version` for the records that exist at `t`."""
-        if t not in self._memo:
-            out: dict[str, dict] = {}
-            for record_id, versions in self.by_id.items():
-                for version in reversed(versions):
-                    if version["effective_at"] <= t:
-                        if not version["deleted"]:
-                            out[record_id] = version
-                        break
-            self._memo[t] = out
-        return self._memo[t]
-
-    def pending(self, now: int) -> dict[str, list[int]]:
-        """`record_id -> effective ticks after now` of versions that are higher than the record's current one."""
-        current = {}
-        for record_id, versions in self.by_id.items():
-            current[record_id] = 0
-            for version in reversed(versions):
-                if version["effective_at"] <= now:
-                    current[record_id] = version["record_version"]
-                    break
-        out: dict[str, list[int]] = {}
-        for record_id, versions in self.by_id.items():
-            ticks = [
-                v["effective_at"]
-                for v in versions
-                if v["effective_at"] > now and v["record_version"] > current[record_id]
-            ]
-            if ticks:
-                out[record_id] = sorted(set(ticks))
-        return out
-
-
-def pending_future(snapshot: dict, now: int) -> dict[str, list[str]]:
-    """The ids, per timed source, that have a future-dated version still to take effect."""
-    return {
-        source: sorted(_Versions(snapshot, source).pending(now)) for source in TIMED_SOURCES
-    }
-
-
 class _World:
     def __init__(self, snapshot: dict, now: int) -> None:
         self.now = now
-        self.versions = {source: _Versions(snapshot, source) for source in TIMED_SOURCES}
+        self.hr = {r["record_id"]: _body(r) for r in snapshot.get("hr", [])}
+        self.services = {r["record_id"]: _body(r) for r in snapshot.get("services", [])}
+        self.policies = {r["record_id"]: r for r in snapshot.get("policies", [])}
         self.accounts = {r["record_id"]: r for r in snapshot.get("accounts", [])}
         self.org = {r["record_id"]: r for r in snapshot.get("org", [])}
         self.resources = {r["record_id"]: r for r in snapshot.get("resources", [])}
@@ -190,36 +126,28 @@ class _World:
 
     # ---- boundaries ---------------------------------------------------------------------------------------
 
-    def policy_and_hr_boundaries(self) -> list[int]:
-        out: set[int] = set()
-        for source in TIMED_SOURCES:
-            for ticks in self.versions[source].pending(self.now).values():
-                out.update(ticks)
-        return sorted(out)
-
     def interval_boundaries(self) -> list[int]:
-        """Every tick at which an approved exception or an active delegation starts or ends, past or future.
-
-        Past ones are evaluated against the state as of now: they give a row built on an exception or a delegation
-        the exact tick from which it has been continuously desired."""
+        """Every tick, up to now, at which an approved exception or an active delegation starts or ends: they give a
+        row built on an exception or a delegation the tick from which it has been continuously authorized."""
         out: set[int] = set()
         for record in [*self.exceptions, *self.delegations]:
             for field in ("valid_from", "valid_until"):
-                if isinstance(record.get(field), int):
+                if isinstance(record.get(field), int) and record[field] <= self.now:
                     out.add(record[field])
         return sorted(out)
 
     # ---- evaluation ---------------------------------------------------------------------------------------
 
-    def base(self, t: int) -> dict:
-        """Everything that depends on `hr`, `services`, and `policies` at `t`: the binding and service grants."""
-        hr = {rid: v["body"] for rid, v in self.versions["hr"].at(t).items()}
-        services = {rid: v["body"] for rid, v in self.versions["services"].at(t).items()}
-        policies = self.versions["policies"].at(t)
+    def base(self) -> dict:
+        """Everything that depends on `hr`, `services`, and `policies` at now: the binding and service grants."""
+        hr, services = self.hr, self.services
         policy = {}
-        if policies:
-            chosen = max(policies, key=lambda rid: (policies[rid]["effective_at"], policies[rid]["committed_at"], rid))
-            policy = policies[chosen]["body"]
+        if self.policies:
+            chosen = max(
+                self.policies,
+                key=lambda rid: (self.policies[rid]["effective_at"], self.policies[rid]["committed_at"], rid),
+            )
+            policy = _body(self.policies[chosen])
         active_persons = {rid for rid, body in hr.items() if rid.startswith("P-") and body.get("status") == "active"}
         active_services = {
             rid for rid, body in services.items() if rid.startswith("S-") and body.get("status") == "active"
@@ -368,71 +296,64 @@ class _World:
 
 
 def _runs(times: list[int], sets: list[set], now: int) -> dict:
-    """For each key authorized at `now` or later, `(valid_from, valid_until)` of the run that contains `now` or,
-    for a key authorized only later, of its first run. A run that reaches the earliest known tick starts at 0 and a
-    run that reaches the last one never ends."""
+    """For each key authorized at `now`, the start of the run that contains `now`: the earliest listed tick from which
+    it has been authorized without a gap, or 0 when the run reaches the earliest listed tick (which stands for all
+    earlier time)."""
     at = times.index(now)
     out: dict = {}
     for key in sets[at]:
         first = at
         while first > 0 and key in sets[first - 1]:
             first -= 1
-        last = at + 1
-        while last < len(times) and key in sets[last]:
-            last += 1
-        out[key] = (0 if first == 0 else times[first], times[last] if last < len(times) else None)
-    for index in range(at + 1, len(times)):
-        for key in sets[index]:
-            if key in out:
-                continue
-            last = index + 1
-            while last < len(times) and key in sets[last]:
-                last += 1
-            out[key] = (times[index], times[last] if last < len(times) else None)
+        out[key] = 0 if first == 0 else times[first]
     return out
 
 
 def desired_rows(snapshot: dict, now: int) -> dict[str, dict[str, dict]]:
     world = _World(snapshot, now)
-    boundaries = world.policy_and_hr_boundaries()
-    intervals = world.interval_boundaries()
+    base = world.base()
+    past = world.interval_boundaries()
     # One tick before the earliest known boundary stands for all earlier time: a row authorized there has no
     # time-limited start and begins at 0.
-    earliest = [min(intervals) - 1] if intervals and min(intervals) <= now else []
-    times = sorted({now, *boundaries, *intervals, *earliest})
-    segments: dict[int, dict] = {}
+    times = sorted({now, *past, *([min(past) - 1] if past else [])})
     grant_sets: list[set] = []
     obo_sets: list[set] = []
     for t in times:
-        segment = max([now] + [b for b in boundaries if b <= t])
-        if segment not in segments:
-            segments[segment] = world.base(segment)
-        grants, obo = world.at(t, segments[segment])
+        grants, obo = world.at(t, base)
         grant_sets.append(grants)
         obo_sets.append(obo)
-    grant_runs = _runs(times, grant_sets, now)
-    obo_runs = _runs(times, obo_sets, now)
+    grant_starts = _runs(times, grant_sets, now)
+    obo_starts = _runs(times, obo_sets, now)
 
     accounts = {
         aid: {"account_id": aid, "subject_id": r.get("subject_id"), "enabled": r.get("status") == "enabled"}
         for aid, r in world.accounts.items()
     }
     per_app: dict[str, dict[str, dict]] = {app: {"accounts": accounts, "grants": {}, "obo": {}} for app in ACTIONS}
-    for (subject, action, rid), (vf, vu) in grant_runs.items():
+    for (subject, action, rid), start in grant_starts.items():
         per_app[ACTION_APP[action]]["grants"][(subject, action, rid)] = {
             "subject_id": subject,
             "action": action,
             "resource_id": rid,
-            "valid_from": vf,
-            "valid_until": vu,
+            "valid_from": start,
+            "valid_until": None,
         }
-    for (actor, principal, action, rid), (vf, vu) in obo_runs.items():
+    for (actor, principal, action, rid), start in obo_starts.items():
         per_app[ACTION_APP[action]]["obo"][(actor, principal, action, rid)] = {
             "actor_id": actor,
             "principal_id": principal,
             "action": action,
             "resource_id": rid,
-            "valid_from": vf,
-            "valid_until": vu,
+            "valid_from": start,
+            "valid_until": None,
         }
-    return {f"{app}/{region}": per_app[app] for app in ACTIONS for region in REGIONS}
+    # Each replica gets its own tables, so a caller that edits one replica's rows cannot change another's.
+    return {
+        f"{app}/{region}": {
+            "accounts": {aid: dict(row) for aid, row in per_app[app]["accounts"].items()},
+            "grants": {key: dict(row) for key, row in per_app[app]["grants"].items()},
+            "obo": {key: dict(row) for key, row in per_app[app]["obo"].items()},
+        }
+        for app in ACTIONS
+        for region in REGIONS
+    }

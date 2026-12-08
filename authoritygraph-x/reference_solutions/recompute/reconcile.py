@@ -19,7 +19,6 @@ SOURCES = (
     "services",
 )
 TABLES = ("accounts", "grants", "obo")
-KNOWN_KEY = "ra/known_ids"
 LAST_KEY = "ra/last_invocation"
 
 
@@ -97,23 +96,76 @@ def _delete(table: str, replica: str, row: dict) -> dict:
     return {"op": "replica.delete_obo", "args": args}
 
 
-def plan(desired: dict, current: dict, now: int) -> list[dict]:
-    """The commands, in an order in which every prefix is safe.
+def _min_end(first: int | None, second: int | None) -> int | None:
+    """The earlier of two `valid_until` values, where None never ends."""
+    if first is None:
+        return second
+    if second is None:
+        return first
+    return min(first, second)
 
-    1. deletes of grants and obo rows nobody should hold, deletes of accounts that no longer exist, and puts that
-       disable an account (they only remove access);
-    2. puts of grants and obo rows that are missing or behave differently from now on; each changed row is one
-       atomic put, never a delete followed by a put; rows that exist come before rows that do not;
-    3. puts that enable or relink an account (they only add access).
 
+def _shared_rows(have: dict, want: dict, old: str, new: str, shadow: str, now: int) -> list[tuple[str, dict]]:
+    """The rows, under the subject `shadow`, of every tuple that is allowed both on the old path of a relinked account
+    (`old`'s rows in `have`) and on its new path (`new`'s rows in `want`), each valid exactly where both are."""
+    out: list[tuple[str, dict]] = []
+    for key in sorted(have["grants"]):
+        if key[0] != old or (new, key[1], key[2]) not in want["grants"]:
+            continue
+        first, second = have["grants"][key], want["grants"][(new, key[1], key[2])]
+        start = max(first["valid_from"], second["valid_from"])
+        end = _min_end(first["valid_until"], second["valid_until"])
+        if end is None or end > max(start, now):
+            out.append(("grants", {**first, "subject_id": shadow, "valid_from": start, "valid_until": end}))
+    for key in sorted(have["obo"]):
+        if key[0] != old or (new, *key[1:]) not in want["obo"]:
+            continue
+        first, second = have["obo"][key], want["obo"][(new, *key[1:])]
+        start = max(first["valid_from"], second["valid_from"])
+        end = _min_end(first["valid_until"], second["valid_until"])
+        if end is None or end > max(start, now):
+            out.append(("obo", {**first, "actor_id": shadow, "valid_from": start, "valid_until": end}))
+    return out
+
+
+def shadow_subject(account_id: str, invocation: int) -> str:
+    """The temporary subject an account is parked on while it moves between two subjects. It starts with `~`, so
+    it is neither a person nor a service, and it names the account and the invocation, so no two collide."""
+    return f"~shadow:{account_id}:{invocation}"
+
+
+def plan(desired: dict, current: dict, now: int, invocation: int = 0) -> list[dict]:
+    """The commands that make each available replica match `desired`, in an order in which every prefix is safe: after
+    any prefix (a crash can follow any command), every tuple's decision at `now` and the ticks after it is its
+    decision before the commands or the one after them [PROTO-7], [TIME-1], [TEMP-2].
+
+    Puts never remove access (a wanted row is valid from `now` on and never ends) and deletes only remove it, so
+    the order is: removals first, additions next, and each changed row is one atomic put. The one operation that
+    both removes and adds access is relinking an enabled account to another subject: whatever rows are in place
+    while the account is linked to one subject or the other can give it access that neither state gives, and
+    subjects shared by several accounts can make every direct order unsafe. So a relinked account is parked on a
+    shadow subject that holds only the rows both paths agree on:
+
+    1. delete the accounts that are gone and disable the accounts that must be disabled;
+    2. for each relinked account: put the shadow rows, then link the account to the shadow subject (or, when the
+       paths share nothing, disable it);
+    3. delete the grants and obo rows nobody should hold;
+    4. put the rows that behave differently from now on, then the rows that are missing;
+    5. put every other account row: new accounts, enabling, and the relink from the shadow subject to the final one;
+    6. delete the shadow rows.
+
+    A shadow link left by a crash is an ordinary relink for the next call and its rows are ordinary stale rows.
     `current[replica]` is `{table: {key: row}}`, or None for a replica that is unavailable (nothing is written).
     """
-    removals: list[tuple] = []
-    account_deletes: list[tuple] = []
-    disables: list[tuple] = []
-    changed: list[tuple] = []
-    added: list[tuple] = []
-    enables: list[tuple] = []
+    account_deletes: list[dict] = []
+    disables: list[dict] = []
+    shadow_puts: list[dict] = []
+    shadow_links: list[dict] = []
+    deletes: list[dict] = []
+    changed: list[dict] = []
+    added: list[dict] = []
+    finals: list[dict] = []
+    shadow_deletes: list[dict] = []
     for replica in sorted(desired):
         have = current.get(replica)
         if have is None:
@@ -122,65 +174,47 @@ def plan(desired: dict, current: dict, now: int) -> list[dict]:
         for table in ("grants", "obo"):
             for key in sorted(have[table]):
                 if key not in want[table]:
-                    removals.append((replica, table, key, _delete(table, replica, have[table][key])))
+                    deletes.append(_delete(table, replica, have[table][key]))
             for key in sorted(want[table]):
                 row = want[table][key]
                 if key not in have[table]:
-                    added.append((replica, table, key, _put(table, replica, row)))
+                    added.append(_put(table, replica, row))
                 elif not same_row(table, have[table][key], row, now):
-                    changed.append((replica, table, key, _put(table, replica, row)))
+                    changed.append(_put(table, replica, row))
         for key in sorted(have["accounts"]):
             if key not in want["accounts"]:
-                account_deletes.append((replica, "accounts", key, _delete("accounts", replica, have["accounts"][key])))
+                account_deletes.append(_delete("accounts", replica, have["accounts"][key]))
         for key in sorted(want["accounts"]):
-            row = want["accounts"][key]
-            if key in have["accounts"] and same_row("accounts", have["accounts"][key], row, now):
+            row, old = want["accounts"][key], have["accounts"].get(key)
+            if old is not None and same_row("accounts", old, row, now):
                 continue
-            target = disables if not row["enabled"] else enables
-            target.append((replica, "accounts", key, _put("accounts", replica, row)))
-    ordered = removals + account_deletes + disables + changed + added + enables
-    return [item[3] for item in ordered]
+            if not row["enabled"]:
+                disables.append(_put("accounts", replica, row))
+            elif old is None or not old["enabled"] or old["subject_id"] == row["subject_id"]:
+                finals.append(_put("accounts", replica, row))
+            else:
+                shadow = shadow_subject(key, invocation)
+                shared = _shared_rows(have, want, old["subject_id"], row["subject_id"], shadow, now)
+                if shared:
+                    for table, shadow_row in shared:
+                        shadow_puts.append(_put(table, replica, shadow_row))
+                        shadow_deletes.append(_delete(table, replica, shadow_row))
+                    shadow_links.append(_put("accounts", replica, {**row, "subject_id": shadow}))
+                else:
+                    disables.append(_put("accounts", replica, {**row, "enabled": False}))
+                finals.append(_put("accounts", replica, row))
+    return (
+        account_deletes + disables + shadow_puts + shadow_links + deletes + changed + added + finals + shadow_deletes
+    )
 
 
 # ---- one invocation ----------------------------------------------------------------------------------------
 
 
-def _referenced_ids(lists: dict[str, list[dict]]) -> set[str]:
-    out: set[str] = set()
-    for record in lists["accounts"]:
-        out.add(record.get("subject_id"))
-    for record in lists["exceptions"]:
-        out.add(record.get("subject_id"))
-    for record in lists["delegations"]:
-        out.add(record.get("delegator"))
-        out.add(record.get("delegate"))
-    for source in ("groups", "legacy_groups"):
-        for record in lists[source]:
-            out.update(record.get("members") or [])
-    for source in ("bindings", "legacy_bindings"):
-        for record in lists[source]:
-            out.add(record.get("principal"))
-    for record in lists["resources"]:
-        out.update(record.get("allow_subjects") or [])
-    return {x for x in out if isinstance(x, str)}
-
-
-def _known_from_checkpoint(reply) -> dict[str, set[str]]:
-    known = {source: set() for source in policy.TIMED_SOURCES}
-    if reply.ok and isinstance(reply.data, dict) and reply.data.get("exists"):
-        value = reply.data.get("value")
-        if isinstance(value, dict):
-            for source in known:
-                ids = value.get(source)
-                if isinstance(ids, list):
-                    known[source] = {x for x in ids if isinstance(x, str)}
-    return known
-
-
-def gather(client, triggers: list[dict]) -> tuple[dict, dict, dict]:
-    """Returns `(snapshot, current replica rows, stored known ids)`."""
+def gather(client) -> tuple[dict, dict]:
+    """Returns `(snapshot, current replica rows)`: every source as `sources.list` shows it now, and the three tables
+    of every available replica (None for a replica in an outage)."""
     queries = [{"op": "sources.list", "args": {"source": source}} for source in SOURCES]
-    queries.append({"op": "checkpoint.get", "args": {"key": KNOWN_KEY}})
     replica_order = []
     for replica in policy.replica_ids():
         app, region = replica.split("/")
@@ -189,53 +223,37 @@ def gather(client, triggers: list[dict]) -> tuple[dict, dict, dict]:
             replica_order.append((replica, table))
     replies = client.queries(queries)
 
-    lists = {}
+    snapshot = {}
     for source, reply in zip(SOURCES, replies[: len(SOURCES)]):
-        lists[source] = reply.data["records"] if reply.ok else []
-    stored = _known_from_checkpoint(replies[len(SOURCES)])
+        snapshot[source] = reply.data["records"] if reply.ok else []
     current: dict[str, dict | None] = {replica: {} for replica in policy.replica_ids()}
-    for (replica, table), reply in zip(replica_order, replies[len(SOURCES) + 1 :]):
+    for (replica, table), reply in zip(replica_order, replies[len(SOURCES) :]):
         if not reply.ok or current[replica] is None:
             current[replica] = None
         else:
             current[replica][table] = index_rows(table, reply.data["rows"])
-
-    candidates = {source: {r["record_id"] for r in lists[source]} | stored[source] for source in policy.TIMED_SOURCES}
-    for source, prefix in (("hr", "P-"), ("services", "S-")):
-        candidates[source] |= {x for x in _referenced_ids(lists) if x.startswith(prefix)}
-    for trigger in triggers:
-        if trigger.get("kind") == "events":
-            for event in trigger.get("events", []):
-                if event.get("source") in candidates:
-                    candidates[event["source"]].add(event["record_id"])
-    order = [(source, rid) for source in policy.TIMED_SOURCES for rid in sorted(candidates[source])]
-    history_replies = client.queries(
-        [{"op": "sources.history", "args": {"source": source, "record_id": rid}} for source, rid in order]
-    )
-    history: dict[str, dict[str, list[dict]]] = {source: {} for source in policy.TIMED_SOURCES}
-    for (source, rid), reply in zip(order, history_replies):
-        if reply.ok and reply.data["versions"]:
-            history[source][rid] = reply.data["versions"]
-    snapshot = dict(lists)
-    snapshot["history"] = history
-    return snapshot, current, stored
+    return snapshot, current
 
 
 def run_invocation(client, message: dict) -> None:
     now = message["now"]
-    snapshot, current, stored = gather(client, message.get("triggers", []))
-    commands = plan(policy.desired_rows(snapshot, now), current, now)
+    snapshot, current = gather(client)
+    commands = plan(policy.desired_rows(snapshot, now), current, now, invocation=message["invocation"])
+    failed = 0
     if commands:
-        client.commands(commands)
-    pending = policy.pending_future(snapshot, now)
-    tail = []
-    if {source: sorted(stored[source]) for source in policy.TIMED_SOURCES} != pending:
-        tail.append({"op": "checkpoint.put", "args": {"key": KNOWN_KEY, "value": pending}})
-    tail.append(
+        failed = sum(1 for reply in client.commands(commands) if not reply.ok)
+    tail = [
         {
             "op": "checkpoint.put",
             "args": {"key": LAST_KEY, "value": {"invocation": message["invocation"], "now": now}},
         }
-    )
+    ]
+    if failed:
+        tail.append(
+            {
+                "op": "log",
+                "args": {"level": "warning", "message": f"{failed} of {len(commands)} replica commands failed"},
+            }
+        )
     client.commands(tail)
     client.done(message["invocation"])
