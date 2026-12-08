@@ -4,7 +4,7 @@ import Aegis.Proofs.SnapshotB.CompactLemmas
 side (`recover_live`, `recover_cut`, `live_down`, `live_faithful`) from the structural lemmas in
 `Lemmas`; part B3b proved the plain operations and their crash cuts (`commit`, `readAt`,
 `snapshot`, `checkpoint`) from the lemmas in `OpsLemmas`; part B3c proved compaction and its
-crash cuts from the lemmas in `CompactLemmas` (`compact_cut` follows).
+crash cuts from the lemmas in `CompactLemmas`. No fact uses `sorry`.
 
 Everything else in `Aegis/Proofs/` is proved: `Instance` builds engine B's `Coupling` from these
 facts (and proves the read, audit, no-write crash and commit-bound fields itself), and `Derive`
@@ -306,7 +306,77 @@ theorem checkpoint_cut (k : Nat) (b : Bool) (h : Live d m a) : CutOK d m a .chec
       exact this
   · exact cut_of_no_writes (by simp [Mem.step, Mem.checkpoint, hi]) k b h
 
+/-- A crash at any cut of compaction's three replaces, from a live memory that stores an image at
+`c`: before the manifest (the commit point) the disk is `Down` for `a`, from it on for
+`{ a with horizon := c }`. -/
+theorem compactTail_cut {D : Disk} {M : Mem} {c : Nat} (h : Live D M a)
+    (hi : hasImage M.imgs c = true) (hc1 : a.horizon ≤ c) (hc2 : c ≤ a.log.length)
+    (k : Nat) (b : Bool) :
+    ∃ applied : Bool, Down (D.crash (compactTail M c) k b)
+      (if applied then { a with horizon := c } else a) := by
+  have hd1 := h.2.2.2.1
+  have n01 : (0 : FileId) ≠ 1 := by decide
+  have n10 : (1 : FileId) ≠ 0 := by decide
+  have n20 : (2 : FileId) ≠ 0 := by decide
+  have n21 : (2 : FileId) ≠ 1 := by decide
+  have n30 : (3 : FileId) ≠ 0 := by decide
+  have n31 : (3 : FileId) ≠ 1 := by decide
+  rw [crash_compactTail]
+  match k with
+  | 0 => exact ⟨false, live_down h⟩
+  | 1 =>
+    refine ⟨true, ?_⟩
+    show Down (D.apply (.replace 0 [.horizon c])) { a with horizon := c }
+    refine down_compact_manifest h hi hc1 hc2 (is := M.imgs) rfl ?_ ?_ ?_ ?_
+    · rw [disk_apply_replace_self]; rfl
+    · rw [disk_apply_replace_ne _ _ n10]; exact hd1
+    · rw [disk_apply_replace_ne _ _ n20]
+    · rw [disk_apply_replace_ne _ _ n30]
+  | 2 =>
+    refine ⟨true, ?_⟩
+    show Down ((D.apply (.replace 0 [.horizon c])).apply
+      (.replace 1 ((M.imgs.filter (keepImage c M.pins)).map imageEntry))) { a with horizon := c }
+    refine down_compact_manifest h hi hc1 hc2 (is := M.imgs.filter (keepImage c M.pins)) ?_ ?_ ?_
+      ?_ ?_
+    · simp only [List.filter_filter, Bool.and_self]
+    · rw [disk_apply_replace_ne _ _ n01, disk_apply_replace_self]; rfl
+    · rw [disk_apply_replace_self]
+    · rw [disk_apply_replace_ne _ _ n21, disk_apply_replace_ne _ _ n20]
+    · rw [disk_apply_replace_ne _ _ n31, disk_apply_replace_ne _ _ n30]
+  | n + 3 =>
+    refine ⟨true, ?_⟩
+    have e : (compactTail M c).take (n + 3) = compactTail M c :=
+      List.take_of_length_le (by show 3 ≤ n + 3; omega)
+    rw [e]
+    exact live_down (compactTail_live h hi hc1 hc2)
+
 theorem compact_cut (c k : Nat) (b : Bool) (h : Live d m a) : CutOK d m a (.compact c) k b := by
-  sorry
+  by_cases hc : a.horizon ≤ c ∧ c ≤ a.log.length
+  · obtain ⟨hc1, hc2⟩ := hc
+    have hw : (m.step (.compact c)).2.1 =
+        compactPre m c ++ compactTail { m with imgs := m.withImage c } c := by
+      show (m.compact c).2.1 = _
+      rw [compact_eq h.1 hc1 hc2]
+    have ha : (a.step (.compact c)).2 = { a with horizon := c } := by
+      rw [abs_compact_eq hc1 hc2]
+    unfold CutOK
+    rw [hw, ha, disk_crash_append]
+    by_cases hk : k < (compactPre m c).length
+    · -- a crash at the optional image append: the commit point (the manifest) did not land
+      simp only [hk, ↓reduceIte]
+      have n01 : (0 : FileId) ≠ 1 := by decide
+      have hb1 : Slot.bad ∉ d 1 := by rw [h.2.2.2.1]; exact bad_not_mem_map_ok _
+      unfold compactPre at hk ⊢
+      cases hi : hasImage m.imgs c
+      · simp only [hi, Bool.false_eq_true, ↓reduceIte, List.length_singleton,
+          Nat.lt_one_iff] at hk ⊢
+        subst hk
+        cases b
+        · exact ⟨false, live_down h⟩
+        · exact ⟨false, down_tear n01 hb1 (.image c (m.stateAt c)) (live_down h)⟩
+      · simp only [hi, ↓reduceIte, List.length_nil, Nat.not_lt_zero] at hk
+    · simp only [hk, ↓reduceIte]
+      exact compactTail_cut (live_withImage h hc1 hc2) (hasImage_withImage m c) hc1 hc2 _ b
+  · exact cut_of_no_writes (by show (m.compact c).2.1 = []; rw [compact_rejected h.1 hc]) k b h
 
 end Aegis.Proofs.SnapshotB.Facts

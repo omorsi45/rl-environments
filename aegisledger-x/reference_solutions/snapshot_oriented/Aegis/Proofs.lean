@@ -5,5 +5,6 @@ import Aegis.Proofs.Obligations
 
 Route (`Aegis/Proofs/SnapshotB/`): `AbsRun` (the abstract run alone), `Coupling` (a coupling of
 engine worlds and abstract states, and the simulation over every history), `Derive` (the 17
-obligations from any coupling), `Rel` (engine B's relations), `EngineFacts` (the engine-level
-facts about them, stated and left to task B3), `Instance` (engine B's coupling). -/
+obligations from any coupling), `Rel` (engine B's relations), `Lemmas`, `OpsLemmas` and
+`CompactLemmas` (structural lemmas), `EngineFacts` (the engine-level facts about the relations),
+`Instance` (engine B's coupling). -/
