@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from meridian import constants, snapshot
+from meridian import isolation as iso
 from meridian import scenario as scenario_io
 from meridian.constants import (
     INVOCATION_CPU_S,
@@ -52,6 +53,25 @@ OUTCOMES = ("allowed", "denied", "rejected", "deferred")
 
 # How often the runtime looks at the clocks and the controller's CPU while it waits for a message.
 _SLICE_S = 0.05
+# How long the runtime waits for a controller that closed its output to end, to learn how it ended.
+_EXIT_WAIT_S = 2.0
+
+
+def classify_exit(
+    returncode: int | None, cpu_prior: float, cpu: float, scenario_cpu_s: float
+) -> tuple[str, bool]:
+    """`(reason, scenario_level)` for a controller whose output ended [PROTO-6].
+
+    `RLIMIT_CPU` is set to the scenario CPU budget left when the process started, so `SIGXCPU` means the
+    scenario budget is spent: a scenario-level `budget_cpu`, not a crash that restarts and burns it again.
+    A controller that catches `SIGXCPU` is killed by `SIGKILL` at the hard limit; that is the same budget
+    when the CPU total, the prior processes' plus this one's, is over it. Any other ending is `exit`.
+    """
+    if returncode == -signal.SIGXCPU:
+        return "budget_cpu", True
+    if returncode == -signal.SIGKILL and cpu_prior + cpu > scenario_cpu_s:
+        return "budget_cpu", True
+    return "exit", False
 
 
 @dataclass(frozen=True)
@@ -171,6 +191,7 @@ class Runtime:
         self.controller_dir = Path(controller_dir)
         self.out_dir = Path(out_dir)
         self.isolation = isolation if isolation is not None else IsolationConfig.none()
+        self.isolation.require()  # requested isolation that cannot be applied is a refusal, not a fallback
         self.business: BusinessHook = business if business is not None else NullBusiness(state)
         self.limits = limits or Limits()
 
@@ -178,6 +199,7 @@ class Runtime:
         self._proc: ControllerProcess | None = None
         self._probe: Any = None
         self._proc_network: str | None = None
+        self._proc_namespaces: str | None = None
         self._up_at = scenario.start_tick  # the controller is up from this tick on
         self._need_start = True  # the next invocation carries `start`
         self._restarted = False  # a `restart` record is due before the next invoke
@@ -208,6 +230,10 @@ class Runtime:
 
     def run(self) -> RunResult:
         check_controller_dir(self.controller_dir)
+        if self.isolation.applies():
+            # Once, before anything is logged or timed, so the candidate is never charged for it, and by
+            # absolute tool paths; a missing tool or user refuses the run here.
+            self._probe = iso.probe_tools(self.isolation)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._log = ObservationLog(self.out_dir / "observation.jsonl")
         started = time.monotonic()
@@ -228,8 +254,10 @@ class Runtime:
                 self._stats["ticks"] += 1
             self._log.emit("end", t=stop_tick)
         finally:
-            self._end_controller()
-            self._log.close()
+            try:
+                self._end_controller()
+            finally:
+                self._log.close()
         final_dir = self.out_dir / "final"
         snapshot.save(self.state, final_dir)
         stats = self._build_stats(status, time.monotonic() - started)
@@ -239,9 +267,16 @@ class Runtime:
         return RunResult(status, self.out_dir / "observation.jsonl", final_dir, stats)
 
     def _build_stats(self, status: str, wall: float) -> dict[str, Any]:
-        isolation_stats = {"applied": self.isolation.applies(), "network": "not_requested"}
+        isolation_stats = {
+            "applied": self.isolation.applies(),
+            "network": "not_requested",
+            "namespaces": "not_requested",
+            "namespaces_optional": self.isolation.namespaces_optional,
+        }
         if self._proc_network is not None:
             isolation_stats["network"] = self._proc_network
+        if self._proc_namespaces is not None:
+            isolation_stats["namespaces"] = self._proc_namespaces
         return {
             "status": status,
             "invocations": self._stats["invocations"],
@@ -341,6 +376,7 @@ class Runtime:
         proc.start()
         self._probe = proc.probe
         self._proc_network = proc.network_isolation
+        self._proc_namespaces = proc.namespace_isolation
         self._proc = proc
         return proc, 0.0
 
@@ -436,7 +472,9 @@ class Runtime:
             except ProtocolViolation:
                 return ("budget_messages" if messages >= limits.msg_limit else "protocol"), False
             except ControllerExit:
-                return ("budget_cpu" if proc.returncode == -signal.SIGXCPU else "exit"), False
+                returncode = proc.wait_exit(_EXIT_WAIT_S)
+                cpu = proc.cpu_seconds()
+                return classify_exit(returncode, self._cpu_prior, cpu, limits.scenario_cpu_s)
             if line is None:
                 continue
             messages += 1

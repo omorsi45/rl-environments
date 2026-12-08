@@ -1,9 +1,10 @@
 """Process isolation, CPU accounting and per-kill cleanup for the controller [PROTO-1, PROTO-6].
 
-Everything that needs root on Linux (dropping privileges, network namespaces, resource limits, deleting
-another user's files) is applied only when `IsolationConfig.applies()` holds; elsewhere the controller runs
-as the current user and only the fresh `HOME` is removed after a kill. The privileged paths are exercised in
-Docker (Task 21).
+Everything that needs root on Linux (dropping privileges, network, IPC and pid namespaces, resource limits,
+deleting another user's files) is applied only when `IsolationConfig.applies()` holds. A configuration that
+asks for any of it and cannot get it is refused (`IsolationConfig.require`): isolation never fails open.
+`IsolationConfig.none()` is the explicit development choice: the controller then runs as the current user and
+only the fresh `HOME` is removed after a kill. The privileged paths are exercised in Docker (Task 21).
 """
 
 from __future__ import annotations
@@ -25,7 +26,11 @@ from meridian.constants import MEMORY_BYTES, NPROC
 
 CANDIDATE_USER = "candidate"
 CONTROLLER_PATH = "/usr/local/bin:/usr/bin:/bin"
-TEMP_ROOTS: tuple[str, ...] = ("/tmp", "/var/tmp", "/dev/shm")
+# Every world-writable place where the candidate's user can leave state; swept after each kill [PROTO-1].
+TEMP_ROOTS: tuple[str, ...] = ("/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/lock", "/dev/mqueue")
+# Absolute paths: the platform's PATH is never searched for a tool that runs as root.
+SETPRIV = "/usr/bin/setpriv"
+UNSHARE = "/usr/bin/unshare"
 
 
 class IsolationError(RuntimeError):
@@ -38,15 +43,22 @@ def _is_root_on_linux() -> bool:
 
 @dataclass(frozen=True)
 class IsolationConfig:
-    """What isolation a run asks for. It takes effect only as root on Linux (`applies`).
+    """What isolation a run asks for. It takes effect only as root on Linux (`applies`); a request that
+    cannot be applied is refused by `require`, never skipped.
 
     `user` is the unprivileged account the controller runs as, `unshare_net` asks for an empty network
-    namespace, and `rlimits` asks for the address-space, process-count and CPU limits of [PROTO-6].
+    namespace, `namespaces` for fresh IPC and pid namespaces whose init dies with the controller (so every
+    process and every SysV or POSIX IPC object of one run ends with it), and `rlimits` for the address-space,
+    process-count and CPU limits of [PROTO-6]. `namespaces_optional` lets a host that cannot create
+    namespaces (no CAP_SYS_ADMIN in the container) run without `unshare`; the run's `stats.json` then says
+    `unavailable`, and the verifier decides whether that is acceptable.
     """
 
     user: str | None = None
     unshare_net: bool = False
     rlimits: bool = False
+    namespaces: bool = False
+    namespaces_optional: bool = False
 
     @classmethod
     def none(cls) -> IsolationConfig:
@@ -54,11 +66,24 @@ class IsolationConfig:
 
     @classmethod
     def candidate(cls) -> IsolationConfig:
-        """The configuration of a graded run: user `candidate`, no network, resource limits."""
-        return cls(CANDIDATE_USER, True, True)
+        """The configuration of a graded run: user `candidate`, no network, fresh IPC and pid namespaces,
+        resource limits."""
+        return cls(CANDIDATE_USER, True, True, True)
+
+    @property
+    def requested(self) -> bool:
+        return self.user is not None or self.unshare_net or self.rlimits or self.namespaces
 
     def applies(self) -> bool:
-        return _is_root_on_linux() and (self.user is not None or self.unshare_net or self.rlimits)
+        return _is_root_on_linux() and self.requested
+
+    def require(self) -> None:
+        """Raise IsolationError when isolation is requested but this host cannot apply it."""
+        if self.requested and not _is_root_on_linux():
+            raise IsolationError(
+                f"isolation was requested ({self}) but cannot be applied: it needs root on Linux. "
+                "Use IsolationConfig.none() for a development run."
+            )
 
 
 def platform_python() -> str:
@@ -78,16 +103,36 @@ def build_env(home: str) -> dict[str, str]:
 
 
 def _setpriv(uid: int, gid: int | None) -> list[str]:
-    return ["setpriv", f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "--"]
+    """Drop to `uid`/`gid` with no supplementary groups, no way to gain privileges (setuid binaries, file
+    capabilities), and an empty inheritable and bounding capability set."""
+    return [
+        SETPRIV, f"--reuid={uid}", f"--regid={gid}", "--clear-groups", "--no-new-privs",
+        "--inh-caps=-all", "--bounding-set=-all", "--",
+    ]  # fmt: skip
 
 
-def build_command(python: str, *, uid: int | None, gid: int | None, unshare: bool) -> list[str]:
-    """`[unshare -n] [setpriv --reuid ... --] python -u main.py`: the controller's command line."""
+def unshare_flags(*, net: bool, namespaces: bool) -> list[str]:
+    """The `unshare` flags for the requested namespaces, `[]` when none is requested.
+
+    `-i -p -f --kill-child --mount-proc`: a fresh IPC and pid namespace for the process tree, with a `/proc`
+    that shows only it; its init is killed when `unshare` is killed, and the kernel then kills every process
+    left in the namespace, whatever its uid, dumpability, or session.
+    """
+    flags: list[str] = []
+    if net:
+        flags.append("-n")
+    if namespaces:
+        flags += ["-i", "-p", "-f", "--kill-child", "--mount-proc"]
+    return flags
+
+
+def build_command(python: str, *, uid: int | None, gid: int | None, unshare: list[str]) -> list[str]:
+    """`[unshare <flags>] [setpriv ... --] python -u main.py`: the controller's command line."""
     command = [python, "-u", "main.py"]
     if uid is not None:
         command = [*_setpriv(uid, gid), *command]
     if unshare:
-        command = ["unshare", "-n", *command]
+        command = [UNSHARE, *unshare, *command]
     return command
 
 
@@ -123,7 +168,7 @@ def make_preexec(cpu_remaining_s: float) -> Callable[[], None]:
 
 @dataclass(frozen=True)
 class ToolProbe:
-    """What works on this host: the controller's uid and gid, `setpriv`, and `unshare -n`."""
+    """What works on this host: the controller's uid and gid, `setpriv`, and the namespaces of `unshare`."""
 
     uid: int | None
     gid: int | None
@@ -138,9 +183,17 @@ def _works(command: list[str]) -> bool:
         return False
 
 
+def _tool_available(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
 def probe_tools(config: IsolationConfig) -> ToolProbe:
-    """Resolve the user and test the tools once per run; raise IsolationError when the user is missing or
-    `setpriv` cannot drop privileges (the controller must never run as root)."""
+    """Resolve the user and test the tools once per run, before the first invocation.
+
+    Raise IsolationError when the user is missing or is root, when `setpriv` is absent or cannot drop
+    privileges (the controller must never run as root), and, unless `config.namespaces_optional`, when
+    `unshare` cannot create the requested namespaces.
+    """
     uid = gid = None
     if config.user is not None:
         try:
@@ -150,14 +203,21 @@ def probe_tools(config: IsolationConfig) -> ToolProbe:
         if entry.pw_uid == 0:
             raise IsolationError(f"user {config.user!r} is root")
         uid, gid = entry.pw_uid, entry.pw_gid
-    prefix = _setpriv(uid, gid) if uid is not None else []
-    setpriv_ok = True
-    if uid is not None:
-        setpriv_ok = _works([*prefix, "true"])
-        if not setpriv_ok:
-            raise IsolationError("setpriv cannot drop privileges")
-    unshare_ok = config.unshare_net and _works(["unshare", "-n", *prefix, "true"])
-    return ToolProbe(uid, gid, setpriv_ok, unshare_ok)
+        if not _tool_available(SETPRIV):
+            raise IsolationError(f"setpriv is not installed at {SETPRIV}")
+        if not _works([*_setpriv(uid, gid), "true"]):
+            raise IsolationError("setpriv cannot drop privileges with the requested options")
+    flags = unshare_flags(net=config.unshare_net, namespaces=config.namespaces)
+    unshare_ok = False
+    if flags:
+        prefix = _setpriv(uid, gid) if uid is not None else []
+        unshare_ok = _tool_available(UNSHARE) and _works([UNSHARE, *flags, *prefix, "true"])
+        if not unshare_ok and not config.namespaces_optional:
+            raise IsolationError(
+                f"unshare cannot create the requested namespaces ({' '.join(flags)}): the host or container "
+                "lacks CAP_SYS_ADMIN or util-linux support. Refusing to run the controller without them."
+            )
+    return ToolProbe(uid, gid, True, unshare_ok)
 
 
 # --- CPU accounting (Linux) -------------------------------------------------------------------------------
@@ -187,36 +247,60 @@ def process_cpu_seconds(pid: int) -> float | None:
         return None
 
 
-def uid_pids(uid: int) -> list[int]:
-    """Live (non-zombie) processes owned by `uid`, from `/proc`."""
+def parse_proc_status(text: str) -> tuple[str, tuple[int, ...]] | None:
+    """`(state letter, (real, effective, saved, fs uid))` from the text of `/proc/<pid>/status`, or None.
+
+    Ownership is read from the `Uid:` line, never from the owner of the `/proc/<pid>` directory: a process
+    that clears its dumpable flag (`prctl(PR_SET_DUMPABLE, 0)`) makes that directory root's, which would hide
+    it from every sweep and every CPU reading.
+    """
+    state = ""
+    uids: tuple[int, ...] | None = None
+    for line in text.splitlines():
+        if line.startswith("State:"):
+            parts = line.split()
+            state = parts[1] if len(parts) > 1 else ""
+        elif line.startswith("Uid:"):
+            try:
+                uids = tuple(int(field) for field in line.split()[1:5])
+            except ValueError:
+                return None
+    if uids is None or len(uids) != 4:
+        return None
+    return state, uids
+
+
+def uid_pids(uid: int, proc_root: str = "/proc") -> list[int]:
+    """Live (non-zombie) processes with `uid` as real, effective, saved or filesystem uid."""
     pids = []
     try:
-        names = os.listdir("/proc")
+        names = os.listdir(proc_root)
     except OSError:
         return pids
     for name in names:
         if not name.isdigit():
             continue
         try:
-            if os.stat(f"/proc/{name}").st_uid != uid:
-                continue
-            with open(f"/proc/{name}/stat", encoding="ascii", errors="replace") as handle:
-                state = handle.read().rpartition(")")[2].split()[0]
-        except (OSError, IndexError):
+            with open(f"{proc_root}/{name}/status", encoding="utf-8", errors="replace") as handle:
+                parsed = parse_proc_status(handle.read())
+        except OSError:
             continue
-        if state not in ("Z", "X"):
+        if parsed is None:
+            continue
+        state, uids = parsed
+        if uid in uids and state not in ("Z", "X"):
             pids.append(int(name))
     return pids
 
 
-def uid_cpu_seconds(uid: int, exclude: int) -> float:
+def uid_cpu_seconds(uid: int, exclude: int, proc_root: str = "/proc") -> float:
     """`utime + stime` of every live process of `uid` other than `exclude`."""
     total = 0.0
-    for pid in uid_pids(uid):
+    for pid in uid_pids(uid, proc_root):
         if pid == exclude:
             continue
         try:
-            with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as handle:
+            with open(f"{proc_root}/{pid}/stat", encoding="ascii", errors="replace") as handle:
                 utime, stime, _, _ = parse_proc_stat(handle.read())
         except (OSError, ValueError, IndexError):
             continue
@@ -227,45 +311,56 @@ def uid_cpu_seconds(uid: int, exclude: int) -> float:
 # --- cleanup ----------------------------------------------------------------------------------------------
 
 
-def kill_uid_processes(uid: int, rounds: int = 200) -> None:
+def kill_uid_processes(uid: int, rounds: int = 200, proc_root: str = "/proc") -> bool:
     """SIGKILL every process of `uid`, repeating until none is left (a fork racing the kill is caught by
-    the next round); stop after `rounds` rounds."""
+    the next round); stop after `rounds` rounds. Return True when no process of `uid` is left, False when
+    some survive: a survivor is a channel across restarts, so the caller must stop the run."""
     for _ in range(rounds):
-        pids = uid_pids(uid)
+        pids = uid_pids(uid, proc_root)
         if not pids:
-            return
+            return True
         for pid in pids:
             try:
                 os.kill(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
         time.sleep(0.005)
+    return not uid_pids(uid, proc_root)
 
 
-def delete_owned(root: str, uid: int | None) -> int:
+def delete_owned(root: str, uid: int | None, *, make_writable: bool = False) -> int:
     """Delete, under `root`, every file and symlink owned by `uid` (every one when `uid` is None) and every
     directory it owns that ends up empty; `root` itself stays. Return the number of files deleted.
 
-    The walk uses directory file descriptors and never follows a symlink, so a link planted by the
-    controller cannot lead the deletion outside the tree, and it is iterative, so a very deep tree cannot
-    exhaust the stack.
+    The walk uses directory file descriptors only and never follows a symlink, so a link planted by the
+    controller cannot lead the deletion (or a mode change) outside the tree, and it is iterative, so a very
+    deep tree cannot exhaust the stack. With `make_writable`, a directory gets owner read, write and search
+    permission through its open descriptor before it is emptied (a read-only directory cannot be emptied);
+    this is for trees the platform itself owns, not for the shared temporary directories.
     """
     try:
         top = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return 0
+    if make_writable:
+        _fchmod_writable(top)
     removed = 0
-    # frame: (fd, parent fd, name in parent, entries still to visit)
-    frames: list[tuple[int, int | None, str | None, list[str]]] = [(top, None, None, os.listdir(top))]
+    # frame: (fd, parent fd, name in parent, entries still to visit, directory is ours to remove)
+    frames: list[tuple[int, int | None, str | None, list[str], bool]] = [
+        (top, None, None, _listdir(top), False)
+    ]
     while frames:
-        fd, parent_fd, name, pending = frames[-1]
+        fd, parent_fd, name, pending, owned = frames[-1]
         if pending:
             entry = pending.pop()
             try:
                 info = os.stat(entry, dir_fd=fd, follow_symlinks=False)
                 if stat.S_ISDIR(info.st_mode):
-                    child = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                    frames.append((child, fd, entry, os.listdir(child)))
+                    child = _open_directory(entry, fd, make_writable)
+                    child_owned = uid is None or os.fstat(child).st_uid == uid
+                    if make_writable and child_owned:
+                        _fchmod_writable(child)
+                    frames.append((child, fd, entry, _listdir(child), child_owned))
                 elif uid is None or info.st_uid == uid:
                     os.unlink(entry, dir_fd=fd)
                     removed += 1
@@ -274,29 +369,48 @@ def delete_owned(root: str, uid: int | None) -> int:
             continue
         frames.pop()
         os.close(fd)
-        if parent_fd is not None and name is not None:
+        if parent_fd is not None and name is not None and owned:
             try:
-                if uid is None or os.stat(name, dir_fd=parent_fd, follow_symlinks=False).st_uid == uid:
-                    os.rmdir(name, dir_fd=parent_fd)
+                os.rmdir(name, dir_fd=parent_fd)
             except OSError:
                 pass  # not empty (other users' files) or already gone
     return removed
 
 
-def remove_tree(path: str) -> None:
-    """Delete a directory the platform created (the fresh HOME) with everything in it."""
+def _open_directory(name: str, dir_fd: int, make_writable: bool) -> int:
+    """Open the directory `name` of `dir_fd` without following a link. Root opens any directory; for a
+    non-root development run on a platform with `lchmod` (macOS) a directory without owner permissions is
+    first given them. Linux has no race-free way to do that, so a non-root run there leaves such a
+    directory behind: the privileged run, which is the one that matters, never reaches this."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     try:
-        os.chmod(path, 0o700)
+        return os.open(name, flags, dir_fd=dir_fd)
+    except PermissionError:
+        if not make_writable or os.geteuid() == 0 or os.chmod not in os.supports_follow_symlinks:
+            raise
+        os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
+        return os.open(name, flags, dir_fd=dir_fd)
+
+
+def _listdir(fd: int) -> list[str]:
+    try:
+        return os.listdir(fd)
+    except OSError:
+        return []
+
+
+def _fchmod_writable(fd: int) -> None:
+    try:
+        os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | 0o700)
     except OSError:
         pass
-    for _ in range(2):
-        for dirpath, dirnames, _ in os.walk(path):  # a read-only directory cannot be emptied
-            for dirname in dirnames:
-                try:
-                    os.chmod(os.path.join(dirpath, dirname), 0o700, follow_symlinks=False)
-                except (OSError, NotImplementedError):
-                    pass
-        delete_owned(path, None)
+
+
+def remove_tree(path: str) -> None:
+    """Delete a directory the platform created (the fresh HOME, the controller copy) with everything in it,
+    through directory descriptors only (no path-based `chmod` or `walk` for a controller to race)."""
+    for _ in range(3):
+        delete_owned(path, None, make_writable=True)
         try:
             os.rmdir(path)
             return
@@ -304,4 +418,33 @@ def remove_tree(path: str) -> None:
             return
         except OSError:
             continue
-    shutil.rmtree(path, ignore_errors=True)
+    shutil.rmtree(path, ignore_errors=True)  # fd-based on Linux; a last resort
+
+
+def copy_controller_tree(source: str, target: str) -> None:
+    """Copy the controller directory to `target`, which must not exist, owned by the caller (root under
+    isolation) and read-only: directories 0555, files 0444, so the candidate's user can read and run it and
+    can change nothing in it [PROTO-1: the controller directory is read-only]. Anything but a regular file
+    or a directory is refused, as a link planted after `check_controller_dir` would otherwise be followed.
+    """
+    os.mkdir(target)
+    directories = [target]
+    for directory, subdirs, files in os.walk(source, followlinks=False):
+        relative = os.path.relpath(directory, source)
+        out = target if relative == "." else os.path.join(target, relative)
+        for name in subdirs:
+            info = os.lstat(os.path.join(directory, name))
+            if not stat.S_ISDIR(info.st_mode):
+                raise IsolationError(f"{os.path.join(directory, name)} is not a regular file or directory")
+            os.mkdir(os.path.join(out, name))
+            directories.append(os.path.join(out, name))
+        for name in files:
+            origin = os.path.join(directory, name)
+            if not stat.S_ISREG(os.lstat(origin).st_mode):
+                raise IsolationError(f"{origin} is not a regular file or directory")
+            descriptor = os.open(origin, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(descriptor, "rb") as src, open(os.path.join(out, name), "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            os.chmod(os.path.join(out, name), 0o444)
+    for directory in reversed(directories):  # children first, so each is made read-only last
+        os.chmod(directory, 0o555)

@@ -114,7 +114,7 @@ def test_exceptions_and_delegations_are_not_back_or_future_dated(tmp_path, sourc
         scenario.load(write(tmp_path, edited(commits=[commit])))
 
 
-@pytest.mark.parametrize("source", ["hr", "services", "policies"])
+@pytest.mark.parametrize("source", ["hr", "services"])
 def test_back_and_future_dating_is_allowed_where_src2_says(tmp_path, source):
     for effective_at in (2, 8, 80):
         commit = {
@@ -122,6 +122,26 @@ def test_back_and_future_dating_is_allowed_where_src2_says(tmp_path, source):
             "body": {},
         }  # fmt: skip
         scenario.load(write(tmp_path, edited(commits=[commit])))
+
+
+def policy_commit(effective_at):
+    return {
+        "tick": 8, "source": "policies", "record_id": "V-1.0", "effective_at": effective_at, "deleted": False,
+        "body": {},
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("effective_at", [None, 8, 9, 80])
+def test_policies_may_be_current_or_future_dated(tmp_path, effective_at):
+    scenario.load(write(tmp_path, edited(commits=[policy_commit(effective_at)])))
+
+
+@pytest.mark.parametrize("effective_at", [2, 7])
+def test_policies_are_never_back_dated(tmp_path, effective_at):
+    # Catches a scenario that rewrites policy history: SRC-2 says policies "may be future-dated", and only
+    # hr and services may differ from the commit tick in both directions.
+    with pytest.raises(ValueError, match="back-dated"):
+        scenario.load(write(tmp_path, edited(commits=[policy_commit(effective_at)])))
 
 
 def good_commit(**changes):

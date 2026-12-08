@@ -6,13 +6,16 @@ import os
 import platform
 import random
 import shutil
+import signal
+import time
 
 import pytest
 
-from meridian import constants
+from meridian import constants, isolation
 from meridian import scenario as scenario_io
 from meridian import snapshot
 from meridian.constants import REPLICAS
+from meridian.isolation import IsolationError, ToolProbe
 from meridian.process import ControllerDirectoryError
 from meridian.runtime import IsolationConfig, Limits, NullBusiness, Runtime, run_scenario
 from meridian.scenario import Crash, Outage, Scenario
@@ -1032,8 +1035,10 @@ def test_per_kill_cleanup(tmp_path):
         """
         def handle(msg):
             open("/tmp/meridian-leftover-%d" % msg["invocation"], "w").write("x")
+            open(os.path.join(os.environ["HOME"], "left"), "w").write("x")
             fire("checkpoint.put", key=f"seen/{msg['invocation']}",
-                 value=[os.path.exists("/tmp/meridian-leftover-1"), os.getuid()])
+                 value=[os.path.exists("/tmp/meridian-leftover-1"), os.getuid(), os.environ["HOME"],
+                        os.path.exists(os.path.join(os.environ["HOME"], "left")), os.getcwd()])
             done(msg)
         """,
     )
@@ -1046,8 +1051,195 @@ def test_per_kill_cleanup(tmp_path):
     checkpoint = final(result).checkpoint
     assert checkpoint.get("seen/2")[0] is False  # written by invocation 1's process, deleted by the kill
     assert checkpoint.get("seen/2")[1] != 0  # and the controller is not root
+    assert checkpoint.get("seen/2")[3] is False  # nor does the new process find the old HOME's file
+    assert checkpoint.get("seen/2")[2] != checkpoint.get("seen/1")[2]
     assert not os.path.exists("/tmp/meridian-leftover-1")
+    assert not os.path.exists(checkpoint.get("seen/1")[2])  # the old HOME is deleted
+    assert not os.path.exists(checkpoint.get("seen/2")[4])  # and so is the read-only copy of the controller
     assert result.stats["isolation"]["applied"] is True
+    assert result.stats["isolation"]["network"] == "isolated"
+    assert result.stats["isolation"]["namespaces"] == "isolated"
+
+
+SURVIVOR = """
+def handle(msg):
+    if msg["invocation"] == 1:
+        import ctypes, signal
+        if os.fork() == 0:
+            os.setsid()
+            if os.fork() == 0:
+                ctypes.CDLL(None).prctl(4, 0)  # PR_SET_DUMPABLE 0: /proc/<pid> becomes root-owned
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                while True:
+                    with open("/tmp/survivor-beat", "w") as handle:
+                        handle.write(str(time.time()))
+                    time.sleep(0.1)
+            os._exit(0)
+        time.sleep(0.5)  # let the grandchild start beating
+    fire("checkpoint.put", key=f"beat/{msg['invocation']}", value=os.path.exists("/tmp/survivor-beat"))
+    done(msg)
+"""
+
+
+def candidate_processes():
+    import pwd
+
+    uid = pwd.getpwnam("candidate").pw_uid
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            fields = dict(line.split(":", 1) for line in open(f"/proc/{name}/status").read().splitlines())
+        except OSError:
+            continue
+        if str(uid) in fields["Uid"].split():
+            found.append(int(name))
+    return found
+
+
+@pytest.mark.skipif(not IS_ROOT_LINUX, reason="needs root on Linux; Task 21 runs it in Docker")
+def test_a_non_dumpable_setsid_grandchild_does_not_survive_a_kill(tmp_path):
+    # Catches a kill that leaves a hidden process: /proc/<pid> of a non-dumpable process belongs to root, so
+    # a sweep keyed on that owner misses it and the survivor carries state to the restarted controller.
+    controller = write_controller(tmp_path / "c", SURVIVOR)
+    for path in (tmp_path, tmp_path / "c"):
+        os.chmod(path, 0o755)
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (Crash(0, "after_command:1"),), ())
+    result = Runtime(
+        PlatformState.new("t"), scenario, controller, tmp_path / "iso", isolation=IsolationConfig.candidate()
+    ).run()
+    assert final(result).checkpoint.get("beat/2") is False  # the second process finds no trace of the first
+    assert candidate_processes() == []
+    assert not os.path.exists("/tmp/survivor-beat")
+    time.sleep(0.4)
+    assert not os.path.exists("/tmp/survivor-beat")  # nobody is still rewriting it
+
+
+# --- isolation fails closed -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        IsolationConfig.candidate(),
+        IsolationConfig(user="candidate"),
+        IsolationConfig(unshare_net=True),
+        IsolationConfig(rlimits=True),
+    ],
+)
+def test_requested_isolation_that_cannot_apply_refuses_the_run(tmp_path, monkeypatch, config):
+    # Catches the fail-open path: without root on Linux the controller ran as the verifier's own user and
+    # could read the private answers. The refusal comes before anything runs or is written.
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: False)
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (), ())
+    with pytest.raises(IsolationError, match="cannot be applied"):
+        Runtime(PlatformState.new("t"), scenario, FIXTURES / "noop", tmp_path / "out", isolation=config)
+    assert not (tmp_path / "out").exists()
+
+
+def test_run_scenario_refuses_requested_isolation_that_cannot_apply(tmp_path, monkeypatch):
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: False)
+    scenario_io.save(Scenario("T", "t", 0, 11, None, (), (), (), ()), tmp_path / "sc")
+    with pytest.raises(IsolationError, match="cannot be applied"):
+        run_scenario(tmp_path / "sc", FIXTURES / "noop", tmp_path / "out", IsolationConfig.candidate())
+
+
+def test_isolation_none_stays_the_explicit_development_choice(tmp_path, monkeypatch):
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: False)
+    result, _, _ = run(tmp_path, FIXTURES / "noop", end=6)
+    assert result.stats["isolation"]["applied"] is False
+
+
+class FakeProbe:
+    """Stands in for `probe_tools`: records when it ran and returns a probe that changes nothing."""
+
+    def __init__(self, out_dir):
+        self.calls = []
+        self.out_dir = out_dir
+        self.log_open_at_call = []
+
+    def __call__(self, config):
+        self.calls.append(config)
+        self.log_open_at_call.append((self.out_dir / "observation.jsonl").exists())
+        return ToolProbe(None, None, True, False)
+
+
+def test_tools_are_probed_once_before_the_run_and_not_on_the_candidates_clock(tmp_path, monkeypatch):
+    # Catches a probe that runs after the wall clock starts (charging the candidate's watchdog) or again on
+    # every restart.
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: True)
+    probe = FakeProbe(tmp_path / "out")
+    monkeypatch.setattr(isolation, "probe_tools", probe)
+    config = IsolationConfig(user="candidate")
+    scenario = Scenario("T", "t", 0, 16, None, (), (), (Crash(5, "after_command:1"),), ())
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            fire("checkpoint.put", key=f"k/{msg['invocation']}", value=1)
+            done(msg)
+        """,
+    )
+    result = Runtime(PlatformState.new("t"), scenario, controller, tmp_path / "out", isolation=config).run()
+    assert len(probe.calls) == 1  # one probe for the run, a restart included
+    assert probe.log_open_at_call == [False]  # before the run starts, so nothing is charged to a budget
+    assert result.stats["invocations"] >= 4
+    assert result.stats["wall_seconds_in_invocations"] < result.stats["wall_seconds"] + 1e-6
+
+
+def test_a_failed_probe_refuses_the_run_before_the_log_is_opened(tmp_path, monkeypatch):
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: True)
+
+    def broken(config):
+        raise IsolationError("unshare cannot create the namespaces")
+
+    monkeypatch.setattr(isolation, "probe_tools", broken)
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (), ())
+    runtime = Runtime(
+        PlatformState.new("t"), scenario, FIXTURES / "noop", tmp_path / "out",
+        isolation=IsolationConfig(user="candidate"),
+    )  # fmt: skip
+    with pytest.raises(IsolationError, match="namespaces"):
+        runtime.run()
+    assert not (tmp_path / "out" / "observation.jsonl").exists()
+
+
+# --- CPU limits as scenario-level exhaustion --------------------------------------------------------------------
+
+
+BURN_UNDER_OWN_LIMIT = """
+def handle(msg):
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (@SOFT@, @HARD@))
+    @HANDLER@
+    while True:
+        pass
+"""
+
+
+def test_sigxcpu_from_the_cpu_rlimit_ends_the_run_as_scenario_budget_exhaustion(tmp_path):
+    # Catches RLIMIT_CPU (set to the scenario budget left) being classified as a one-invocation crash, which
+    # would let the run restart and burn the whole budget again.
+    controller = write_controller(tmp_path / "c", BURN_UNDER_OWN_LIMIT, SOFT="1", HARD="30", HANDLER="pass")
+    limits = Limits(scenario_cpu_s=50.0, invocation_cpu_s=50.0, watchdog_s=60.0)
+    result, obs, _ = run(tmp_path, controller, end=40, limits=limits)
+    assert result.status == "budget_exhausted"
+    assert ends(obs) == [(0, 1, "crash", "budget_cpu")]
+    assert result.stats["crashes"] == {"budget_cpu": 1}
+    assert of(obs, "end")[0]["t"] == 0
+
+
+def test_classify_exit_treats_xcpu_as_scenario_level_and_kill_only_over_the_budget():
+    from meridian.runtime import classify_exit
+
+    xcpu, kill = -signal.SIGXCPU, -signal.SIGKILL
+    assert classify_exit(xcpu, cpu_prior=0.0, cpu=0.1, scenario_cpu_s=120.0) == ("budget_cpu", True)
+    # A controller that catches SIGXCPU is killed at the hard limit: that is the same budget.
+    assert classify_exit(kill, cpu_prior=100.0, cpu=21.0, scenario_cpu_s=120.0) == ("budget_cpu", True)
+    assert classify_exit(kill, cpu_prior=0.0, cpu=1.0, scenario_cpu_s=120.0) == ("exit", False)
+    assert classify_exit(3, cpu_prior=119.0, cpu=5.0, scenario_cpu_s=120.0) == ("exit", False)
+    assert classify_exit(None, cpu_prior=0.0, cpu=0.0, scenario_cpu_s=120.0) == ("exit", False)
 
 
 # --- the business hook --------------------------------------------------------------------------------------

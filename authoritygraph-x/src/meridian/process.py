@@ -78,6 +78,7 @@ class ControllerProcess:
         self._probe = probe
         self._popen: subprocess.Popen[bytes] | None = None
         self._home: str | None = None
+        self._ctrl_copy: str | None = None
         self._uid: int | None = None
         self._inbuf = bytearray()
         self._outbuf = bytearray()
@@ -86,6 +87,7 @@ class ControllerProcess:
         self._last_cpu = 0.0
         self._waited = 0.0
         self.network_isolation = "not_requested"
+        self.namespace_isolation = "not_requested"
 
     # --- lifecycle ---------------------------------------------------------------------------------------
 
@@ -112,20 +114,29 @@ class ControllerProcess:
 
     def start(self) -> None:
         """Start the controller in a fresh HOME. The caller measures wall-clock time from before this call,
-        so start-up counts toward the first invocation [PROTO-1]."""
+        so start-up counts toward the first invocation [PROTO-1].
+
+        Requested isolation that this host cannot apply raises IsolationError here (`IsolationConfig.require`),
+        as does a missing or failing tool; nothing runs unprivileged by accident. Under isolation the
+        controller runs from a fresh, root-owned, read-only copy of its directory, so it cannot change its own
+        code between restarts, and the copy is deleted at the kill.
+        """
         if self._popen is not None:
             raise RuntimeError("controller already started")
+        self.isolation.require()
         applies = self.isolation.applies()
         uid = gid = None
-        unshare = False
+        flags: list[str] = []
         if applies:
             probe = self._probe or iso.probe_tools(self.isolation)
             self._probe = probe
             uid, gid = probe.uid, probe.gid
-            unshare = self.isolation.unshare_net and probe.unshare_ok
-            self.network_isolation = (
-                "isolated" if unshare else ("unavailable" if self.isolation.unshare_net else "not_requested")
-            )
+            if probe.unshare_ok:
+                flags = iso.unshare_flags(
+                    net=self.isolation.unshare_net, namespaces=self.isolation.namespaces
+                )
+            self.network_isolation = _status(self.isolation.unshare_net, "-n" in flags)
+            self.namespace_isolation = _status(self.isolation.namespaces, "-p" in flags)
         self._uid = uid
 
         home = tempfile.mkdtemp(prefix="meridian-home-")
@@ -133,12 +144,21 @@ class ControllerProcess:
         if uid is not None:
             os.chown(home, uid, gid if gid is not None else -1)
         self._home = home
-        command = iso.build_command(iso.platform_python(), uid=uid, gid=gid, unshare=unshare)
-        preexec = iso.make_preexec(self.cpu_budget_s) if applies and self.isolation.rlimits else None
+        cwd = self.controller_dir
         try:
+            if uid is not None:
+                self._ctrl_copy = tempfile.mkdtemp(prefix="meridian-ctrl-")
+                os.chmod(
+                    self._ctrl_copy, 0o755
+                )  # root-owned, searchable by the candidate, writable by nobody else
+                copy = os.path.join(self._ctrl_copy, "controller")
+                iso.copy_controller_tree(str(self.controller_dir), copy)
+                cwd = Path(copy)
+            command = iso.build_command(iso.platform_python(), uid=uid, gid=gid, unshare=flags)
+            preexec = iso.make_preexec(self.cpu_budget_s) if applies and self.isolation.rlimits else None
             self._popen = subprocess.Popen(
                 command,
-                cwd=self.controller_dir,
+                cwd=cwd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -148,9 +168,14 @@ class ControllerProcess:
                 start_new_session=True,
                 preexec_fn=preexec,
             )
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, subprocess.SubprocessError, IsolationError) as error:
             iso.remove_tree(home)
             self._home = None
+            if self._ctrl_copy is not None:
+                iso.remove_tree(self._ctrl_copy)
+                self._ctrl_copy = None
+            if isinstance(error, IsolationError):
+                raise
             raise IsolationError(f"cannot start the controller: {error}") from error
         assert self._popen.stdin is not None
         os.set_blocking(self._popen.stdin.fileno(), False)
@@ -161,10 +186,24 @@ class ControllerProcess:
         self._last_cpu = 0.0
         self._waited = 0.0
 
+    def wait_exit(self, timeout_s: float) -> int | None:
+        """The process's return code once it has ended (waiting up to `timeout_s`), or None if it is still
+        running. A negative code is the signal that ended it."""
+        if self._popen is None:
+            return None
+        try:
+            return self._popen.wait(timeout=max(0.0, timeout_s))
+        except subprocess.TimeoutExpired:
+            return None
+
     def kill_and_cleanup(self) -> None:
-        """Kill the process, its process group and, under isolation, every process of its user; delete
-        every file the user owns under `/tmp`, `/var/tmp`, `/dev/shm` and the fresh HOME [PROTO-1].
-        Safe to call twice."""
+        """Kill the process, its process group and, under isolation, every process of its user (and, with
+        the pid namespace, everything in it); then delete every file the user owns under the temporary
+        roots and the fresh HOME [PROTO-1]. Safe to call twice.
+
+        Raises IsolationError when a process of the user survives the kill: no path is walked while such a
+        process may still be racing the deletion, nothing is deleted, and the run must stop.
+        """
         popen = self._popen
         if popen is not None:
             for fd_holder in (popen.stdin, popen.stdout):
@@ -182,17 +221,23 @@ class ControllerProcess:
                 popen.wait(timeout=10)
             except subprocess.TimeoutExpired:  # pragma: no cover - a SIGKILLed process always ends
                 pass
+        self._popen = None
+        self._stdin_open = False
+        self._inbuf.clear()
+        self._outbuf.clear()
         if self._uid is not None:
-            iso.kill_uid_processes(self._uid)
+            if not iso.kill_uid_processes(self._uid):
+                raise IsolationError(
+                    f"processes of uid {self._uid} survive the kill; the run cannot continue"
+                )
             for root in iso.TEMP_ROOTS:
                 iso.delete_owned(root, self._uid)
         if self._home is not None:
             iso.remove_tree(self._home)
-        self._popen = None
-        self._home = None
-        self._stdin_open = False
-        self._inbuf.clear()
-        self._outbuf.clear()
+            self._home = None
+        if self._ctrl_copy is not None:
+            iso.remove_tree(self._ctrl_copy)
+            self._ctrl_copy = None
 
     # --- accounting --------------------------------------------------------------------------------------
 
@@ -302,3 +347,9 @@ class ControllerProcess:
         if line is None:
             return None
         return parse_message(line, None)
+
+
+def _status(requested: bool, applied: bool) -> str:
+    if not requested:
+        return "not_requested"
+    return "isolated" if applied else "unavailable"

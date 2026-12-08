@@ -13,8 +13,10 @@ from meridian.model import RESERVED_BODY_KEYS
 
 SCENARIO_FILE = "scenario.json"
 
-# [SRC-2]: only these sources may carry an `effective_at` different from the commit tick.
+# [SRC-2]: only these sources may carry an `effective_at` different from the commit tick: `hr` and
+# `services` in either direction (back-dated or future-dated), `policies` only future-dated.
 DATED_SOURCES: frozenset[str] = frozenset({"hr", "services", "policies"})
+FUTURE_ONLY_SOURCES: frozenset[str] = frozenset({"policies"})
 
 _AFTER_COMMAND = re.compile(r"after_command:([1-9][0-9]*)")
 
@@ -190,6 +192,11 @@ def _commit(raw: Any, start: int, end: int) -> Commit:
         raise ValueError(f"commit tick {tick} is outside [{start}, {end})")
     if source not in DATED_SOURCES and effective_at is not None and effective_at != tick:
         raise ValueError(f"commit to {source} at {tick}: effective_at must equal the commit tick [SRC-2]")
+    if source in FUTURE_ONLY_SOURCES and effective_at is not None and effective_at < tick:
+        raise ValueError(
+            f"commit to {source} at {tick}: effective_at {effective_at} is back-dated, "
+            "and policies may only be future-dated [SRC-2]"
+        )
     if RESERVED_BODY_KEYS & set(raw["body"]):
         raise ValueError(f"commit body uses reserved keys {sorted(RESERVED_BODY_KEYS & set(raw['body']))}")
     if raw["deleted"] and raw["body"]:

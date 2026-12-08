@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+from meridian import isolation
 from meridian.process import (
     ControllerDirectoryError,
     ControllerExit,
@@ -300,3 +301,32 @@ def test_main_py_that_is_a_symlink_is_refused(tmp_path):
     (directory / "main.py").symlink_to(real)
     with pytest.raises(ControllerDirectoryError):
         check_controller_dir(directory)
+
+
+# --- fail closed ----------------------------------------------------------------------------------------------
+
+
+def test_start_refuses_isolation_that_cannot_apply(tmp_path, monkeypatch):
+    # Catches ControllerProcess falling back to the current user when it is asked for isolation.
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: False)
+    process = ControllerProcess(make_controller(tmp_path, "pass\n"), isolation.IsolationConfig.candidate())
+    with pytest.raises(isolation.IsolationError, match="cannot be applied"):
+        process.start()
+    assert process.pid is None and process.home is None
+
+
+def test_a_surviving_process_of_the_user_fails_the_cleanup_loudly(tmp_path, monkeypatch):
+    # Catches a kill that leaves a process of the candidate's user behind and carries on: that process is a
+    # channel to the restarted controller, so the run must stop instead.
+    process = ControllerProcess(make_controller(tmp_path, ECHO.strip() + "\n"))
+    process.start()
+    process._uid = 4242  # as if started under isolation as that user
+    monkeypatch.setattr(isolation, "kill_uid_processes", lambda uid, *args, **kwargs: False)
+    swept = []
+    monkeypatch.setattr(isolation, "delete_owned", lambda root, uid, **kwargs: swept.append(root) or 0)
+    with pytest.raises(isolation.IsolationError, match="survive"):
+        process.kill_and_cleanup()
+    assert swept == []  # no path is walked while a process of the user may still be racing it
+    assert process.running is False
+    process._uid = None
+    process.kill_and_cleanup()

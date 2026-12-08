@@ -44,10 +44,35 @@ def test_command_without_isolation_is_python_dash_u_main():
     ]
 
 
-def test_command_drops_privileges_with_setpriv_and_optionally_unshares_the_network():
-    setpriv = ["setpriv", "--reuid=1001", "--regid=1002", "--clear-groups", "--", "/py", "-u", "main.py"]
-    assert isolation.build_command("/py", uid=1001, gid=1002, unshare=False) == setpriv
-    assert isolation.build_command("/py", uid=1001, gid=1002, unshare=True) == ["unshare", "-n", *setpriv]
+def test_command_drops_privileges_with_setpriv_and_gives_up_every_capability():
+    # Catches a controller that can regain privileges (setuid binaries, file capabilities) or keep root's
+    # capabilities in its bounding set.
+    setpriv = [
+        isolation.SETPRIV, "--reuid=1001", "--regid=1002", "--clear-groups", "--no-new-privs",
+        "--inh-caps=-all", "--bounding-set=-all", "--", "/py", "-u", "main.py",
+    ]  # fmt: skip
+    assert isolation.build_command("/py", uid=1001, gid=1002, unshare=[]) == setpriv
+
+
+def test_command_unshares_with_the_given_flags_around_setpriv():
+    flags = isolation.unshare_flags(net=True, namespaces=True)
+    command = isolation.build_command("/py", uid=1001, gid=1002, unshare=flags)
+    assert command[: len(flags) + 1] == [isolation.UNSHARE, *flags]
+    assert command[len(flags) + 1] == isolation.SETPRIV
+
+
+def test_tools_are_absolute_paths_not_found_through_the_platform_path():
+    # Catches a platform PATH that lets a planted `setpriv` or `unshare` run as root.
+    assert os.path.isabs(isolation.SETPRIV) and os.path.isabs(isolation.UNSHARE)
+
+
+def test_unshare_flags_give_a_fresh_network_ipc_and_pid_namespace_that_dies_with_unshare():
+    # Catches IPC objects and processes that outlive a kill: the pid namespace's init is killed with unshare.
+    flags = isolation.unshare_flags(net=True, namespaces=True)
+    assert {"-n", "-i", "-p", "-f", "--kill-child", "--mount-proc"} <= set(flags)
+    assert "-n" not in isolation.unshare_flags(net=False, namespaces=True)
+    assert isolation.unshare_flags(net=False, namespaces=False) == []
+    assert "-n" in isolation.unshare_flags(net=True, namespaces=False)
 
 
 # --- when isolation applies ----------------------------------------------------------------------------------
@@ -64,9 +89,37 @@ def test_isolation_applies_only_to_root_on_linux(monkeypatch):
 
 def test_none_requests_nothing():
     none = isolation.IsolationConfig.none()
-    assert (none.user, none.unshare_net, none.rlimits) == (None, False, False)
+    assert (none.user, none.unshare_net, none.rlimits, none.namespaces) == (None, False, False, False)
+    assert not none.requested
     candidate = isolation.IsolationConfig.candidate()
     assert (candidate.user, candidate.unshare_net, candidate.rlimits) == ("candidate", True, True)
+    assert candidate.namespaces and candidate.requested
+    assert not candidate.namespaces_optional  # a graded run never silently loses its namespaces
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        isolation.IsolationConfig(user="candidate"),
+        isolation.IsolationConfig(unshare_net=True),
+        isolation.IsolationConfig(rlimits=True),
+        isolation.IsolationConfig(namespaces=True),
+        isolation.IsolationConfig.candidate(),
+    ],
+)
+def test_requested_isolation_that_cannot_apply_is_refused_not_skipped(monkeypatch, config):
+    # Catches isolation that fails open: the controller would run as the verifier's own user and could read
+    # the private answers.
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: False)
+    with pytest.raises(isolation.IsolationError, match="cannot be applied"):
+        config.require()
+
+
+def test_nothing_requested_needs_nothing_and_applicable_isolation_passes(monkeypatch):
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: False)
+    isolation.IsolationConfig.none().require()  # the explicit development choice
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: True)
+    isolation.IsolationConfig.candidate().require()
 
 
 # --- /proc accounting ----------------------------------------------------------------------------------------
@@ -96,6 +149,69 @@ def test_process_cpu_of_this_process_counts_what_it_burns():
 @pytest.mark.skipif(not IS_LINUX, reason="reads /proc")
 def test_uid_process_listing_includes_this_process():
     assert os.getpid() in isolation.uid_pids(os.getuid())
+
+
+STATUS = """Name:\t{name}
+Umask:\t0022
+State:\t{state}
+Tgid:\t4242
+Uid:\t{uids}
+Gid:\t1001\t1001\t1001\t1001
+"""
+
+
+def status_text(uids="1001\t1001\t1001\t1001", state="S (sleeping)", name="python3"):
+    return STATUS.format(name=name, state=state, uids=uids)
+
+
+def test_parse_proc_status_reads_the_four_uids_and_the_state_letter():
+    assert isolation.parse_proc_status(status_text("1\t2\t3\t4", "Z (zombie)")) == ("Z", (1, 2, 3, 4))
+    assert isolation.parse_proc_status(status_text(name="we ird (x)\nUid:\t9\t9\t9\t9")) is not None
+
+
+def make_proc(root, entries):
+    """entries: pid -> (owner uid of the directory, status text). A fake /proc."""
+    for pid, (_, text) in entries.items():
+        (root / str(pid)).mkdir()
+        (root / str(pid) / "status").write_text(text)
+    (root / "self").mkdir()
+    (root / "cpuinfo").write_text("x")
+
+
+def test_uid_pids_matches_the_uid_lines_of_status_not_the_owner_of_the_proc_directory(tmp_path):
+    # Catches the non-dumpable escape: prctl(PR_SET_DUMPABLE, 0) makes /proc/<pid> root-owned, so a sweep
+    # keyed on the directory owner never sees (or kills) the process. Here every directory belongs to the
+    # test user, as in a fake tree, and only the Uid line says whose process it is.
+    make_proc(
+        tmp_path,
+        {
+            10: (0, status_text("1001\t1001\t1001\t1001")),
+            11: (0, status_text("0\t1001\t0\t1001")),  # effective uid 1001: setuid-style
+            12: (0, status_text("0\t0\t1001\t0")),  # saved uid 1001: can switch back
+            13: (0, status_text("0\t0\t0\t0")),
+            14: (0, status_text("1001\t1001\t1001\t1001", "Z (zombie)")),
+        },
+    )
+    assert sorted(isolation.uid_pids(1001, str(tmp_path))) == [10, 11, 12]
+
+
+def test_uid_cpu_counts_processes_by_status_uid(tmp_path):
+    make_proc(tmp_path, {10: (0, status_text()), 11: (0, status_text("5\t5\t5\t5"))})
+    stat_line = "(py) S 1 1 1 0 -1 0 0 0 0 0 100 50 0 0 20 0 1 0 5 1000 100 1\n"
+    for pid in (10, 11):
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} {stat_line}")
+    seconds = isolation.uid_cpu_seconds(1001, exclude=-1, proc_root=str(tmp_path))
+    assert seconds == 150 / os.sysconf("SC_CLK_TCK")
+
+
+def test_kill_uid_processes_reports_whether_the_uid_is_clear(tmp_path, monkeypatch):
+    # Catches a sweep that gives up silently: a survivor is a channel across restarts.
+    make_proc(tmp_path, {10: (0, status_text())})
+    killed = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append(pid))
+    assert isolation.kill_uid_processes(1001, rounds=3, proc_root=str(tmp_path)) is False
+    assert killed == [10, 10, 10]
+    assert isolation.kill_uid_processes(4321, rounds=3, proc_root=str(tmp_path)) is True
 
 
 # --- per-kill cleanup ----------------------------------------------------------------------------------------
@@ -189,3 +305,149 @@ def test_python_is_the_platform_interpreter():
 def test_probe_finds_setpriv_for_a_real_user():  # runs in Docker (Task 21)
     probe = isolation.probe_tools(isolation.IsolationConfig.candidate())
     assert probe.uid != 0 and probe.setpriv_ok
+
+
+# --- tools and namespaces -------------------------------------------------------------------------------------
+
+
+class FakeEntry:
+    pw_uid = 1001
+    pw_gid = 1002
+
+
+def fake_tools(monkeypatch, *, setpriv=True, unshare=True):
+    monkeypatch.setattr(isolation.pwd, "getpwnam", lambda name: FakeEntry())
+    monkeypatch.setattr(isolation, "_tool_available", lambda path: True)
+
+    def works(command):
+        if command[0] == isolation.UNSHARE:
+            return unshare
+        return setpriv
+
+    monkeypatch.setattr(isolation, "_works", works)
+
+
+def test_probe_refuses_when_unshare_cannot_create_the_namespaces(monkeypatch):
+    # Catches a container without CAP_SYS_ADMIN that silently runs the controller with the host network.
+    fake_tools(monkeypatch, unshare=False)
+    with pytest.raises(isolation.IsolationError, match="unshare"):
+        isolation.probe_tools(isolation.IsolationConfig.candidate())
+
+
+def test_probe_lets_namespaces_be_optional_only_when_the_config_says_so(monkeypatch):
+    fake_tools(monkeypatch, unshare=False)
+    config = isolation.IsolationConfig(
+        user="candidate", unshare_net=True, rlimits=True, namespaces=True, namespaces_optional=True
+    )
+    probe = isolation.probe_tools(config)
+    assert probe.unshare_ok is False and probe.uid == 1001
+
+
+def test_probe_refuses_a_missing_tool(monkeypatch):
+    fake_tools(monkeypatch)
+    monkeypatch.setattr(isolation, "_tool_available", lambda path: path != isolation.SETPRIV)
+    with pytest.raises(isolation.IsolationError, match="setpriv"):
+        isolation.probe_tools(isolation.IsolationConfig.candidate())
+
+
+def test_probe_refuses_when_setpriv_cannot_drop_privileges(monkeypatch):
+    fake_tools(monkeypatch, setpriv=False)
+    with pytest.raises(isolation.IsolationError, match="setpriv"):
+        isolation.probe_tools(isolation.IsolationConfig.candidate())
+
+
+# --- the controller directory the candidate runs from ---------------------------------------------------------
+
+
+def controller_source(root):
+    (root / "pkg").mkdir(parents=True)
+    (root / "main.py").write_text("print(1)\n")
+    (root / "pkg" / "mod.py").write_text("x = 1\n")
+    os.chmod(root / "pkg" / "mod.py", 0o666)  # the author's modes are not trusted
+
+
+def test_the_copy_the_candidate_runs_from_is_read_only_and_a_faithful_copy(tmp_path):
+    # Catches a controller directory the candidate can write: it would persist state across restarts in
+    # its own code (PROTO-1: the controller directory is read-only).
+    source, target = tmp_path / "src", tmp_path / "dst"
+    controller_source(source)
+    isolation.copy_controller_tree(str(source), str(target))
+    assert (target / "main.py").read_text() == "print(1)\n"
+    assert (target / "pkg" / "mod.py").read_text() == "x = 1\n"
+    for path in (target, target / "pkg"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o555
+    for path in (target / "main.py", target / "pkg" / "mod.py"):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
+    isolation.remove_tree(str(target))  # removable by its owner despite the read-only modes
+    assert not target.exists()
+
+
+def test_the_copy_refuses_a_link_planted_after_the_check(tmp_path):
+    source, target = tmp_path / "src", tmp_path / "dst"
+    controller_source(source)
+    (source / "evil").symlink_to("/etc/passwd")
+    with pytest.raises(isolation.IsolationError, match="regular"):
+        isolation.copy_controller_tree(str(source), str(target))
+
+
+# --- fd-based cleanup -----------------------------------------------------------------------------------------
+
+
+def test_remove_tree_removes_a_directory_with_no_permissions_without_path_based_chmod(tmp_path, monkeypatch):
+    # Catches a path-based chmod walk: a directory swapped for a symlink between the walk and the chmod
+    # would have root change modes outside HOME.
+    home = tmp_path / "home"
+    tree(home)
+    os.chmod(home / "a" / "b", 0o500)
+    os.chmod(home / "a", 0o500)
+    calls = []
+    monkeypatch.setattr(os, "chmod", lambda *args, **kwargs: calls.append(args))
+    isolation.remove_tree(str(home))
+    assert not home.exists()
+    assert calls == []  # only fchmod on open directory descriptors
+
+
+@pytest.mark.skipif(
+    not (IS_ROOT_LINUX or platform.system() == "Darwin"), reason="a mode 0 directory needs root or lchmod"
+)
+def test_remove_tree_removes_a_directory_with_mode_zero(tmp_path):
+    home = tmp_path / "home"
+    tree(home)
+    os.chmod(home / "a" / "b", 0)
+    isolation.remove_tree(str(home))
+    assert not home.exists()
+
+
+def test_remove_tree_does_not_chase_a_symlink_swapped_in_for_a_directory(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    os.chmod(outside, 0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "swapped").symlink_to(outside, target_is_directory=True)
+    isolation.remove_tree(str(home))
+    assert (outside / "keep.txt").read_text() == "keep"
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+
+
+def test_sweep_roots_cover_every_world_writable_place_the_candidate_can_leave_state():
+    for root in ("/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/var/lock", "/dev/mqueue"):
+        assert root in isolation.TEMP_ROOTS
+
+
+@pytest.mark.skipif(not IS_ROOT_LINUX, reason="needs root on Linux")
+def test_isolated_command_starts_and_drops_every_capability():  # runs in Docker (Task 21)
+    probe = isolation.probe_tools(isolation.IsolationConfig.candidate())
+    command = isolation.build_command(
+        "/usr/bin/python3", uid=probe.uid, gid=probe.gid,
+        unshare=isolation.unshare_flags(net=True, namespaces=True),
+    )  # fmt: skip
+    code = (
+        "import os; print(os.getuid(), open('/proc/self/status').read().count('CapEff:\\t0000000000000000'))"
+    )
+    command[-3:] = ["/usr/bin/python3", "-c", code]
+    import subprocess
+
+    out = subprocess.run(command, capture_output=True, text=True, check=True, timeout=30).stdout.split()
+    assert int(out[0]) == probe.uid and out[1] == "1"
