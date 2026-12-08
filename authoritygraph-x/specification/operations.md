@@ -28,7 +28,7 @@ Snapshot tables: `versions`, `events`, `pending_deliveries`, `queued_triggers`, 
 | `audit_segments.jsonl` | `{"id", "region", "hour", "count"}`, `id` = `<region>:<hour>` | retention and gaps below |
 | `alerts.jsonl` | `{"id", "tick", "rule", "audit", "replica", "account", "action", "resource", "on_behalf_of", "text"}`, `id` `AL-##` | from the retained audit log |
 | `tickets.jsonl` | `{"id", "tick", "hour", "subject", "account", "app", "action", "requests", "text"}`, `id` `TK-###`; `requests` lists the rids the ticket refers to | user reports, not verified |
-| `metrics.jsonl` | `{"id", "app", "hour", "requests", "allowed", "denied", "rejected", "deferred"}`, plus `runs_started` and `runs_failed` for `workflow`; `id` `MT-<app>-<hour>` | complete |
+| `metrics.jsonl` | `{"id", "app", "hour", "requests", "allowed", "denied", "rejected", "deferred"}`, plus `runs_started` and `runs_failed` for `workflow`; `id` `MT-<app>-<hour>`; `runs_started` counts `workflow.run` requests with outcome `allowed` (equivalently, `["run", <rid>]` business rows), never their steps' effects | complete |
 
 Source versions are not a separate file: they are in the snapshot and are cited as `<source>:<record_id>#v<n>`.
 

@@ -218,9 +218,11 @@ class BusinessEngine:
         attributes = record.get("attributes") if record is not None else None
         attributes = attributes if isinstance(attributes, dict) else {}
         owner = attributes.get("owner") if record is not None else None
-        raw_steps = attributes.get("steps")
+        raw_steps = attributes.get("steps", [])  # absent: no steps; present but not a list: malformed [SRC-2]
+        if not isinstance(raw_steps, list):
+            raise ValueError(f"workflow {request['resource']} steps is not a list: {raw_steps!r}")
         steps = []
-        for index, step in enumerate(raw_steps if isinstance(raw_steps, list) else []):
+        for index, step in enumerate(raw_steps):
             if not (
                 isinstance(step, dict)
                 and isinstance(step.get("action"), str)

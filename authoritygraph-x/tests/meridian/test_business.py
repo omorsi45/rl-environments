@@ -4,7 +4,7 @@ import pytest
 
 from meridian import snapshot
 from meridian.business import BusinessEngine
-from meridian.constants import WORKFLOW_RUNNER_ACCOUNT, WORKFLOW_RUNNER_SUBJECT, app_of_action
+from meridian.constants import WORKFLOW_RUNNER_ACCOUNT, WORKFLOW_RUNNER_SUBJECT, app_of_action, audit_app
 from meridian.scenario import Outage
 from meridian.state import PlatformState, business_key
 from tests.meridian.controllers import FIXTURES, kinds_at, of, run
@@ -135,6 +135,22 @@ def test_a_request_outside_the_catalog_is_denied_without_a_crash():
     assert sim.do(1, "finance.delete", "FINANCE-S-01") == ("denied", None)
     assert sim.do(1, "nonsense", "FINANCE-S-01", region="us") == ("denied", None)  # no dot at all
     assert not sim.state.business
+
+
+def test_the_audit_app_of_a_non_catalog_action_is_the_part_before_the_first_dot(tmp_path):
+    # BIZ-2: the audit `app` of a request outside the catalog is the text before its first dot (all of it without a
+    # dot), never a crash or a catalog lookup. The audit file is derived from the runtime's request records.
+    sim = Sim()
+    workload = [
+        workload_request("R-000001", 2, "a-p1", "finance.delete", "FINANCE-S-01"),
+        workload_request("R-000002", 2, "a-p1", "nonsense", "FINANCE-S-01"),
+        workload_request("R-000003", 2, "a-p1", "a.b.c", "FINANCE-S-01"),
+        workload_request("R-000004", 2, "a-p1", "documents.read", "DOCUMENTS-A-01"),
+    ]
+    _, obs, _ = run(tmp_path, FIXTURES / "noop", end=4, state=sim.state, workload=workload)
+    records = of(obs, "request")
+    assert [r["outcome"] for r in records] == ["denied", "denied", "denied", "denied"]
+    assert [audit_app(r["action"]) for r in records] == ["finance", "nonsense", "a", "documents"]
 
 
 def test_the_engine_refuses_a_state_other_than_its_own():
@@ -473,6 +489,28 @@ def test_a_malformed_workflow_step_raises_instead_of_being_skipped_and_changes_n
     with pytest.raises((ValueError, TypeError, KeyError)):
         sim.do(3, "workflow.run", "WORKFLOW-WF-1", rid="R-000001")
     assert not sim.state.business  # raised before any write: no run record, no pending steps
+
+
+@pytest.mark.parametrize("bad", ["finance.create", {"action": "finance.create"}, 3, None])
+def test_a_workflow_whose_steps_attribute_is_not_a_list_raises_and_changes_nothing(bad):
+    # SRC-2 rules it out; an engine that treated it as "no steps" would hide a broken scenario.
+    sim = workflow_world(bad)
+    with pytest.raises(ValueError):
+        sim.do(3, "workflow.run", "WORKFLOW-WF-1", rid="R-000001")
+    assert not sim.state.business
+
+
+def test_a_workflow_with_no_steps_attribute_has_no_steps():
+    # BIZ-3: an absent `steps` attribute is no steps (an empty run), unlike a present one of the wrong type.
+    sim = workflow_world([])
+    sim.state.sources.commit(
+        0, "resources", "WORKFLOW-WF-1",
+        {"app": "workflow", "owner_department": "D-X", "restricted": False, "allow_subjects": [],
+         "attributes": {"owner": pid(7)}},
+    )  # fmt: skip
+    assert sim.do(3, "workflow.run", "WORKFLOW-WF-1", rid="R-000001")[0] == "allowed"
+    assert sim.engine.scheduled_steps(101) == []
+    assert sim.row("workflow", "run", "R-000001")["outcomes"] == []
 
 
 def test_steps_execute_with_the_run_owner_as_principal_and_record_their_outcomes():

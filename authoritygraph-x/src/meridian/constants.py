@@ -69,6 +69,11 @@ def app_of_action(action: str) -> str:
     return _APP_OF_ACTION[action]
 
 
+def audit_app(action: str) -> str:
+    """The `app` of an audit record [BIZ-2]: the part of the action before its first dot (all of it without a dot)."""
+    return action.split(".", 1)[0]
+
+
 def app_of_resource(resource_id: str) -> str | None:
     """Return the app named by the upper-case prefix of `resource_id`, or None when there is none."""
     prefix, dash, _ = resource_id.partition("-")
