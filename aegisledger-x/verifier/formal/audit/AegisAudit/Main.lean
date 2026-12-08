@@ -3,6 +3,7 @@ import AegisAudit.Serialize
 import AegisAudit.Env
 import AegisAudit.SelfTest
 import AegisAudit.Audit
+import AegisAudit.Hooks
 
 /-!
 `aegis-audit`, the grader's audit executable.
@@ -13,6 +14,8 @@ Commands:
   toolchain module)
 * `modules --project DIR [--roots A,B] [--sysroot DIR]` (unit-test helper: which imported `Aegis.*`
   module defines which constants, by the environment header; the roots default to `Aegis.Spec,Aegis.Runtime`)
+* `extensions --project DIR [--roots A,B] [--sysroot DIR]` (unit-test helper: the number of entries
+  every non-toolchain module contributes to each environment extension)
 * `selftest` (serializer self-test: pairs of constants differing in one field)
 * `audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]` (loads the
   built `Aegis` and `Main`, checks the module whitelist, the trusted equality and the kernel replay
@@ -29,6 +32,7 @@ def usage : String :=
   "usage: aegis-audit fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH [--sysroot DIR]\n" ++
   "       aegis-audit show [--sysroot DIR] --import MODULE NAME...\n" ++
   "       aegis-audit modules --project DIR [--roots A,B] [--sysroot DIR]\n" ++
+  "       aegis-audit extensions --project DIR [--roots A,B] [--sysroot DIR]\n" ++
   "       aegis-audit selftest\n" ++
   "       aegis-audit audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]\n" ++
   "the sysroot is required: --sysroot DIR or the LEAN_SYSROOT environment variable"
@@ -82,6 +86,8 @@ def runFingerprint (args : List String) : IO UInt32 := do
     ("trusted_modules", Json.arr ((trustedModuleNames env).map Json.str)),
     ("trusted_imports", Json.mkObj ((← trustedImports env).toList.map fun (m, imps) =>
       (m, Json.arr (imps.map Json.str)))),
+    ("trusted_hooks", Json.mkObj ((← trustedHookCounts env).toList.map fun (m, counts) =>
+      (m, Json.mkObj (counts.toList.map fun (label, n) => (label, Json.num n))))),
     ("constants", Json.arr constants)]
   IO.FS.writeFile out (json.compress ++ "\n")
   return 0
@@ -149,6 +155,29 @@ def runModules (args : List String) : IO UInt32 := do
   IO.println (Json.mkObj [("aegis", Json.mkObj aegis), ("others", Json.num others)]).compress
   return 0
 
+/-- `extensions --project DIR [--roots A,B] [--sysroot DIR]`: imports the root modules (default
+`Aegis.Spec` and `Aegis.Runtime`) and prints `{module: {extension: count}}` for every imported
+module that is not a toolchain module, listing the extensions with at least one entry. A test
+helper for the compiler-hook checks (the hook extension names are the ones the tool itself uses). -/
+def runExtensions (args : List String) : IO UInt32 := do
+  let opts ← match parseOptions ["--project", "--roots", "--sysroot"] args with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln s!"aegis-audit: {e}\n{usage}"
+      return 2
+  let some project := (opts.find? (·.1 == "--project")).map (·.2)
+    | IO.eprintln s!"aegis-audit: missing option --project\n{usage}"; return 2
+  let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
+  setSearchPath sysroot (some (System.FilePath.mk project))
+  let roots := match (opts.find? (·.1 == "--roots")).map (·.2) with
+    | some r => (r.splitOn ",").map String.toName
+    | none => [`Aegis.Spec, `Aegis.Runtime]
+  let env ← importEnv roots
+  let counts ← extensionCounts env
+  IO.println (Json.mkObj (counts.toList.map fun (m, cs) =>
+    (m, Json.mkObj (cs.toList.map fun (e, n) => (e, Json.num n))))).compress
+  return 0
+
 /-- `audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]`. -/
 def runAudit (args : List String) : IO UInt32 := do
   let opts ← match parseOptions ["--project", "--fingerprint", "--obligations", "--out", "--sysroot"] args with
@@ -174,6 +203,7 @@ def main (args : List String) : IO UInt32 := do
     | "fingerprint" :: rest => runFingerprint rest
     | "show" :: rest => runShow rest
     | "modules" :: rest => runModules rest
+    | "extensions" :: rest => runExtensions rest
     | "audit" :: rest => runAudit rest
     | ["selftest"] => SelfTest.run
     | _ =>

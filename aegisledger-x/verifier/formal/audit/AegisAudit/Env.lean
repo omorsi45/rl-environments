@@ -60,6 +60,19 @@ def importEnv (mods : List Name) : IO Environment :=
 `Aegis.Spec`). -/
 def moduleUnder (root mod : Name) : Bool := root.isPrefixOf mod
 
+/-- A trusted module: `Aegis.Spec*` or `Aegis.Runtime*` (by name components). -/
+def isTrustedModule (m : Name) : Bool :=
+  moduleUnder `Aegis.Spec m || moduleUnder `Aegis.Runtime m
+
+/-- A toolchain module by name: `Init`, `Std`, `Lean` and their submodules. -/
+def isCoreModule (m : Name) : Bool :=
+  moduleUnder `Init m || moduleUnder `Std m || moduleUnder `Lean m
+
+/-- At most `cap` names, then a count of the rest. -/
+def listNames (xs : Array String) (cap : Nat := 8) : String :=
+  let shown := ", ".intercalate (xs.toList.take cap)
+  if xs.size > cap then s!"{shown} and {xs.size - cap} more" else shown
+
 /-- Every constant, with its module, defined by an imported module satisfying `pred`, in import
 order. Uses the per-module data of the environment header. -/
 def constantsOfModules (env : Environment) (pred : Name → Bool) :

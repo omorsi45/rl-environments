@@ -101,6 +101,13 @@ def toy_build():
 
 
 @pytest.fixture(scope="session")
+def wf_deriving_build():
+    """The fixture engine with a recursive `deriving Repr, BEq` memory type and a well-founded
+    helper (`authoring/fixtures/wf_deriving_engine`), built once per session."""
+    return build_submission(REPO / "authoring" / "fixtures" / "wf_deriving_engine", "p4-wf")
+
+
+@pytest.fixture(scope="session")
 def trusted_fingerprint(audit_bin, trusted_build, tmp_path_factory):
     """The trusted fingerprint of the pristine `specification/` build, with the real spec hash and
     toolchain."""

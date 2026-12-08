@@ -105,7 +105,7 @@ def test_fingerprint_shape_and_contents(fingerprints):
     # theorem statement or the runtime entry point
     data = json.loads(fingerprints[0].read_text())
     assert set(data) == {"spec_hash", "toolchain", "lean_version", "trusted_modules", "trusted_imports",
-                         "constants"}
+                         "trusted_hooks", "constants"}
     assert data["spec_hash"] == audit_tool.spec_hash(SPEC)
     assert data["toolchain"] == _toolchain()
     assert _toolchain().endswith(":v" + data["lean_version"])

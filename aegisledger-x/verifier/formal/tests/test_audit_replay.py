@@ -61,20 +61,27 @@ def test_a_theorem_added_with_skip_kernel_tc_fails_replay(audit_bin, engine_a_bu
 
 
 def test_a_partial_def_is_not_accepted_by_replay_alone(audit_bin, toy_build, trusted_fingerprint):
-    # records how a `partial def` helper of the engine shows up in this stage. The kernel sees the
-    # helper as an opaque constant and replays it; its implementation constant is partial and
-    # replay skips those, so replay cannot reject it. The later dependency check (design section 4
-    # step 6) must. Until it exists `ok` stays undetermined (null), never true.
+    # records how a `partial def` helper of the engine shows up in this stage, and that the
+    # dependency check (design section 4 step 6) is what rejects it. The kernel sees the helper as
+    # an opaque constant and replays it; its implementation constant is partial and replay skips
+    # those, so replay cannot reject it: `replay_ok` stays true and `replay_skipped` is positive.
     project = fixtures.build_with_partial_def(toy_build)
     assert "Aegis.Impl.helper" in modules_of(audit_bin, project, "Aegis")["Aegis.Impl"]
     result = run_audit(audit_bin, project, trusted_fingerprint, "replay-partial")
     assert_stage_fields(result)
     assert_modules_pass(result)
     assert_trusted_pass(result)
-    # Task 7 tightens: ok False, dependency_ok False, violation names the partial helper
     assert result["replay_skipped"] >= 1  # the partial implementation constant was not replayed
-    assert result["ok"] is not True
     assert result["replay_ok"] is True
+    assert result["ok"] is False
+    assert result["dependency_ok"] is False
+    # every other gate is still true: the engine is a plain safe definition, `main` is the trusted one
+    assert result["engine_ok"] is True and result["main_ok"] is True
+    rows = [v for v in result["dependency_violations"] if v["constant"] == "Aegis.Impl.helper"]
+    assert rows and all(v["module"] == "Aegis.Impl" for v in rows)
+    # the opaque constant the kernel sees is reachable from the engine (in Lean v4.36 a `partial
+    # def` registers no `implemented_by` entry: the reason is the opaque constant alone)
+    assert len(rows) == 1 and "opaque" in rows[0]["reason"], rows
 
 
 def test_a_replay_base_with_solver_modules_fails_replay(audit_bin, toy_build, trusted_fingerprint):

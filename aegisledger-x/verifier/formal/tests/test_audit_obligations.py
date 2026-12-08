@@ -41,7 +41,7 @@ def test_engine_a_has_all_17_obligations(audit_bin, engine_a_build, trusted_fing
     assert any(o["axioms"] for o in result["obligations"])
     assert result["defect_witness"] == {"present": False, "type_ok": False, "axioms_ok": False,
                                         "valid": False}
-    assert result["ok"] is None  # the engine, main and dependency checks do not exist yet
+    assert result["ok"] is True  # all six gates and all 17 obligations
 
 
 def test_sorry_counts_sorryax_and_only_that_obligation(audit_bin, engine_a_build, trusted_fingerprint):

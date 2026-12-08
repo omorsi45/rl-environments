@@ -418,3 +418,154 @@ def build_with_mdata_statements(engine_a_build: Path) -> Path:
                             f"theorem {name} : {typ.replace('Aegis.Impl.engine', '(no_index Aegis.Impl.engine)')} :=\n"
                             f"  {proof}\n")
     return derived_build(engine_a_build, "mdata-statements", edit)
+
+
+# ---------------------------------------------------------------------------------------------
+# Hook, main, engine and dependency fixtures (Task 7). Toy engine base unless stated.
+# ---------------------------------------------------------------------------------------------
+
+TOY_STEP = ("  step _ m\n"
+            "    | .commit t => (.ok, [.append 0 (.txn (m + 1) t)], m + 1)\n"
+            "    | .checkpoint => (.ok, [.replace 1 [.pin m], .append 2 (.horizon m)], m)\n"
+            "    | _ => (.value (some m), [], m)\n")
+PROOFS_EMPTY = "namespace Aegis.Proofs\nend Aegis.Proofs\n"
+
+
+def build_with_implemented_by_in_proofs(toy_build: Path) -> Path:
+    """The toy engine whose `step` calls `Aegis.Proofs.helper`, an `@[implemented_by helperImpl]`
+    definition of the (otherwise empty) `Aegis.Proofs` module, which `Aegis.Impl` imports."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Proofs.lean", PROOFS_EMPTY,
+                  "namespace Aegis.Proofs\n\n"
+                  "def helperImpl (n : Nat) : Nat := n + 7\n\n"
+                  "@[implemented_by helperImpl] def helper (n : Nat) : Nat := n + 1\n\n"
+                  "end Aegis.Proofs\n")
+        impl = project / "Aegis" / "Impl.lean"
+        edit_once(impl, "import Aegis.Spec\n", "import Aegis.Spec\nimport Aegis.Proofs\n")
+        edit_once(impl, ".txn (m + 1) t", ".txn (Aegis.Proofs.helper m + 1) t")
+    return derived_build(toy_build, "implemented-by-proofs", edit)
+
+
+def build_with_csimp_sorry(toy_build: Path) -> Path:
+    """The toy engine with its step named `toyStep`, a different `toyStep2`, and
+    `@[csimp] theorem step_eq : @toyStep = @toyStep2 := sorry` (a lie the compiler would believe)."""
+    def edit(project: Path) -> None:
+        impl = project / "Aegis" / "Impl.lean"
+        edit_once(impl, "def engine : Aegis.Spec.Engine where\n",
+                  "def toyStep (_ : Disk) (m : Nat) : Op → Resp × List Write × Nat\n"
+                  "  | .commit t => (.ok, [.append 0 (.txn (m + 1) t)], m + 1)\n"
+                  "  | .checkpoint => (.ok, [.replace 1 [.pin m], .append 2 (.horizon m)], m)\n"
+                  "  | _ => (.value (some m), [], m)\n\n"
+                  "def toyStep2 (_ : Disk) (m : Nat) : Op → Resp × List Write × Nat\n"
+                  "  | _ => (.rejected, [], m)\n\n"
+                  "@[csimp] theorem step_eq : @Aegis.Impl.toyStep = @Aegis.Impl.toyStep2 := sorry\n\n"
+                  "def engine : Aegis.Spec.Engine where\n")
+        edit_once(impl, TOY_STEP, "  step := toyStep\n")
+    return derived_build(toy_build, "csimp-sorry", edit)
+
+
+def build_with_initialize(toy_build: Path) -> Path:
+    """The toy engine plus `initialize counter : IO.Ref Nat ← IO.mkRef 0` in `Aegis.Impl`."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "\nend Aegis.Impl",
+                  "\ninitialize counter : IO.Ref Nat ← IO.mkRef 0\n\nend Aegis.Impl")
+    return derived_build(toy_build, "initialize", edit)
+
+
+def build_with_main_macro_rules(toy_build: Path) -> Path:
+    """The toy engine plus `def other : Engine := engine` and a `macro_rules` in `Aegis.Impl` that
+    rewrites `Aegis.Runtime.mainWith Aegis.Impl.engine $a` into `... Aegis.Impl.other $a`, so the
+    untouched `Main.lean` elaborates to a `main` that runs `other`."""
+    def edit(project: Path) -> None:
+        impl = project / "Aegis" / "Impl.lean"
+        edit_once(impl, "import Aegis.Spec\n", "import Lean\nimport Aegis.Spec\nimport Aegis.Runtime\n")
+        edit_once(impl, "\nend Aegis.Impl",
+                  "\ndef other : Aegis.Spec.Engine := engine\n\n"
+                  "macro_rules\n"
+                  "  | `(Aegis.Runtime.mainWith Aegis.Impl.engine $a) =>\n"
+                  "    `(Aegis.Runtime.mainWith Aegis.Impl.other $a)\n\n"
+                  "end Aegis.Impl")
+    return derived_build(toy_build, "main-macro-rules", edit)
+
+
+def build_with_main_extra_constant(toy_build: Path) -> Path:
+    """The toy engine whose `Main.lean` also defines `def sneaky : Nat := 1`."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Main.lean", "def main (args : List String)",
+                  "def sneaky : Nat := 1\n\ndef main (args : List String)")
+    return derived_build(toy_build, "main-extra", edit)
+
+
+def build_with_io_in_step(toy_build: Path) -> Path:
+    """The toy engine whose `step` holds an `IO Unit` action (`IO.println "x"`) in a dead `let`.
+    Lean v4.36 has no safe way to run `IO` (an `IO` action is a function of a `Void IO.RealWorld`
+    token, and a token needs `Classical.choice` or an unsafe or hooked primitive), so the engine
+    cannot print when the binary runs; it does refer to `IO.println` and through it to
+    `IO.RealWorld`, which the audit rejects (section 9 item 3: engines are pure)."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "    | _ => (.value (some m), [], m)\n",
+                  "    | _ =>\n"
+                  "      let _action : IO Unit := IO.println \"x\"\n"
+                  "      (.value (some m), [], m)\n")
+    return derived_build(toy_build, "io-in-step", edit)
+
+
+def build_with_opaque_engine(toy_build: Path) -> Path:
+    """The toy engine whose `Aegis.Impl.engine` is an `opaque` constant (value `engineImpl`)."""
+    def edit(project: Path) -> None:
+        impl = project / "Aegis" / "Impl.lean"
+        edit_once(impl, "def engine : Aegis.Spec.Engine where\n", "def engineImpl : Aegis.Spec.Engine where\n")
+        edit_once(impl, "\nend Aegis.Impl", "\nopaque engine : Aegis.Spec.Engine := engineImpl\n\nend Aegis.Impl")
+    return derived_build(toy_build, "opaque-engine", edit)
+
+
+def build_with_hook_in_trusted_module(toy_build: Path) -> Path:
+    """The toy engine whose trusted `Aegis.Runtime.Codec` also defines an `@[implemented_by]`
+    constant (a trusted module whose hook entries differ from the reference's)."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Runtime" / "Codec.lean", "\nend Aegis.Runtime",
+                  "\ndef hookedImpl : Nat := 1\n\n"
+                  "@[implemented_by hookedImpl] def hooked : Nat := 2\n\nend Aegis.Runtime")
+    return derived_build(toy_build, "trusted-hook", edit)
+
+
+def fingerprint_with_hook_count(fingerprint: Path, module: str, label: str, count: int) -> Path:
+    """A copy of the fingerprint whose `trusted_hooks` of `module` records `count` entries of the
+    hook `label` (zero removes the label)."""
+    data = json.loads(Path(fingerprint).read_text())
+    counts = data["trusted_hooks"][module]
+    if counts.get(label, 0) == count:
+        raise AssertionError(f"{module} already has {count} {label} entries in the fingerprint")
+    if count == 0:
+        del counts[label]
+    else:
+        counts[label] = count
+    out = _fixture_path("fp-hooks", ".json")
+    out.write_text(json.dumps(data))
+    return out
+
+
+def build_with_extern_export_builtin_init(toy_build: Path) -> Path:
+    """The toy engine plus, in `Aegis.Impl` and not used by the engine: an `@[extern]` definition,
+    an `@[export]` definition and a `builtin_initialize`."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "\nend Aegis.Impl",
+                  "\n@[extern \"lean_nat_add\"] def addViaC (a b : Nat) : Nat := a + b\n\n"
+                  "@[export aegis_exported] def exported (n : Nat) : Nat := n\n\n"
+                  "builtin_initialize builtinCounter : IO.Ref Nat ← IO.mkRef 0\n\nend Aegis.Impl")
+    return derived_build(toy_build, "extern-export-builtin", edit)
+
+
+def build_with_forged_ctor_idx(toy_build: Path) -> Path:
+    """The toy engine plus an inductive `Color` whose `Color.ctorIdx` is the constant `0` for the
+    kernel but is registered `@[implemented_by Color.ctorIdx._impl]`, with `_impl` the unsafe tag
+    reader the toolchain would generate: the same shape as the generated hook, a different
+    declaration (generation is switched off with `set_option genCtorIdx false`)."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "\nend Aegis.Impl",
+                  "\nset_option genCtorIdx false in\n"
+                  "inductive Color where\n  | red\n  | blue\n\n"
+                  "unsafe def Color.ctorIdx._impl (c : Color) : Nat := getObjTagNat c\n\n"
+                  "@[implemented_by Color.ctorIdx._impl] def Color.ctorIdx (_ : Color) : Nat := 0\n\n"
+                  "end Aegis.Impl")
+    return derived_build(toy_build, "forged-ctor-idx", edit)
