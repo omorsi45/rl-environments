@@ -1,6 +1,4 @@
 # Toolchain and environments (installed inside the workspace for isolation)
-/.toolchain/
-/.venv/
 .lake/
 /build/
 __pycache__/
@@ -11,7 +9,13 @@ __pycache__/
 # Superpowers working artifacts (local only)
 /docs/superpowers/
 /.superpowers/
-/.worktrees/
 
 # OS
 .DS_Store
+/.spike/
+
+# Heavy dirs live in *.nosync (Desktop syncs to iCloud Drive; synced toolchain reads block)
+/toolchain.nosync/
+/build.nosync/
+/worktrees.nosync/
+*.nosync/
