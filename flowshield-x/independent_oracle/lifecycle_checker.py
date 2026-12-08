@@ -95,16 +95,18 @@ def _erase(state: EffectiveState, customer_ids: Iterable[str]) -> None:
         state.erased.add(cid)
 
 
-def generation_state(fixture: Fixture, generation_day: int, days: Iterable[int]) -> EffectiveState:
+def generation_state(fixture: Fixture, generation_day: int, days: Iterable[int],
+                     applications: Optional[list] = None) -> EffectiveState:
     """The effective state a report generated on ``generation_day`` is computed from.
 
     Business events of every day ``<= generation_day`` are applied (business-metrics.md section 1) but
     erasure only through retention runs of days strictly before it (section 3.2 follow-up timing).
     """
     state = EffectiveState.at_day(without_erasure_requests(fixture), generation_day)
-    erased = {a.customer_id for a in erasure_applications(fixture, days)
-              if a.operation_day < generation_day and a.records_affected == 1}
-    _erase(state, erased)
+    if applications is None:
+        applications = erasure_applications(fixture, days)
+    _erase(state, {a.customer_id for a in applications
+                   if a.operation_day < generation_day and a.records_affected == 1})
     return state
 
 
