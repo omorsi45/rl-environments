@@ -83,3 +83,7 @@ Plain module targets work: Lake builds `Aegis.Spec` and `Aegis.Runtime` and thei
 without resolving the default `Aegis` root (which imports the missing `Aegis.Impl` and
 `Aegis.Proofs`), so no extra `lean_lib` is needed. The test for this is marked `slow`
 (registered in `pytest.ini`) and stays in the default run.
+
+## Engine A's proofs
+
+Engine A (`reference_solutions/journal_oriented`, with the `reference_solutions/common` overlay) carries closed proofs of all 17 obligations in `Aegis/Proofs.lean`, under the names listed in `specification/obligations.json`. Build and check them with `. scripts/env.sh && AEGIS_WFAIL=1 sh scripts/build_solution.sh reference_solutions/journal_oriented reference_solutions/common` (add `AEGIS_KEEP_LAKE=1` for incremental authoring builds; warnings are errors, so a `sorry` fails the build). The independent check is `python -m pytest tests/test_reference_a_proofs.py -q --basetemp=$AEGIS_BUILD/pytest-p3` (marked `slow`): it rebuilds engine A into a unique build directory, generates a `Check.lean` that restates every obligation as `example : <Prop> Aegis.Impl.engine := @<theorem>` from the JSON, and asserts that Lean accepts it and that each theorem's axioms are a subset of `propext`, `Classical.choice` and `Quot.sound`. The same file holds negative controls (a theorem paired with the wrong Prop, and a missing theorem), which must make the harness fail.
