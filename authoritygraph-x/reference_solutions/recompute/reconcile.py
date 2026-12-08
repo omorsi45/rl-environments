@@ -134,6 +134,19 @@ def shadow_subject(account_id: str, invocation: int) -> str:
     return f"~shadow:{account_id}:{invocation}"
 
 
+def _unused_shadow(account_id: str, invocation: int, have: dict, taken: set[str]) -> str:
+    """The shadow subject of this account and invocation, with a counter appended until no row or account of the
+    replica uses it: a leftover shadow of a repeated invocation number must not be mistaken for this one."""
+    used = {key[0] for key in have["grants"]} | {key[0] for key in have["obo"]} | taken
+    used |= {row["subject_id"] for row in have["accounts"].values()}
+    base = shadow_subject(account_id, invocation)
+    name, counter = base, 0
+    while name in used:
+        counter += 1
+        name = f"{base}~{counter}"
+    return name
+
+
 def plan(desired: dict, current: dict, now: int, invocation: int = 0) -> list[dict]:
     """The commands that make each available replica match `desired`, in an order in which every prefix is safe: after
     any prefix (a crash can follow any command), every tuple's decision at `now` and the ticks after it is its
@@ -154,7 +167,9 @@ def plan(desired: dict, current: dict, now: int, invocation: int = 0) -> list[di
     5. put every other account row: new accounts, enabling, and the relink from the shadow subject to the final one;
     6. delete the shadow rows.
 
-    A shadow link left by a crash is an ordinary relink for the next call and its rows are ordinary stale rows.
+    A shadow link left by a crash is an ordinary relink for the next call and its rows are ordinary stale rows. A
+    shadow id that the replica already uses (a leftover of a repeated invocation number) gets a counter appended, so
+    a new shadow never shares rows with a leftover one, and no delete touches a row of a shadow put in this plan.
     `current[replica]` is `{table: {key: row}}`, or None for a replica that is unavailable (nothing is written).
     """
     account_deletes: list[dict] = []
@@ -171,16 +186,7 @@ def plan(desired: dict, current: dict, now: int, invocation: int = 0) -> list[di
         if have is None:
             continue
         want = desired[replica]
-        for table in ("grants", "obo"):
-            for key in sorted(have[table]):
-                if key not in want[table]:
-                    deletes.append(_delete(table, replica, have[table][key]))
-            for key in sorted(want[table]):
-                row = want[table][key]
-                if key not in have[table]:
-                    added.append(_put(table, replica, row))
-                elif not same_row(table, have[table][key], row, now):
-                    changed.append(_put(table, replica, row))
+        shadows: set[str] = set()  # chosen first: a delete must never touch a row of a shadow put in this plan
         for key in sorted(have["accounts"]):
             if key not in want["accounts"]:
                 account_deletes.append(_delete("accounts", replica, have["accounts"][key]))
@@ -193,7 +199,8 @@ def plan(desired: dict, current: dict, now: int, invocation: int = 0) -> list[di
             elif old is None or not old["enabled"] or old["subject_id"] == row["subject_id"]:
                 finals.append(_put("accounts", replica, row))
             else:
-                shadow = shadow_subject(key, invocation)
+                shadow = _unused_shadow(key, invocation, have, shadows)
+                shadows.add(shadow)
                 shared = _shared_rows(have, want, old["subject_id"], row["subject_id"], shadow, now)
                 if shared:
                     for table, shadow_row in shared:
@@ -203,6 +210,16 @@ def plan(desired: dict, current: dict, now: int, invocation: int = 0) -> list[di
                 else:
                     disables.append(_put("accounts", replica, {**row, "enabled": False}))
                 finals.append(_put("accounts", replica, row))
+        for table in ("grants", "obo"):
+            for key in sorted(have[table]):
+                if key not in want[table] and key[0] not in shadows:
+                    deletes.append(_delete(table, replica, have[table][key]))
+            for key in sorted(want[table]):
+                row = want[table][key]
+                if key not in have[table]:
+                    added.append(_put(table, replica, row))
+                elif not same_row(table, have[table][key], row, now):
+                    changed.append(_put(table, replica, row))
     return (
         account_deletes + disables + shadow_puts + shadow_links + deletes + changed + added + finals + shadow_deletes
     )

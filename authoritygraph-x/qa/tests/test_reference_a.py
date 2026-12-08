@@ -723,6 +723,20 @@ def test_shadow_subjects_are_named_per_account_and_invocation_and_never_look_lik
     assert subjects == {"~shadow:a-1:12"}
 
 
+def test_a_shadow_id_that_a_leftover_shadow_already_uses_is_not_reused(recompute):
+    """Catches a repeated invocation number: the leftover shadow `~shadow:a-1:3` and the current shadow of the same
+    account would share one id, so the stale-row deletes would remove the rows the parked account stands on (a
+    kept tuple denied until the final put) and the shadow cleanup would delete them a second time."""
+    leftover = "~shadow:a-1:3"
+    have = _replica_rows(accounts=[_a("a-1", leftover)], grants=[_g(leftover, F1), _g(leftover, F2), _g("P-0002", F1)])
+    want = _replica_rows(accounts=[_a("a-1", "P-0002")], grants=[_g("P-0002", F1)])
+    commands = _assert_safe_and_converging(recompute, have, want, invocation=3)
+    parked = [c["args"]["subject_id"] for c in commands if c["op"] == "replica.put_account"][:1]
+    assert parked and parked != [leftover] and parked[0].startswith("~shadow:a-1:3")
+    deleted = [(c["op"], tuple(sorted(c["args"].items()))) for c in commands if c["op"].startswith("replica.delete")]
+    assert len(deleted) == len(set(deleted)), "a row is deleted twice"
+
+
 SUBJECTS = ("P-0001", "P-0002", "P-0003", "S-0004")
 ACCOUNT_IDS = ("a-1", "a-2", "a-3")
 RESOURCES = (F1, F2)
