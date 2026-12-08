@@ -16,12 +16,12 @@ postulate). Negative controls feed the same harness a wrong Prop and a missing t
 import json
 import os
 import re
-import shutil
 import subprocess
 import uuid
 
 import pytest
 
+from authoring.testsupport import scratch
 from conftest import aegis_build, repo_root
 
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -111,13 +111,13 @@ def assert_built(result):
 
 @pytest.fixture(scope="module")
 def assembled():
-    """Engine A, built with the common overlay and `--wfail` into a unique build directory."""
-    path, result = build_engine_a("ref-a-proofs", "common")
-    try:
+    """Engine A, built with the common overlay and `--wfail` into a unique build directory
+    (removed at the end of the module unless AEGIS_KEEP_SCRATCH=1)."""
+    with scratch.Scope("assembled") as owner:
+        path, result = build_engine_a("ref-a-proofs", "common")
+        owner.add(path)
         assert_built(result)
         yield path
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
 
 
 def test_parser_flags_a_forbidden_axiom():
@@ -141,7 +141,7 @@ def test_engine_a_builds_with_the_sanity_checks_overlay():
         assert sanity.is_file() and "#guard" in sanity.read_text()
         assert "import Aegis.Proofs.Sanity" in (path / "Aegis" / "Proofs.lean").read_text()
     finally:
-        shutil.rmtree(path, ignore_errors=True)
+        scratch.discard(path)
 
 
 @pytest.mark.slow

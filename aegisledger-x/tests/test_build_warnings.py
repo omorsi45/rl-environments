@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 
+from authoring.testsupport import scratch
 from conftest import aegis_build, repo_root
 
 SORRY = "namespace Aegis.Proofs\ntheorem t : True := by sorry\nend Aegis.Proofs\n"
@@ -20,8 +21,9 @@ def sorry_solution(tmp_path):
     shutil.copytree(repo_root() / "authoring" / "fixtures" / "toy_engine", sol)
     (sol / "Aegis" / "Proofs.lean").write_text(SORRY)
     name = "sorry-" + uuid.uuid4().hex[:8]
-    yield sol, name
-    shutil.rmtree(aegis_build() / name, ignore_errors=True)
+    with scratch.Scope("sorry_solution") as owner:
+        owner.add(aegis_build() / name)
+        yield sol, name
 
 
 def build(sol, name, wfail):

@@ -7,13 +7,14 @@ reference_solutions/journal_oriented. The tests that build and run a mutant are 
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from authoring.testsupport import builds, mutants
+from authoring.testsupport import builds, mutants, scratch
 from verifier.behavioral import property_cases, run_suite
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -22,7 +23,15 @@ _ENGINE_A = _REPO_ROOT / "reference_solutions" / "journal_oriented"
 MUTANTS = ("a_journal_first", "a_keeps_stale", "a_dup_journal_only")
 
 
-def _build_mutant(name):
+def _owned_by(owner, name):
+    """Hand the overlay and the build directory of mutant `name` to the scratch scope `owner`."""
+    root = Path(os.environ["AEGIS_BUILD"])
+    owner.add(root / "mutants" / name)
+    owner.add(root / name)
+
+
+def _build_mutant(name, owner):
+    _owned_by(owner, name)
     return builds.build(_ENGINE_A, mutants.materialize(name), name=name)
 
 
@@ -34,15 +43,16 @@ def failures_for(failures, name):
 def failures(tmp_path_factory):
     """Failing cases of the whole suite for every mutant: {mutant: [{"case", "message"}]}."""
     out = {}
-    for name in MUTANTS:
-        binary = _build_mutant(name)
-        results = tmp_path_factory.mktemp(name) / "results.json"
-        proc = subprocess.run(
-            [sys.executable, "-m", "verifier.behavioral.run_suite", "--bin", str(binary), "--out", str(results)],
-            capture_output=True, text=True, cwd=_REPO_ROOT, timeout=1200)
-        assert proc.returncode == 1, (name, proc.returncode, proc.stdout[-2000:], proc.stderr[-2000:])
-        out[name] = json.loads(results.read_text())["failures"]
-    return out
+    with scratch.Scope("mutant-builds") as owner:  # the builds go when the module ends
+        for name in MUTANTS:
+            binary = _build_mutant(name, owner)
+            results = tmp_path_factory.mktemp(name) / "results.json"
+            proc = subprocess.run(
+                [sys.executable, "-m", "verifier.behavioral.run_suite", "--bin", str(binary), "--out", str(results)],
+                capture_output=True, text=True, cwd=_REPO_ROOT, timeout=1200)
+            assert proc.returncode == 1, (name, proc.returncode, proc.stdout[-2000:], proc.stderr[-2000:])
+            out[name] = json.loads(results.read_text())["failures"]
+        yield out
 
 
 def test_every_mutation_finds_its_text_exactly_once_in_engine_a_and_has_empty_proofs():
@@ -59,14 +69,16 @@ def test_every_mutation_finds_its_text_exactly_once_in_engine_a_and_has_empty_pr
 
 
 def test_materialize_applies_the_single_replacement_to_engine_a_and_adds_empty_proofs():
-    for name in MUTANTS:
-        mutation = mutants.load_mutation(name)
-        overlay = mutants.materialize(name)
-        original = (_ENGINE_A / mutation["file"]).read_text(encoding="utf-8")
-        mutated = (overlay / mutation["file"]).read_text(encoding="utf-8")
-        assert mutated == original.replace(mutation["find"], mutation["replace"])
-        assert mutated != original
-        assert (overlay / "Aegis/Proofs.lean").read_text().split() == ["namespace", "Aegis.Proofs", "end", "Aegis.Proofs"]
+    with scratch.Scope("overlays") as owner:
+        for name in MUTANTS:
+            mutation = mutants.load_mutation(name)
+            _owned_by(owner, name)
+            overlay = mutants.materialize(name)
+            original = (_ENGINE_A / mutation["file"]).read_text(encoding="utf-8")
+            mutated = (overlay / mutation["file"]).read_text(encoding="utf-8")
+            assert mutated == original.replace(mutation["find"], mutation["replace"])
+            assert mutated != original
+            assert (overlay / "Aegis/Proofs.lean").read_text().split() == ["namespace", "Aegis.Proofs", "end", "Aegis.Proofs"]
 
 
 def test_a_find_that_does_not_occur_exactly_once_fails_loudly(monkeypatch):
@@ -103,10 +115,11 @@ def test_property_family_reports_a_shrunk_scenario_on_a_journal_first(tmp_path):
     (a crash between the two writes of a compaction). The generator tracks the horizon, so most
     drawn compactions are accepted, and a crashing process prefers an accepted compaction that
     moves it as its crash op."""
-    binary = _build_mutant("a_journal_first")
-    out = list(property_cases.property_cases(binary, tmp_path / "prop"))
-    assert [c.case_id for c in out] == ["property:shrunk"]
-    results = run_suite.run_cases(binary, out, tmp_path)
+    with scratch.Scope("a_journal_first") as owner:
+        binary = _build_mutant("a_journal_first", owner)
+        out = list(property_cases.property_cases(binary, tmp_path / "prop"))
+        assert [c.case_id for c in out] == ["property:shrunk"]
+        results = run_suite.run_cases(binary, out, tmp_path)
     assert results.passed == 0 and results.failures[0]["case"] == "property:shrunk"
     assert "shrunk scenario: " in results.failures[0]["message"]
 

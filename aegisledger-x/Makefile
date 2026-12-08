@@ -1,4 +1,4 @@
-.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test-formal test test-fast build grade
+.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test-formal test test-fast build grade clean-scratch
 
 # Later tasks add targets here.
 #
@@ -53,3 +53,20 @@ grade:
 	@. scripts/env.sh && out="$${OUT:-$$AEGIS_BUILD/grades/$$(basename "$(SUB)")}" && \
 	python -m verifier.formal.grade --submission "$(SUB)" --out-dir "$$out" && \
 	echo "results: $$out/reward.json"
+
+# Removes what test runs create under $AEGIS_BUILD (left behind by an interrupted run or by
+# AEGIS_KEEP_SCRATCH=1): fixtures, test builds, grade work directories, pytest's temporary
+# directories and the grader's default trusted reference (rebuilt on demand). Nothing else: the
+# toolchain and the venv live in the main checkout's toolchain.nosync/, and other builds and logs in
+# $AEGIS_BUILD are kept.
+clean-scratch:
+	@. scripts/env.sh && test -n "$$AEGIS_BUILD" && \
+	if [ -d "$$AEGIS_BUILD" ]; then \
+		cd "$$AEGIS_BUILD" && \
+		rm -rf fixtures audit-mutant-* pytest-* grade-* ref-a-proofs-* ref-a-checks-* p4-engine-a-* \
+			p4-toy-* p4-wf-* trusted-ref trusted-ref-* trusted-ref.tmp-* tamper-* test-assemble-* \
+			test-assemble-link-* bs-* sorry-* policy-*.json behavioral-* trusted-only oracle_engine_a \
+			oracle_toy toy_engine_cli down_engine_cli mutants && \
+		for m in $$(ls "$$AEGIS_REPO/qa/incorrect_controls"); do rm -rf "./$$m"; done && \
+		echo "[make $@] $$(du -sh "$$AEGIS_BUILD" | cut -f1) left in $$AEGIS_BUILD"; \
+	fi

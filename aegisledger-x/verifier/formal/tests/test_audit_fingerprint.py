@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from authoring.testsupport import scratch
 from verifier.formal import audit_tool
 from verifier.formal.tests.conftest import TRUSTED_BUILD, aegis_build
 
@@ -235,7 +236,7 @@ def test_fingerprint_changes_when_one_trusted_literal_changes(audit_bin, trusted
     # a copy of the specification; the copy is rebuilt trusted-only and fingerprinted. Exactly the
     # constants that mention it (it and its dependents) differ; every `Aegis.Spec` constant, which
     # does not import the codec, is identical.
-    tampered = aegis_build() / f"tamper-{uuid.uuid4().hex[:8]}"
+    tampered = scratch.own(aegis_build() / f"tamper-{uuid.uuid4().hex[:8]}")
     shutil.copytree(trusted_build, tampered)  # keeps the finished build: only Codec and its importers rebuild
     _edit_once(tampered / "Aegis" / "Runtime" / "Codec.lean", "c.toNat - 48", "c.toNat - 49")
     env = {k: v for k, v in os.environ.items() if k != "AEGIS_KEEP_LAKE"}
@@ -275,7 +276,7 @@ def test_selftest_passes_on_the_real_serializer(audit_bin):
 def test_selftest_detects_a_serializer_that_drops_fields(audit_bin, tmp_path):
     # catches: a self-test that always passes. A copy of the audit package whose serializer drops
     # two fields (inductive numNested and the letE nondep flag) must fail it, naming both pairs.
-    package = aegis_build() / f"audit-mutant-{uuid.uuid4().hex[:8]}"
+    package = scratch.own(aegis_build() / f"audit-mutant-{uuid.uuid4().hex[:8]}")
     shutil.copytree(audit_tool.AUDIT_DIR, package, ignore=shutil.ignore_patterns(".lake"))
     serialize = package / "AegisAudit" / "Serialize.lean"
     _edit_once(serialize, '" numNested=" ++ toString v.numNested ++ " isRec="', '" isRec="')

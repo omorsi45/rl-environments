@@ -5,6 +5,7 @@ import json
 import uuid
 from pathlib import Path
 
+from authoring.testsupport import scratch
 from verifier.formal import audit_tool
 from verifier.formal.tests.conftest import REPO, aegis_build
 
@@ -28,7 +29,7 @@ HOOK_EXTENSIONS = {"implemented_by": "Lean.Compiler.implementedByAttr", "extern"
 
 
 def run_audit(audit_bin, project, fingerprint, name="audit"):
-    out = aegis_build() / "fixtures" / f"{name}-{uuid.uuid4().hex[:8]}.json"
+    out = scratch.own(aegis_build() / "fixtures" / f"{name}-{uuid.uuid4().hex[:8]}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     result = audit_tool.audit(project, fingerprint, OBLIGATIONS, out, binary=audit_bin)
     assert "timeout" not in result, result

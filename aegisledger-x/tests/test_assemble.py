@@ -8,15 +8,15 @@ import uuid
 
 import pytest
 
+from authoring.testsupport import scratch
 from conftest import aegis_build, load_assemble, repo_root, run_assemble
 
 
 @pytest.fixture
 def out_dir():
     """A fresh, not yet existing output directory under $AEGIS_BUILD."""
-    path = aegis_build() / ("test-assemble-" + uuid.uuid4().hex[:8])
-    yield path
-    shutil.rmtree(path, ignore_errors=True)
+    with scratch.Scope("out_dir") as owner:
+        yield owner.add(aegis_build() / ("test-assemble-" + uuid.uuid4().hex[:8]))
 
 
 @pytest.fixture
@@ -541,7 +541,7 @@ def test_build_script_names_output_after_basename(tmp_path, stub_lake):
         assert result.stdout.strip().splitlines()[-1] == str(out / ".lake/build/bin/aegis")
         assert (out / "assembly.json").exists()
     finally:
-        shutil.rmtree(out, ignore_errors=True)
+        scratch.discard(out)
 
 
 def test_build_script_name_override(tmp_path, stub_lake):
@@ -555,7 +555,7 @@ def test_build_script_name_override(tmp_path, stub_lake):
         assert result.stdout.strip().splitlines()[-1] == str(out / ".lake/build/bin/aegis")
         assert not (aegis_build() / "solution").exists()
     finally:
-        shutil.rmtree(out, ignore_errors=True)
+        scratch.discard(out)
 
 
 @pytest.mark.parametrize("bad", ["a/b", "..", "."])
@@ -784,4 +784,4 @@ def test_build_script_keep_lake_only_when_env_is_exactly_one(tmp_path, stub_lake
             assert result.returncode == 0, result.stderr
             assert marker.exists() == survives, value
     finally:
-        shutil.rmtree(out, ignore_errors=True)
+        scratch.discard(out)

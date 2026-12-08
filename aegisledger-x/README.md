@@ -50,6 +50,7 @@ with a `lean-toolchain` file, such as `specification/`.
 | `make test-formal` | Runs the formal verifier's tests (`verifier/formal`): policy scanners, audit tool, grader |
 | `make test-fast` | All five test targets without the tests marked `slow` (about 1 minute) |
 | `make test` | `test-spec`, `test-python`, `test-oracle`, `test-behavioral`, `test-formal` |
+| `make clean-scratch` | Removes what test runs create under `$AEGIS_BUILD` (fixtures, test builds, grade work directories, pytest's temporary directories, the grader's default trusted reference) and prints what is left. Every test already removes its own scratch when its pytest scope ends; this is for a run that was interrupted, or one made with `AEGIS_KEEP_SCRATCH=1` (exactly `1`: keep every test's fixtures and builds for inspection). Never touches the toolchain or the venv (they live in the main checkout's `toolchain.nosync/`) |
 | `make grade SUB=<dir> [OUT=<dir>]` | Grades a submission in local-authoring mode (see Grading below); results in `OUT`, by default `$AEGIS_BUILD/grades/<basename of SUB>` |
 | `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build` (warnings do not fail it, so a `sorry` still yields a binary; set `AEGIS_WFAIL=1` to add `--wfail`); runs no policy scan, so it is not the grading build by itself; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide. Set `AEGIS_KEEP_LAKE=1` (exactly `1`; authoring only, never the grading path) to carry the previous build's `.lake` over so Lean rebuilds only what changed. Engine A needs the shared proof lemmas: `sh scripts/build_solution.sh reference_solutions/journal_oriented reference_solutions/common` |
 
@@ -126,7 +127,11 @@ listed in `assembly.json`); check the hash of the copy's trusted files against t
 `verifier/formal/policy_scan.py`, and the authoritative Lean-parser check `aegis-audit policy`, which
 parses every solver file with Lean's own parser against the trusted reference build and rejects any
 parse error, any command, declaration, modifier, attribute, option, identifier or tactic outside
-the rules, and any `open` or `namespace` that could activate scoped syntax; both are recorded in
+the rules; its parser scope follows `open`, `namespace`, `section` and `end` the way Lean's frontend
+does, so `open List` or `namespace List` activates `List`'s scoped syntax for what follows, and it
+rejects only an `open` whose effect on the parser depends on namespaces it cannot see, for example
+`open List` inside a namespace that also has a `List` of its own (write `open _root_.List`) or `open
+Aegis.Spec List` (open `List` on its own line); both are recorded in
 `policy.json`, and a violation of either stops the grade, nothing is built);
 `lake build` with a clean environment; the audit (`aegis-audit audit`); the behavioral suite, only
 when the audit gates `modules_ok`, `trusted_equal`, `replay_ok`, `engine_ok`, `main_ok` and

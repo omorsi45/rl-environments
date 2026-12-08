@@ -1,7 +1,8 @@
 """Fixture writers of the audit tests (shared by later audit tasks).
 
 Rules (plan P4 global constraints): a writer edits text of a copy and raises unless each edit's
-anchor occurs exactly once; it returns a `Path` under `$AEGIS_BUILD/fixtures/<name>-<uuid>`. A
+anchor occurs exactly once; it returns a `Path` under `$AEGIS_BUILD/fixtures/<name>-<uuid>`, owned
+by the active scratch scope (removed when the test, or the fixture that called the writer, ends). A
 build-level fixture (an edited copy of a finished build) is made with `derived_build`, which asserts
 the build exited 0. The test using a fixture asserts that the constant it targets exists.
 
@@ -18,6 +19,7 @@ import shutil
 import uuid
 from pathlib import Path
 
+from authoring.testsupport import scratch
 from authoring.testsupport.submissions import merged
 from verifier.formal.tests.conftest import REPO, aegis_build, derived_build
 
@@ -31,9 +33,10 @@ def edit_once(path: Path, old: str, new: str) -> None:
 
 
 def _fixture_path(name: str, suffix: str = "") -> Path:
+    """A fresh path `$AEGIS_BUILD/fixtures/<name>-<uuid><suffix>`, owned by the active scratch scope."""
     root = aegis_build() / "fixtures"
     root.mkdir(parents=True, exist_ok=True)
-    return root / f"{name}-{uuid.uuid4().hex[:8]}{suffix}"
+    return scratch.own(root / f"{name}-{uuid.uuid4().hex[:8]}{suffix}")
 
 
 def _entries(fingerprint: Path) -> tuple:
@@ -700,10 +703,13 @@ def submission_with_lake_import(toy: Path) -> Path:
     return submission_with(toy, "sub-lake-import", edit)
 
 
-def submission_with_open_list(toy: Path) -> Path:
-    """The toy engine with `open List in` before its engine: the textual scan accepts it, the
-    Lean-parser check does not (`List` has scoped syntax in `Init`)."""
+def submission_with_shadowed_open_list(toy: Path) -> Path:
+    """The toy engine with `theorem List.helper` (so the namespace `Aegis.Impl.List` exists) and
+    `open List in` before its engine, both inside `namespace Aegis.Impl`: the textual scan accepts
+    it; the Lean-parser check does not, since whether the build's `open List` opens `List`'s
+    scoped syntax or the solver's `Aegis.Impl.List` cannot be told without elaborating."""
     def edit(project: Path) -> None:
         edit_once(project / "Aegis" / "Impl.lean", "def engine : Aegis.Spec.Engine where\n",
+                  "theorem List.helper : True := trivial\n\n"
                   "open List in\ndef engine : Aegis.Spec.Engine where\n")
-    return submission_with(toy, "sub-open-list", edit)
+    return submission_with(toy, "sub-shadowed-open-list", edit)

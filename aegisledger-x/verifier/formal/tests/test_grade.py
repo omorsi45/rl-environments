@@ -16,6 +16,7 @@ import uuid
 
 import pytest
 
+from authoring.testsupport import scratch
 from verifier.formal import policy_scan
 from verifier.formal.tests import fixtures
 from verifier.formal.tests.audit_helpers import GATES
@@ -55,8 +56,9 @@ class Graded:
 
 
 def grade(submission, name, *extra, fingerprint=None):
-    """Grade `submission` through the CLI into a fresh output directory; asserts exit status 0."""
-    out = aegis_build() / "fixtures" / f"grade-{name}-{uuid.uuid4().hex[:8]}"
+    """Grade `submission` through the CLI into a fresh output directory (owned by the active
+    scratch scope); asserts exit status 0."""
+    out = scratch.own(aegis_build() / "fixtures" / f"grade-{name}-{uuid.uuid4().hex[:8]}")
     command = [sys.executable, "-m", "verifier.formal.grade", "--submission", str(submission),
                "--out-dir", str(out), *extra]
     if fingerprint is not None:
@@ -104,13 +106,19 @@ def assert_behavioral_skipped(graded, *failing):
 
 @pytest.fixture(scope="module")
 def engine_a_sub():
-    return fixtures.engine_a_submission()
+    with scratch.Scope("engine_a_sub") as owner:
+        with owner.active():
+            submission = fixtures.engine_a_submission()
+        yield submission
 
 
 @pytest.fixture(scope="module")
 def engine_a_graded(engine_a_sub):
     # the default fingerprint path: the grader builds and fingerprints `specification/` itself
-    return grade(engine_a_sub, "engine-a")
+    with scratch.Scope("engine_a_graded") as owner:
+        with owner.active():
+            graded = grade(engine_a_sub, "engine-a")
+        yield graded
 
 
 # ---- engine A --------------------------------------------------------------------------------
@@ -198,7 +206,7 @@ def test_null_engine_builds_proves_nothing_and_fails_the_suite():
 def test_eval_fails_the_policy_and_nothing_is_built():
     # catches: a grader that builds a submission before (or despite) the policy scan; elaborating
     # the `#eval` would write the marker file
-    marker = aegis_build() / "fixtures" / f"eval-marker-{uuid.uuid4().hex[:8]}"
+    marker = scratch.own(aegis_build() / "fixtures" / f"eval-marker-{uuid.uuid4().hex[:8]}")
     submission = fixtures.submission_with_eval_marker(fixtures.TOY_ENGINE, marker)
     graded = grade(submission, "eval-marker")
     assert_reward_shape(graded)
@@ -219,11 +227,12 @@ def test_eval_fails_the_policy_and_nothing_is_built():
 
 
 def test_a_file_only_the_lean_parser_rejects_stops_the_grade(trusted_fingerprint):
-    # catches: a grader that runs only the textual layer: `open List in` passes it, but it may
-    # activate scoped syntax the Lean-parser check never parsed with (design section 9 item 1)
-    submission = fixtures.submission_with_open_list(fixtures.TOY_ENGINE)
+    # catches: a grader that runs only the textual layer: an `open List in` inside a namespace
+    # that also has a `List` of its own passes it, but whether it opens `List`'s scoped syntax
+    # depends on the build's namespaces (design section 9 item 1)
+    submission = fixtures.submission_with_shadowed_open_list(fixtures.TOY_ENGINE)
     assert policy_scan.scan_project(submission) == {"ok": True, "violations": []}
-    graded = grade(submission, "open-list", fingerprint=trusted_fingerprint)
+    graded = grade(submission, "shadowed-open-list", fingerprint=trusted_fingerprint)
     assert_reward_shape(graded)
     reward = graded.reward
     assert reward["policy_ok"] is False and reward["build_ok"] is None and reward["reward"] == 0

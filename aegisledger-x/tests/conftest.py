@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from authoring.testsupport import builds  # noqa: E402
+from authoring.testsupport import builds, scratch  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -69,10 +69,13 @@ def toy_bin():
     """Path of the compiled toy-engine binary (a runtime fixture, not a reference engine).
 
     Built once per session through authoring/testsupport/builds.py. The build name keeps the
-    output apart from a solution with the same directory name.
+    output apart from a solution with the same directory name. Removed at the end of the session
+    (authoring/testsupport/scratch.py).
     """
     aegis_build()  # fail early with a clear message when AEGIS_BUILD is not set
-    return build_fixture("toy_engine", "toy_engine_cli")
+    with scratch.Scope("toy_bin") as owner:
+        owner.add(aegis_build() / "toy_engine_cli")
+        yield build_fixture("toy_engine", "toy_engine_cli")
 
 
 def build_fixture(fixture: str, build_name: str, extra_env=None) -> Path:
@@ -85,5 +88,8 @@ def build_fixture(fixture: str, build_name: str, extra_env=None) -> Path:
 
 @pytest.fixture(scope="session")
 def down_bin():
-    """Compiled down-engine binary: boot fails whenever file 3 is non-empty. Built once per session."""
-    return build_fixture("down_engine", "down_engine_cli")
+    """Compiled down-engine binary: boot fails whenever file 3 is non-empty. Built once per session,
+    removed at its end."""
+    with scratch.Scope("down_bin") as owner:
+        owner.add(aegis_build() / "down_engine_cli")
+        yield build_fixture("down_engine", "down_engine_cli")

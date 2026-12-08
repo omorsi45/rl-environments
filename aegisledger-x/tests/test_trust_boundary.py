@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from authoring.testsupport import scratch
 from conftest import aegis_build, repo_root
 
 SOLVER_ROOTS = ("Aegis.Impl", "Aegis.Proofs")
@@ -161,12 +162,13 @@ def test_a_changed_main_is_detected(tmp_path):
 
 @pytest.mark.slow
 def test_trusted_modules_build_without_impl_and_proofs():
-    dest = aegis_build() / "trusted-only"
-    copy_trusted_only(_spec_dir(), dest)
-    aegis = dest / "Aegis"
-    assert not any(p.name.startswith(("Impl", "Proofs")) for p in aegis.iterdir())
-    assert not (dest / ".lake").exists()
-    assert shutil.which("lake"), "lake not on PATH: load scripts/env.sh (make test does)"
-    result = subprocess.run(TRUSTED_BUILD, cwd=dest, capture_output=True, text=True, env=os.environ.copy())
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Build completed successfully" in result.stdout + result.stderr
+    with scratch.Scope("trusted-only") as owner:
+        dest = owner.add(aegis_build() / "trusted-only")
+        copy_trusted_only(_spec_dir(), dest)
+        aegis = dest / "Aegis"
+        assert not any(p.name.startswith(("Impl", "Proofs")) for p in aegis.iterdir())
+        assert not (dest / ".lake").exists()
+        assert shutil.which("lake"), "lake not on PATH: load scripts/env.sh (make test does)"
+        result = subprocess.run(TRUSTED_BUILD, cwd=dest, capture_output=True, text=True, env=os.environ.copy())
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Build completed successfully" in result.stdout + result.stderr

@@ -9,7 +9,6 @@ slow.
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -18,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from authoring.testsupport import scratch
 from verifier.formal import audit_tool, grade
 from verifier.formal.tests import fixtures
 from verifier.formal.tests.conftest import REPO, aegis_build, clean_env
@@ -28,7 +28,7 @@ BUILD_ENV_KEYS = {"PATH", "HOME", "TMPDIR", "ELAN_HOME", "LANG", "LAKE_ARTIFACT_
 
 
 def out_dir(name):
-    return aegis_build() / "fixtures" / f"grade-{name}-{uuid.uuid4().hex[:8]}"
+    return scratch.own(aegis_build() / "fixtures" / f"grade-{name}-{uuid.uuid4().hex[:8]}")
 
 
 def stand_in_fingerprint(**changes):
@@ -38,7 +38,7 @@ def stand_in_fingerprint(**changes):
             "lean_version": "stand-in", "trusted_modules": [], "trusted_imports": {}, "trusted_hooks": {},
             "constants": []}
     data.update(changes)
-    path = aegis_build() / "fixtures" / f"fp-stand-in-{uuid.uuid4().hex[:8]}.json"
+    path = scratch.own(aegis_build() / "fixtures" / f"fp-stand-in-{uuid.uuid4().hex[:8]}.json")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data))
     return path
@@ -144,6 +144,7 @@ def test_the_build_runs_in_a_clean_environment(offline, monkeypatch):
     def recorder(argv, cwd, env, timeout=None):
         calls.append((list(map(str, argv)), Path(cwd), dict(env), timeout))
         if list(map(str, argv)) == grade.build_command():
+            scratch.own(Path(cwd).parent)  # the kept work directory (--keep-work) of this grade
             return grade.ProcessResult(1, "stand-in build", False, 0.0)
         return real(argv, cwd, env, timeout)
 
@@ -169,7 +170,6 @@ def test_the_build_runs_in_a_clean_environment(offline, monkeypatch):
     for argv, _, step_env, _ in calls:
         assert "AEGIS_KEEP_LAKE" not in step_env
         assert "--overlay" not in argv and "--keep-lake" not in argv
-    shutil.rmtree(work)  # kept for the checks above (--keep-work)
 
 
 def test_trusted_files_changed_after_assembly_stop_the_grade(offline, monkeypatch):

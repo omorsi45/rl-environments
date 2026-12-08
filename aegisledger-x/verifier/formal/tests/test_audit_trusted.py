@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from authoring.testsupport import scratch
 from verifier.formal import audit_tool
 from verifier.formal.tests import fixtures
 from verifier.formal.tests.audit_helpers import (OBLIGATIONS, assert_modules_pass, assert_replay_pass,
@@ -90,7 +91,7 @@ def test_a_fingerprint_of_another_lean_version_fails_trusted_equality(audit_bin,
     # catches: comparing serializations made by a different Lean as if they were comparable
     data = json.loads(Path(trusted_fingerprint).read_text())
     data["lean_version"] = "0.0.1"
-    other = aegis_build() / "fixtures" / f"fp-version-{uuid.uuid4().hex[:8]}.json"
+    other = scratch.own(aegis_build() / "fixtures" / f"fp-version-{uuid.uuid4().hex[:8]}.json")
     other.parent.mkdir(parents=True, exist_ok=True)
     other.write_text(json.dumps(data))
     result = run_audit(audit_bin, toy_build, other, "fp-version")
@@ -206,7 +207,7 @@ def test_a_project_module_with_a_core_name_fails_modules_ok(audit_bin, toy_build
 def test_a_build_that_cannot_be_loaded_fails_both_checks(audit_bin, toy_build, trusted_fingerprint):
     # catches: a tool that crashes (no audit.json) or passes when the environment cannot be loaded;
     # a missing module olean of the submission must read as a failed audit
-    project = aegis_build() / "fixtures" / f"unloadable-{uuid.uuid4().hex[:8]}"
+    project = scratch.own(aegis_build() / "fixtures" / f"unloadable-{uuid.uuid4().hex[:8]}")
     project.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(toy_build, project, symlinks=True)
     victim = project / ".lake" / "build" / "lib" / "lean" / "Aegis" / "Proofs.olean"
