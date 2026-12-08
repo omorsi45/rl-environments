@@ -572,7 +572,11 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None, env: Optional[Mapping] = None) -> int:
     args = _parser().parse_args(list(sys.argv[1:] if argv is None else argv))
     if args.build_workspace:
-        ws = build_workspace(args.build_workspace)
+        try:
+            ws = build_workspace(args.build_workspace)
+        except RunnerError as exc:
+            print(str(exc), file=sys.stderr)
+            return EXIT_USAGE
         print(f"solver workspace: {ws} (isolation asserted)")
         return EXIT_OK
     if args.score_workspace:

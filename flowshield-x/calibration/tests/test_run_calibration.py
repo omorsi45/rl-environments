@@ -311,6 +311,23 @@ def test_the_cost_budget_stops_further_model_attempts():
     assert rc.budget_exhausted(spent=99.0, limit=None) is False
 
 
+def test_the_cli_builds_an_isolated_workspace_for_an_external_agent(tmp_path):
+    dest = tmp_path / "attempt"
+    assert rc.main(["--build-workspace", str(dest)]) == rc.EXIT_OK
+    rc.assert_isolated(dest)
+    before = rc.tree_digest(dest)
+    assert rc.main(["--build-workspace", str(dest)]) == rc.EXIT_USAGE  # never clobbers an existing workspace
+    assert rc.tree_digest(dest) == before
+
+
+def test_scoring_external_workspaces_needs_an_output_directory(tmp_path):
+    assert rc.main(["--score-workspace", str(tmp_path)]) == rc.EXIT_USAGE
+
+
+def test_a_missing_runner_or_output_is_a_usage_error():
+    assert rc.main([]) == rc.EXIT_USAGE
+
+
 # ------------------------------------------------------------------ real scoring (fast verifier path)
 
 
