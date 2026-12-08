@@ -20,10 +20,12 @@ def a3 : Abs := ((a2.step .snapshot).2.step (.compact 2)).2
 -- Validity: empty and duplicate-key transactions are rejected.
 #guard (Abs.init.step (.commit ⟨7, []⟩)).1 == .rejected
 #guard (Abs.init.step (.commit ⟨7, [(1, 10), (1, 20)]⟩)).1 == .rejected
+#guard (Abs.init.step (.commit ⟨7, []⟩)).2 == Abs.init
+#guard (Abs.init.step (.commit ⟨7, [(1, 10), (1, 20)]⟩)).2 == Abs.init
 
 -- Duplicate detection: the second commit of the same id returns the first receipt.
 #guard (a1.step (.commit t1)).1 == .duplicate ⟨1, 1, digest t1⟩
-#guard (a1.step (.commit t1)).2.log.length == 1
+#guard (a1.step (.commit t1)).2 == a1
 
 -- Reads on a2.
 #guard (a2.step (.read 1)).1 == .value (some 11)
@@ -41,7 +43,7 @@ def a3 : Abs := ((a2.step .snapshot).2.step (.compact 2)).2
 
 -- Snapshot responses and pin idempotence.
 #guard (Abs.init.step .snapshot).1 == .snapshotted 0
-#guard ((Abs.init.step .snapshot).2.step .snapshot).2.pins == [0]
+#guard ((Abs.init.step .snapshot).2.step .snapshot).2 == ⟨[], 0, [0]⟩
 
 -- Audit lists receipts, and compaction keeps them.
 #guard (a2.step .audit).1 == .receipts [⟨1, 1, digest t1⟩, ⟨2, 2, digest t2⟩]
