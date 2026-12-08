@@ -12,8 +12,10 @@ The n-th occurrence of a publication checkpoint during a fresh ``run-day`` is th
 (jobs run in enqueue order to completion one at a time, processing-contract.md section 4), so the jobs
 before it are fully committed and the n-th job has exactly the side effects up to the checkpoint. The
 n-th occurrence of a retention checkpoint is the n-th operation of that kind in the day's retention run
-(erasure, then expiry, then staging purge), each of which mutates state, checkpoints, then appends its
-ledger entry (processing-contract.md section 5).
+(erasure, then expiry, then staging purge). The spec does not fix the ORDER in which a day's expiries are
+processed (the final ledger is a set and the final surfaces are identical either way), so at
+``retention.expired:n`` the oracle pins how MANY of the day's expiring deliveries have been removed, not
+which ones.
 
 Stdlib only; a pure function of the oracle's ``ExpectedSurfaces``.
 """
@@ -57,8 +59,10 @@ class FaultPointState:
     run_day: int
     checkpoint: str
     n: int
-    committed: dict  # recipient_id -> {pid: canonical_json} of the outbox JSON files that must be present
-    ledger_pubs: frozenset  # pids whose publication ledger entry must be present
+    committed: dict  # pid -> canonical_json of the outbox JSON files that MUST be present
+    committed_pool: dict = field(default_factory=dict)  # pid -> canonical_json that MAY be present
+    pool_present: int = 0  # exactly this many of ``committed_pool`` must be present
+    ledger_pubs: frozenset = field(default_factory=frozenset)  # pids whose publication ledger entry is present
     faulting_pid: Optional[str] = None
     faulting_recipient: Optional[str] = None
     faulting_surfaces: frozenset = field(default_factory=frozenset)  # subset of shared/export/cache/outbox
@@ -73,14 +77,15 @@ def _deliveries_by_day(expected) -> dict:
 
 
 def _base_committed(expected, run_day: int) -> dict:
-    """The outbox JSON present at the end of the day before ``run_day`` (recipient -> {pid: canonical})."""
+    """The outbox JSON present at the end of the day before ``run_day`` (pid -> canonical JSON). pids are
+    globally unique, so a single flat map is unambiguous."""
     committed: dict = {}
     if run_day <= 0:
         return committed
-    for rid, view in expected.recipients_on(run_day - 1).items():
+    for view in expected.recipients_on(run_day - 1).values():
         for pid, entry in view.items():
             if entry["status"] == "present":
-                committed.setdefault(rid, {})[pid] = entry["canonical_json"]
+                committed[pid] = entry["canonical_json"]
     return committed
 
 
@@ -98,33 +103,38 @@ def fault_point_state(expected, run_day: int, checkpoint: str, n: int) -> FaultP
             raise FaultPointError(
                 f"{checkpoint}:{n} on day {run_day} cannot occur: only {len(today)} deliveries that day")
         for d in today[:n - 1]:  # the jobs before the faulting one ran to completion
-            committed.setdefault(d.recipient_id, {})[d.pid] = d.canonical_json
+            committed[d.pid] = d.canonical_json
             ledger_pubs.add(d.pid)
         faulting = today[n - 1]
         surfaces = FAULTING_SURFACES[checkpoint]
         ledgered = checkpoint in _LEDGERED_AT
         if checkpoint in _COMMITTED_AT:
-            committed.setdefault(faulting.recipient_id, {})[faulting.pid] = faulting.canonical_json
+            committed[faulting.pid] = faulting.canonical_json
         if ledgered:
             ledger_pubs.add(faulting.pid)
-        return FaultPointState(run_day, checkpoint, n, committed, frozenset(ledger_pubs),
+        return FaultPointState(run_day, checkpoint, n, committed, {}, 0, frozenset(ledger_pubs),
                                faulting.pid, faulting.recipient_id, surfaces, ledgered)
 
     # a retention checkpoint: every delivery of the day is already committed and ledgered
     for d in today:
-        committed.setdefault(d.recipient_id, {})[d.pid] = d.canonical_json
+        committed[d.pid] = d.canonical_json
         ledger_pubs.add(d.pid)
     run_expiries = sorted(expiries(expected.deliveries, run_day), key=lambda p: p.encode("utf-8"))
     rank = _RETENTION_RANK[checkpoint]
+    pool: dict = {}
+    pool_present = 0
     if rank > _RETENTION_RANK["retention.expired"]:
-        removed = set(run_expiries)  # staging purge runs after every expiry of the day
+        for pid in run_expiries:  # staging purge runs after every expiry of the day
+            committed.pop(pid, None)
     elif checkpoint == "retention.expired":
         if n > len(run_expiries):
             raise FaultPointError(
                 f"retention.expired:{n} on day {run_day} cannot occur: only {len(run_expiries)} expiries")
-        removed = set(run_expiries[:n])  # the n-th expiry removed its files before its checkpoint
-    else:  # erasure runs before any expiry of the day
-        removed = set()
-    for rid in list(committed):
-        committed[rid] = {pid: cj for pid, cj in committed[rid].items() if pid not in removed}
-    return FaultPointState(run_day, checkpoint, n, committed, frozenset(ledger_pubs))
+        # exactly n of the day's expiring deliveries have been removed by this point; WHICH ones is
+        # implementation-defined (the spec does not order a day's expiries), so they form an
+        # optional pool of which (len - n) must remain committed.
+        for pid in run_expiries:
+            pool[pid] = committed.pop(pid)
+        pool_present = len(run_expiries) - n
+    # erasure runs before any expiry of the day, so nothing is removed from the outbox yet
+    return FaultPointState(run_day, checkpoint, n, committed, pool, pool_present, frozenset(ledger_pubs))

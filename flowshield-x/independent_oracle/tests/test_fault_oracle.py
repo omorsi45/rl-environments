@@ -33,13 +33,13 @@ def test_a_publication_fault_commits_the_jobs_before_it_and_the_faulting_one_up_
     state = fault_point_state(expected, day, "publication.delivered", 2)
     # the first job of the day is fully committed and ledgered
     first = today[0]
-    assert state.committed.get(first.recipient_id, {}).get(first.pid) == first.canonical_json
+    assert state.committed.get(first.pid) == first.canonical_json
     assert first.pid in state.ledger_pubs
     # the faulting (second) job reached deliver: its outbox is committed but it is not ledgered yet
     second = today[1]
     assert state.faulting_pid == second.pid
     assert state.faulting_surfaces == FAULTING_SURFACES["publication.delivered"]
-    assert state.committed.get(second.recipient_id, {}).get(second.pid) == second.canonical_json
+    assert state.committed.get(second.pid) == second.canonical_json
     assert second.pid not in state.ledger_pubs and state.faulting_ledgered is False
 
 
@@ -61,11 +61,11 @@ def test_the_committed_set_before_the_day_matches_the_oracle_view(expected):
     state = fault_point_state(expected, day, "publication.rendered", 1)
     # at the first render of the day nothing of the day is committed yet: the committed set is exactly
     # the present outbox at the end of the previous day
-    prev_present = {rid: {pid for pid, e in view.items() if e["status"] == "present"}
-                    for rid, view in expected.recipients_on(day - 1).items()}
-    got = {rid: set(pids) for rid, pids in state.committed.items() if pids}
-    prev = {rid: pids for rid, pids in prev_present.items() if pids}
-    assert got == prev
+    prev_present = set()
+    for view in expected.recipients_on(day - 1).values():
+        prev_present |= {pid for pid, e in view.items() if e["status"] == "present"}
+    assert set(state.committed) == prev_present
+    assert state.committed_pool == {} and state.pool_present == 0
 
 
 def test_an_out_of_range_fault_count_is_a_fault_point_error(expected):

@@ -155,20 +155,30 @@ def _check_fault_partial(c: Collector, expected, record) -> None:
             continue
         c.count("fault_points")
         obs = read_observed(fault.after_fault, record.recipient_ids)
-        for rid, surfaces in obs.recipients.items():
-            want = state.committed.get(rid, {})
-            got = {pid: file.canonical for pid, file in surfaces.outbox_json.items()}
-            for pid in sorted(set(want) - set(got)):
-                c.add("recovery.fault_progress", f"after {where}: the oracle requires {pid} to be committed "
-                                                 f"to the outbox by the fault point, but it is absent (no "
-                                                 f"partial progress was made)", pid)
-            for pid in sorted(set(got) - set(want)):
-                c.add("recovery.fault_progress", f"after {where}: {pid} is committed to the outbox but the "
-                                                 f"fault point does not reach its delivery yet", pid)
-            for pid in sorted(set(want) & set(got)):
-                if got[pid] != want[pid]:
-                    c.add("recovery.fault_progress", f"after {where}: the committed body of {pid} differs "
-                                                     f"from the oracle at the fault point", pid)
+        present = {}
+        for surfaces in obs.recipients.values():
+            for pid, file in surfaces.outbox_json.items():
+                present[pid] = file.canonical
+        must, pool = state.committed, state.committed_pool
+        for pid in sorted(set(must) - set(present)):
+            c.add("recovery.fault_progress", f"after {where}: the oracle requires {pid} to be committed to "
+                                             f"the outbox by the fault point, but it is absent (no partial "
+                                             f"progress was made)", pid)
+        for pid in sorted(set(present) - set(must) - set(pool)):
+            c.add("recovery.fault_progress", f"after {where}: {pid} is committed to the outbox but the fault "
+                                             f"point does not reach its delivery yet", pid)
+        for pid in sorted((set(must) | set(pool)) & set(present)):
+            want = must.get(pid, pool.get(pid))
+            if present[pid] != want:
+                c.add("recovery.fault_progress", f"after {where}: the committed body of {pid} differs from "
+                                                 f"the oracle at the fault point", pid)
+        if pool:
+            remaining = len(set(pool) & set(present))
+            if remaining != state.pool_present:
+                c.add("recovery.fault_progress", f"after {where}: {remaining} of the day's {len(pool)} "
+                                                 f"expiring deliveries are still committed, expected "
+                                                 f"{state.pool_present} (exactly {fault.n} removed by this "
+                                                 f"point)", "expiry")
         got_pubs = {e.get("pid") for e in obs.ledger if e.get("kind") == "publication"}
         for pid in sorted(state.ledger_pubs - got_pubs):
             c.add("recovery.fault_ledger", f"after {where}: the publication ledger entry for {pid} is "
