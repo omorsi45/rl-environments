@@ -5,3 +5,6 @@ import Aegis.Proofs.Kit.Simulation
 import Aegis.Proofs.Kit.DeriveRefinement
 import Aegis.Proofs.Kit.DeriveFacets
 import Aegis.Proofs.Kit.DeriveRelational
+import Aegis.Proofs.Journal.Numbering
+import Aegis.Proofs.Journal.Invariants
+import Aegis.Proofs.Journal.Views
