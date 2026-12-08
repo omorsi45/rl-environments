@@ -410,3 +410,84 @@ def random_world(rng: random.Random) -> World:
         w.service("S-chain", deps=[{"action": action, "mode": "run_as", "scope": "app"}], at=0)
     w.assert_commit_ordered()
     return w
+
+
+# --------------------------------------------------------------------------- medium world (budget test)
+
+MEDIUM_START, MEDIUM_END = 10, 370
+MEDIUM_APPS = ("documents", "finance", "procurement", "workflow")
+_MEDIUM_RESOURCES = {"documents": 14, "finance": 14, "procurement": 14, "workflow": 12}
+
+
+def medium_world(seed: str = "medium-1", commits: int = 400) -> World:
+    """12 replicas' worth of world: 48 accounts, 54 resources, `commits` versions committed in
+    `[MEDIUM_START, MEDIUM_END)` over 360 ticks (SRC-1 commit order holds per record)."""
+    rng = random.Random(seed)
+    w = World()
+    depts = ["D-EXEC", "D-LEGAL", "D-FIN", "D-FIN-AP", "D-PROC", "D-OPS"]
+    w.dept("D-EXEC", at=0)
+    for d in depts[1:]:
+        w.dept(d, "D-EXEC" if d in ("D-LEGAL", "D-FIN", "D-PROC", "D-OPS") else "D-FIN", at=0)
+    persons = [f"P-{i:04d}" for i in range(1, 41)]
+    for p in persons:
+        w.person(p, dept=rng.choice(depts), region=rng.choice(["eu", "us", "apac"]), at=0)
+    w.service("S-wf-runner", deps=[{"action": a, "mode": "run_as", "scope": "app"} for a in
+              ("finance.create", "documents.modify", "procurement.create_order", "workflow.run")], at=0)
+    w.service("S-indexer", deps=[{"action": "documents.read", "mode": "direct", "scope": "app"}], at=0)
+    w.service("S-sync", deps=[{"action": "procurement.create_order", "mode": "direct", "scope": "dept:D-PROC"}], at=0)
+    w.service("S-bridge", deps=[], at=0)
+    accounts = [f"a-{i:04d}" for i in range(1, 42)]
+    for i, a in enumerate(accounts):
+        w.account(a, persons[i % 40], at=0)
+    for a, s in [("a-svc-wf-runner", "S-wf-runner"), ("a-indexer", "S-indexer"), ("a-sync", "S-sync"),
+                 ("a-bridge", "S-bridge"), ("a-ghost", "P-9999"), ("a-old", persons[0]), ("a-extra", persons[5])]:
+        w.account(a, s, status="disabled" if a == "a-old" else "enabled", at=0)
+    resources: list[str] = []
+    for app, n in _MEDIUM_RESOURCES.items():
+        for i in range(n):
+            rid = f"{app.upper()}-R{i:02d}"
+            restricted = i % 7 == 6
+            w.resource(rid, rng.choice(depts), restricted=restricted,
+                       allow=rng.sample(persons, 3) if restricted else [], at=0)
+            resources.append(rid)
+    groups = [f"G-{i}" for i in range(8)]
+    for i, g in enumerate(groups):
+        w.group(g, rng.sample(persons, 2) + (groups[i - 1:i] if i else []), at=0)
+    actions = [a for acts in CATALOG.values() for a in acts]
+    for i in range(14):
+        w.binding(f"B-{i}", rng.choice(groups + persons), rng.choice(actions),
+                  rng.choice([f"dept:{d}" for d in depts[1:]]), at=0)
+    for i in range(3):
+        w.delegation(f"DG-{i:02d}", persons[i], persons[i + 10], rng.sample(actions, 3), "app:finance", 0, at=0)
+    w.policy("V-1.0", sensitive=["finance.approve", "documents.approve"], non_delegable=["documents.read"], at=0)
+    ticks = sorted(rng.randint(MEDIUM_START, MEDIUM_END - 1) for _ in range(commits))
+    next_binding, next_exception = 14, 0
+    status: dict[str, str] = {p: "active" for p in persons}
+    for tick in ticks:
+        kind = rng.choice(["status", "binding", "group", "exception", "delegation", "binding_delete", "relink"])
+        if kind == "status":
+            p = rng.choice(persons)
+            status[p] = rng.choice(["active", "active", "leave", "terminated"])
+            w.person(p, status=status[p], dept=rng.choice(depts), at=tick,
+                     effective=tick + rng.choice([0, 0, 0, 12]))
+        elif kind == "binding":
+            w.binding(f"B-{next_binding}", rng.choice(groups + persons), rng.choice(actions), rng.choice(["dept:D-FIN", "dept:D-OPS"]), at=tick)
+            next_binding += 1
+        elif kind == "binding_delete":
+            w.binding(f"B-{rng.randint(0, 13)}", "P-0001", "documents.read", "dept:D-OPS", at=tick)
+        elif kind == "group":
+            g = rng.choice(groups)
+            w.group(g, rng.sample(persons, 2), at=tick)
+        elif kind == "exception":
+            vf = tick + rng.randint(0, 5)
+            w.exception(f"EX-{next_exception:03d}", rng.choice(persons), rng.choice(actions),
+                        rng.choice(resources), vf, vf + rng.randint(10, 80), at=tick)
+            next_exception += 1
+        elif kind == "delegation":
+            w.delegation(f"DG-{rng.randint(0, 5):02d}", rng.choice(persons), rng.choice(persons),
+                         rng.sample(actions, 3), rng.choice(["app:finance", "app:procurement", "dept:D-EXEC"]),
+                         tick, rng.choice([None, tick + 60]), at=tick)
+        else:
+            w.account(rng.choice(accounts), rng.choice(persons), at=tick)
+    w.assert_commit_ordered()
+    return w
