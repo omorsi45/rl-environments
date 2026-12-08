@@ -60,3 +60,87 @@ def short_run(tmp_path_factory, candidate, short_fixture_dir, short_schedule):
 
     home = tmp_path_factory.mktemp("short_run") / "home"
     return run_schedule(candidate, home, short_fixture_dir, short_schedule)
+
+
+# ------------------------------------------------------------------ the L6 flagship world
+
+L6_DAYS = tuple(range(70))
+
+
+def _cached_run(key: str, build):
+    """Build a ``RunRecord``, or reuse a pickled one when ``VERIFIER_RUN_CACHE`` names a directory
+    (development convenience only: a candidate run is about 35 s)."""
+    import os
+    import pickle
+
+    cache_dir = os.environ.get("VERIFIER_RUN_CACHE")
+    if cache_dir:
+        path = Path(cache_dir) / f"{key}.pickle"
+        if path.is_file():
+            return pickle.loads(path.read_bytes())
+    record = build()
+    if cache_dir:
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        record.blobs.memo.clear()
+        record.__dict__.pop("_timeline", None)
+        Path(cache_dir, f"{key}.pickle").write_bytes(pickle.dumps(record))
+    return record
+
+
+@pytest.fixture(scope="session")
+def l6_fixture_dir(tmp_path_factory):
+    from authoring.scenario_builder.l6 import build_l6
+
+    directory = tmp_path_factory.mktemp("l6_fixture")
+    build_l6().write(directory)
+    return directory
+
+
+@pytest.fixture(scope="session")
+def l6_schedule_json(l6_fixture_dir):
+    import json
+
+    return json.loads((l6_fixture_dir / "schedule.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="session")
+def l6_fixture(l6_fixture_dir):
+    from independent_oracle.loader import load_fixture
+
+    return load_fixture(l6_fixture_dir)
+
+
+@pytest.fixture(scope="session")
+def l6_expected(l6_fixture):
+    from independent_oracle.publication_oracle import expected_surfaces
+
+    return expected_surfaces(l6_fixture, list(L6_DAYS))
+
+
+@pytest.fixture(scope="session")
+def l6_clean(tmp_path_factory, candidate, l6_fixture_dir, l6_schedule_json):
+    """The uninterrupted L6 run on reference A (every day, nothing injected)."""
+    from verifier.driver import Schedule, run_schedule
+
+    def build():
+        schedule = Schedule.from_json(l6_schedule_json, with_faults=False, rerun_days=(L6_DAYS[-1],),
+                                      observe_days=(35, 56))
+        return run_schedule(candidate, tmp_path_factory.mktemp("l6_clean") / "home", l6_fixture_dir, schedule)
+
+    return _cached_run("l6_clean", build)
+
+
+@pytest.fixture(scope="session")
+def l6_faulted(tmp_path_factory, candidate, l6_fixture_dir, l6_schedule_json, l6_clean):
+    """The same schedule with the whole fault matrix injected (one fault per run day, then recovery)."""
+    from verifier.driver import Schedule, run_schedule
+
+    def build():
+        schedule = Schedule.from_json(l6_schedule_json, with_faults=True, observe_days=(35, 56))
+        record = run_schedule(candidate, tmp_path_factory.mktemp("l6_faulted") / "home", l6_fixture_dir,
+                              schedule)
+        return record
+
+    record = _cached_run("l6_faulted", build)
+    record.baseline = l6_clean
+    return record
