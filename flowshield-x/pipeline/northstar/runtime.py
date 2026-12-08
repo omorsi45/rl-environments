@@ -91,6 +91,9 @@ class Runtime:
         self._materialized = self.day
         self._raw = {}
 
+    def clear_raw(self) -> None:
+        self._raw = {}
+
     def raw(self, report_type: str, window_id: str):
         """The unsuppressed metric table(s) of one report and window on the current state."""
         key = (report_type, window_id)
