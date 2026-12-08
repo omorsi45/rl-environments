@@ -27,14 +27,17 @@ __all__ = [
 
 Rows = dict[str, dict[str, dict]]
 
-# The adversarial content of design 8.1, one kind each, and the delegation of a non-delegable action (a record
-# of the world, like the open-ended delegation and the future-dated exception).
+# The adversarial content of design 8.1, one kind each, the delegation of a non-delegable action (a record of
+# the world, like the open-ended delegation and the future-dated exception), and the two discriminating kinds of
+# fix round 2: an account relinked in the invocation that terminates its old subject, with a crash in that
+# invocation, and a revision committed one tick before a boundary and delivered one tick after it (an exception
+# extended at U-1, a future-dated termination superseded at E-1, both off the controller's 5-tick timer grid).
 ADVERSARIAL_KINDS: frozenset[str] = frozenset({
     "rehire", "delete_recreate", "account_relink", "allow_list_change", "legacy_switch",
     "open_ended_delegation", "delegator_inactive", "exception_revoked_early", "exception_future_from",
     "service_toggle", "cycle_toggle", "attempt3", "outage_crash_overlap", "crash_in_start",
     "before_replica_unavailable", "rehome_restricted_sibling", "same_tick_reverse",
-    "non_delegable_delegation",
+    "non_delegable_delegation", "relink_with_old_subject_change", "late_revision_near_boundary",
 })  # fmt: skip
 
 # The generic change kinds the hidden B scenarios carry between them.
@@ -52,6 +55,7 @@ class Variant:
 
     episodes: tuple[tuple[str, int], ...]
     failures: str
+    relink_k: int = 12  # the `after_command` count of the crash in the invocation of a `relink_old_subject`
 
 
 @dataclass(frozen=True)
@@ -76,7 +80,7 @@ def _g1_episodes() -> tuple[tuple[str, int], ...]:
         ("exception_revoked_early", 2), ("delegation_cycle", 3), ("delegator_inactive", 1),
         ("policy_switch", 1), ("relink", 2), ("allow_list", 2), ("delete_recreate", 2),
         ("binding_churn", 3), ("group_churn", 3), ("workflow_edit", 2), ("same_tick_reverse", 2),
-        ("attempt3", 2),
+        ("attempt3", 2), ("relink_old_subject", 1),
     )  # fmt: skip
 
 
@@ -92,9 +96,9 @@ PRESETS: dict[str, Preset] = {
         _GENERIC_G1 | {
             "rehire", "delete_recreate", "account_relink", "allow_list_change", "legacy_switch",
             "open_ended_delegation", "delegator_inactive", "exception_revoked_early", "attempt3",
-            "same_tick_reverse", "future_superseded",
+            "same_tick_reverse", "future_superseded", "relink_with_old_subject_change",
         },
-        (Variant(_g1_episodes(), "g1"),),
+        (Variant(_g1_episodes(), "g1", relink_k=24),),
     ),  # fmt: skip
     # Drifted replicas, a foreign checkpoint, the other half of the adversarial kinds.
     "G2": Preset(
@@ -102,12 +106,13 @@ PRESETS: dict[str, Preset] = {
         frozenset({
             "exception_future_from", "service_toggle", "cycle_toggle", "rehome_restricted_sibling",
             "crash_in_start", "outage_crash_overlap", "before_replica_unavailable", "reorg",
-            "lifecycle_churn", "outage",
+            "lifecycle_churn", "outage", "late_revision_near_boundary",
         }),  # fmt: skip
         (Variant(
             (("hire", 1), ("transfer", 1), ("terminate", 1), ("exception_future_from", 1),
              ("service_toggle", 1), ("cycle_toggle", 1), ("rehome", 1), ("reorg", 1),
-             ("exception_new", 1), ("backdated_pair", 1)),
+             ("exception_new", 1), ("backdated_pair", 1), ("late_exception_extension", 1),
+             ("late_termination_revision", 1)),
             "g2",
         ),),
         drifted=True,
@@ -115,21 +120,23 @@ PRESETS: dict[str, Preset] = {
     # Small 80-tick worlds that carry every change kind between the two variants.
     "B": Preset(
         "B", "small", 3, 80, 1.2, 3,
-        CHANGE_KINDS | {"outage_crash_overlap", "before_replica_unavailable"},
+        CHANGE_KINDS | {"outage_crash_overlap", "before_replica_unavailable", "relink_with_old_subject_change",
+                        "late_revision_near_boundary"},
         (
             Variant(
                 (("hire", 1), ("transfer", 1), ("backdated_pair", 1), ("future_terminate", 1),
                  ("future_superseded", 1), ("exception_new", 1), ("delegation_cycle", 1),
                  ("delegator_inactive", 1), ("policy_switch", 1), ("binding_churn", 1),
-                 ("workflow_edit", 1), ("attempt3", 1), ("rehire", 1)),
+                 ("workflow_edit", 1), ("attempt3", 1), ("rehire", 1), ("late_exception_extension", 1),
+                 ("late_termination_revision", 1)),
                 "b0",
             ),
             Variant(
                 (("leave_return", 1), ("relink", 1), ("allow_list", 1), ("rehome", 1), ("reorg", 1),
                  ("delete_recreate", 1), ("service_toggle", 1), ("cycle_toggle", 1),
                  ("exception_future_from", 1), ("exception_revoked_early", 1), ("group_churn", 1),
-                 ("same_tick_reverse", 1)),
-                "b1",
+                 ("same_tick_reverse", 1), ("relink_old_subject", 1)),
+                "b1", relink_k=125,
             ),
         ),
     ),  # fmt: skip
@@ -235,6 +242,11 @@ def _policy_kinds(policies: dict[str, tuple[int, int, str]], start: int, end: in
     return kinds
 
 
+def _off_grid(boundary: int) -> bool:
+    """Neither `boundary` nor `boundary - 1` is a multiple of 5 (the controller's timer ticks)."""
+    return boundary % 5 not in (0, 1)
+
+
 def _group_view(body: dict[str, Any] | None) -> tuple[Any, ...] | None:
     return None if body is None else (sorted(body["members"]), body["dynamic_department"])
 
@@ -276,6 +288,8 @@ def detect_kinds(scenario: dict[str, Any], initial_versions: list[dict[str, Any]
     disabled_services: set[str] = set()
     cycles_before = _cycle_nodes({r: b["members"] for (s, r), b in state.items() if s == "groups" and b})
     cycle_created = False
+    relinks: list[tuple[int, str, list[int] | None]] = []  # (tick, old subject, deliver_at) of every relink
+    late_extension = False
     delivered: list[tuple[int, int, str, list[int]]] = []  # (tick, order, record key, deliver_at)
     applied: dict[tuple[str, str], int] = {}  # tick from which the latest version of a record applies
     for order, c in enumerate(scenario["commits"]):
@@ -314,6 +328,7 @@ def detect_kinds(scenario: dict[str, Any], initial_versions: list[dict[str, Any]
         elif source == "accounts":
             if body is not None and prev is not None and prev["subject_id"] != body["subject_id"]:
                 kinds.add("account_relink")
+                relinks.append((tick, prev["subject_id"], c.get("deliver_at")))
         elif source == "resources":
             if body is None:
                 deleted_once.add(key)
@@ -346,8 +361,12 @@ def detect_kinds(scenario: dict[str, Any], initial_versions: list[dict[str, Any]
             if prev is not None and prev["status"] == "approved":
                 if body["status"] == "revoked" and tick < prev["valid_from"]:
                     kinds.add("exception_revoked_early")
-                if body["status"] == "approved" and body["valid_until"] > prev["valid_until"]:
+                if (body["status"] == "approved" and prev["valid_until"] is not None
+                        and (body["valid_until"] is None or body["valid_until"] > prev["valid_until"])):
                     kinds.add("exception_extension")
+                    until = prev["valid_until"]
+                    if tick == until - 1 and _off_grid(until) and c.get("deliver_at") and min(c["deliver_at"]) == until + 1:
+                        late_extension = True
         elif source == "delegations" and body is not None:
             kinds.add("delegation_lifecycle")
         if source in ("exceptions", "delegations"):
@@ -365,6 +384,15 @@ def detect_kinds(scenario: dict[str, Any], initial_versions: list[dict[str, Any]
             if len(c["deliver_at"]) >= 3:
                 kinds.add("attempt3")
             delivered.append((tick, order, f"{source}:{c['record_id']}", list(c["deliver_at"])))
+    crash_ticks = {cr["tick"] for cr in scenario.get("crashes", []) if cr["point"].startswith("after_command")}
+    for tick, old, deliver in relinks:
+        if tick in crash_ticks and deliver and min(deliver) == tick and any(
+            c["tick"] == tick and c["source"] == "hr" and c["record_id"] == old and not c["deleted"]
+            and c["body"]["status"] == "terminated" and c["effective_at"] in (None, tick)
+            and c.get("deliver_at") and min(c["deliver_at"]) == tick
+            for c in scenario["commits"]
+        ):  # fmt: skip
+            kinds.add("relink_with_old_subject_change")
     kinds |= _boundary_kinds(chains, start, end)
     kinds |= _policy_kinds(policies, start, end)
     for i, (tick_i, _, key_i, da_i) in enumerate(delivered):
@@ -386,6 +414,15 @@ def detect_kinds(scenario: dict[str, Any], initial_versions: list[dict[str, Any]
                 for later in chain[i + 1 :]:
                     if later["tick"] < effective and later["effective_at"] in (None, later["tick"]):
                         kinds.add("future_superseded")
+                    if (c["body"].get("status") == "terminated" and later["tick"] == effective - 1
+                            and _off_grid(effective) and later["body"].get("status") == "active"
+                            and later["effective_at"] in (None, later["tick"]) and later.get("deliver_at")
+                            and min(later["deliver_at"]) == effective + 1):
+                        kinds.add("late_termination_revision")
+    if late_extension:
+        kinds.add("late_exception_extension")
+    if {"late_exception_extension", "late_termination_revision"} <= kinds:
+        kinds.add("late_revision_near_boundary")
 
     # Failures.
     outages = scenario.get("outages", [])

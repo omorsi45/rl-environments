@@ -46,6 +46,7 @@ SPANS: dict[str, int] = {
     "delegator_inactive": 20, "delegation_window": 46, "policy_switch": 48, "relink": 18, "allow_list": 30, "delete_recreate": 32,
     "binding_churn": 30, "group_churn": 30, "workflow_edit": 18, "same_tick_reverse": 18, "attempt3": 18,
     "reorg": 30, "rehome": 22, "service_toggle": 32, "cycle_toggle": 30,
+    "relink_old_subject": 20, "late_exception_extension": 56, "late_termination_revision": 44,
 }  # fmt: skip
 
 
@@ -96,6 +97,7 @@ class Builder:
             self._base[(v["source"], v["record_id"])] = None if v["deleted"] else v["body"]
         self._by_record: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._oracle: PolicyOracle | None = None
+        self.relink_k = 12  # the command count of the crash in the invocation of `relink_old_subject`
         self.d = self._roles()
 
     # -- world roles and lookups ------------------------------------------------------------------------
@@ -160,14 +162,16 @@ class Builder:
         return body["home_region"] if body else "eu"
 
     def mark(self) -> tuple[Any, ...]:
-        """A restore point: everything an episode may add."""
-        return len(self.commits), len(self.focus), {k: list(v) for k, v in self._claims.items()}
+        """A restore point: everything an episode may add or change (a crash point may be re-aimed)."""
+        return (len(self.commits), len(self.focus), {k: list(v) for k, v in self._claims.items()},
+                [dict(c) for c in self.crashes])  # fmt: skip
 
     def rollback(self, mark: tuple[Any, ...]) -> None:
-        commits, focus, claims = mark
+        commits, focus, claims, crashes = mark
         del self.commits[commits:]
         del self.focus[focus:]
         self._claims = claims
+        self.crashes[:] = crashes
         self._by_record = {}
         for c in self.commits:
             self._by_record.setdefault((c["source"], c["record_id"]), []).append(c)
@@ -653,6 +657,72 @@ class Builder:
         self.probe(accounts[:4], t - 1, t + 12, limit=2)
         self.probe(accounts[:4], t + 15, t + 28, limit=1)
 
+    def _access(self, account: str, tick: int) -> set[tuple[str, str]]:
+        """The `(action, resource)` pairs the oracle allows `account` at `tick`, without delegation."""
+        oracle = self.oracle()
+        return {
+            (action, resource)
+            for app, items in self._resources(tick).items()
+            for resource in items
+            for action in ACTIONS[app]
+            if oracle.allowed(tick, account, action, resource, None)
+        }
+
+    def ep_relink_old_subject(self, t: int) -> None:
+        """One tick, one invocation: an enabled account moves from `old` to `new`, `old` is terminated, both
+        changes are delivered at `t`, and the crash scheduled at `t` (the plan's `after_command` crash, re-aimed
+        at `relink_k`) fires in that invocation. `new` already holds some of the access the account had, so the
+        controller must tell what the move revokes from what it only re-attributes. `old` and `new` stay claimed
+        for the whole episode, so no other relink can send an account back to `old` (no relink cycle)."""
+        crash = next((c for c in self.crashes if c["tick"] == t and c["point"].startswith("after_command:")), None)
+        if crash is None:
+            raise PlacementError(f"no after_command crash at tick {t}")
+        # Placed after every other episode (`_place`), so the people and the account are read in their final state at
+        # `t`, and claimed for the episode's own span so no other episode touches them while it runs.
+        old, account = self._employee(t, SPANS["relink_old_subject"])
+        held = self._access(account, t - 1)
+        options = [p for p in self.people(t) if p != old and held & self._access(self.account_of(p, t) or "", t - 1)]
+        new = self.take(options, t - 1, t + SPANS["relink_old_subject"], "person:")
+        self.update(t, "accounts", account, subject_id=new, _deliver_at=[t])
+        self.update(t, "hr", old, status="terminated", _deliver_at=[t])
+        crash["point"] = f"after_command:{self.relink_k}"
+        if self.probe([account], t - 1, t + 16, limit=3) == 0:
+            raise PlacementError("the relink flips no tuple")
+
+    def ep_late_exception_extension(self, t: int) -> None:
+        """An exception that ends at `U` is extended by a version committed at `U - 1` and delivered at `U + 1`,
+        with neither `U` nor `U - 1` on the controller's 5-tick timer grid: the controller has already treated the
+        exception as ended when the extension reaches it."""
+        person, account = self._employee(t, SPANS["late_exception_extension"])
+        action, resource = self._exception_target(account, t)
+        eid = self.next_id("exceptions", "EX-", 3, paired=True)
+        until = _off_grid_at(t + 20)
+        self.commit(t, "exceptions", eid, {"subject_id": person, "action": action, "resource_id": resource,
+                                           "valid_from": t, "valid_until": until, "status": "approved"})  # fmt: skip
+        self.update(until - 1, "exceptions", eid, valid_until=until + 30, _deliver_at=[until + 1])
+        self.ask(t - 1, account, action, resource)
+        for tick in (until - 2, until + 14, until + 24, until + 33):
+            self.ask(tick, account, action, resource)  # held, held, held, ended again for good
+
+    def ep_late_termination_revision(self, t: int) -> None:
+        """A termination effective at `E` is superseded by a version committed at `E - 1` that keeps the person
+        active and delivered at `E + 1`, with neither `E` nor `E - 1` on the timer grid: at `E` the controller
+        holds a termination that the sources have already withdrawn."""
+        person, account = self._employee(t, SPANS["late_termination_revision"], fallback=True)
+        if not account:
+            raise PlacementError("the person has no enabled account")
+        effective = _off_grid_at(t + 20)
+        self.update(t, "hr", person, status="terminated", _effective_at=effective)
+        self.update(effective - 1, "hr", person, status="active", _deliver_at=[effective + 1])
+        self.ask_allowed(account, t - 1, [effective - 2, effective + 12, effective + 20])
+
+
+def _off_grid_at(tick: int) -> int:
+    """The first tick at or after `tick` that is not a multiple of 5 and does not follow one."""
+    while tick % 5 in (0, 1):
+        tick += 1
+    return tick
+
 
 ACTIONS_APP: dict[str, str] = {action: app for app, actions in ACTIONS.items() for action in actions}
 
@@ -786,6 +856,7 @@ def make_scenario(
     spec: Preset = PRESETS[preset]
     plan = spec.variants[variant]
     b = Builder(seed, initial_versions, start_tick, end_tick, public=spec.public)
+    b.relink_k = plan.relink_k
     if plan.failures == "k":
         _k_timeline(b, crash_k)
     else:
@@ -816,13 +887,17 @@ def _place(b: Builder, spec: Preset, episodes: tuple[tuple[str, int], ...]) -> N
     """Place every episode at a seeded tick no earlier than `start + offset`, retrying when its entities are busy."""
     order = [name for name, count in episodes for _ in range(count)]
     b.rng.shuffle(order)
-    order.sort(key=lambda name: -SPANS[name])  # long episodes first: they are the hardest to fit
+    # Long episodes first: they are the hardest to fit. `relink_old_subject` last: it reads the people and the
+    # account in their final state at its tick.
+    order.sort(key=lambda name: (name == "relink_old_subject", -SPANS[name]))
     low, high_limit = b.start + spec.offset, b.end - 2
     for name in order:
         span = SPANS[name]
         last = ""
         for _ in range(60):
-            t = b.rng.randint(low, high_limit - span)
+            # `relink_old_subject` happens in the invocation of the plan's `after_command` crash.
+            anchor = [c["tick"] for c in b.crashes if c["point"].startswith("after_command:")]
+            t = anchor[0] if name == "relink_old_subject" and anchor else b.rng.randint(low, high_limit - span)
             mark = b.mark()
             try:
                 getattr(b, f"ep_{name}")(t)

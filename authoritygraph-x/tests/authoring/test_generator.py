@@ -213,6 +213,12 @@ def test_preset_coverage(scenarios):
     assert CHANGE_KINDS <= b, sorted(CHANGE_KINDS - b)
     hidden = found["G1"] | found["G2"] | found["B01"] | found["B02"]
     assert ADVERSARIAL_KINDS <= hidden, sorted(ADVERSARIAL_KINDS - hidden)
+    # The two discriminating kinds of fix round 2 sit where the controller ruling put them.
+    assert {"relink_with_old_subject_change", "late_revision_near_boundary"} <= ADVERSARIAL_KINDS
+    for sid in ("G1", "B02"):
+        assert "relink_with_old_subject_change" in found[sid], sid
+    for sid in ("G2", "B01"):
+        assert {"late_exception_extension", "late_termination_revision", "late_revision_near_boundary"} <= found[sid], sid
     for sid in ("B01", "B02", "G1", "G2"):
         events = failure_events(load_json(scenarios, sid))
         assert all(b2 - a >= 15 for a, b2 in zip(events, events[1:])), (sid, events)
@@ -944,3 +950,210 @@ def test_authoring_commands_are_documented_with_pythonpath():
     command = "PYTHONPATH=src uv run python -m authoring.build_scenarios build/scenarios"
     assert command in (root / "AGENTS.md").read_text(encoding="utf-8")
     assert command in (root / "src" / "authoring" / "build_scenarios.py").read_text(encoding="utf-8")
+
+
+# --- the discriminating episodes of fix round 2 ------------------------------------------------------------
+
+
+def _person(status="active"):
+    return {"status": status, "department_id": "D-X", "home_region": "eu", "kind": "employee", "display_name": "x"}
+
+
+PEOPLE = [_version("hr", "P-0001", _person()), _version("hr", "P-0002", _person()),
+          _version("accounts", "a-one", {"subject_id": "P-0001", "status": "enabled"})]  # fmt: skip
+
+
+def _relink_scenario(*, terminate_tick=30, status="terminated", crash=None, deliver=(30,), terminate_deliver=(30,)):
+    """One tick: account a-one moves from P-0001 to P-0002, P-0001 is terminated, a crash is scheduled."""
+    crash = {"tick": 30, "point": "after_command:9"} if crash is None else crash
+    commits = [
+        _commit(30, "accounts", "a-one", {"subject_id": "P-0002", "status": "enabled"}, deliver_at=list(deliver)),
+        _commit(terminate_tick, "hr", "P-0001", _person(status), deliver_at=list(terminate_deliver)),
+    ]
+    return _scenario(commits, crashes=[crash])
+
+
+def test_detector_reads_relink_with_old_subject_change():
+    """Catches `relink_with_old_subject_change` credited to a plain relink, or to a relink whose old subject is
+    still active, changes one tick later, is not delivered with the relink, or whose crash is a `before_replica`
+    point or at another tick: only a relink plus the old subject's termination in one invocation, with an
+    `after_command` crash in that invocation, is the kind."""
+    kind = "relink_with_old_subject_change"
+    assert kind in detect_kinds(_relink_scenario(), PEOPLE)
+    assert kind not in detect_kinds(_relink_scenario(status="active"), PEOPLE)
+    assert kind not in detect_kinds(_relink_scenario(terminate_tick=31, terminate_deliver=(31,)), PEOPLE)
+    assert kind not in detect_kinds(_relink_scenario(deliver=(33,)), PEOPLE)
+    assert kind not in detect_kinds(_relink_scenario(terminate_deliver=(33,)), PEOPLE)
+    assert kind not in detect_kinds(_relink_scenario(crash={"tick": 30, "point": "before_replica:finance/eu"}), PEOPLE)
+    assert kind not in detect_kinds(_relink_scenario(crash={"tick": 50, "point": "after_command:9"}), PEOPLE)
+
+
+EXCEPTION_LATE = [_version("exceptions", "EX-001", _exception_body(0, 52))]
+
+
+def _extension(*, old_until=52, commit_at=51, deliver=(53,), new_until=82):
+    initial = [_version("exceptions", "EX-001", _exception_body(0, old_until))]
+    return initial, _scenario([_commit(commit_at, "exceptions", "EX-001", _exception_body(0, new_until),
+                                       deliver_at=list(deliver))])  # fmt: skip
+
+
+def test_detector_reads_late_exception_extension():
+    """Catches the extension kind credited to an extension that is not committed at U-1 and delivered at U+1, or
+    whose U or U-1 is a multiple of 5 (the controller's own timer would then fall on the boundary)."""
+    initial, scenario = _extension()
+    assert "late_exception_extension" in detect_kinds(scenario, initial)
+    for case in (_extension(old_until=55, commit_at=54, deliver=(56,)),  # U on the timer grid
+                 _extension(old_until=56, commit_at=55, deliver=(57,)),  # U-1 on the timer grid
+                 _extension(deliver=(52,)),  # delivered at U, not after it
+                 _extension(commit_at=49, deliver=(53,)),  # committed at U-3
+                 _extension(new_until=40)):  # not an extension at all
+        assert "late_exception_extension" not in detect_kinds(case[1], case[0]), case[1]["commits"]
+
+
+def _supersede(*, effective=42, commit_at=41, status="active", deliver=(43,), effective_at=None):
+    return _scenario([
+        _commit(20, "hr", "P-0001", _person("terminated"), effective_at=effective, deliver_at=[20]),
+        _commit(commit_at, "hr", "P-0001", _person(status), effective_at=effective_at, deliver_at=list(deliver)),
+    ])  # fmt: skip
+
+
+def test_detector_reads_late_termination_revision():
+    """Catches the revision kind credited to a supersede that is not committed at E-1 and delivered at E+1, that
+    does not keep the person active, or whose E or E-1 is a multiple of 5."""
+    assert "late_termination_revision" in detect_kinds(_supersede(), PEOPLE)
+    for scenario in (_supersede(effective=45, commit_at=44, deliver=(46,)),  # E on the timer grid
+                     _supersede(effective=46, commit_at=45, deliver=(47,)),  # E-1 on the timer grid
+                     _supersede(status="leave"),  # the person does not stay active
+                     _supersede(deliver=(42,)),  # delivered at E, not after it
+                     _supersede(commit_at=39, deliver=(43,))):  # committed at E-3
+        assert "late_termination_revision" not in detect_kinds(scenario, PEOPLE), scenario["commits"]
+
+
+def test_late_revision_near_boundary_needs_both_halves():
+    """Catches the umbrella kind credited when only the extension or only the supersede is present."""
+    initial, extension = _extension()
+    both = _scenario(extension["commits"] + _supersede()["commits"])
+    assert "late_revision_near_boundary" in detect_kinds(both, [*initial, *PEOPLE])
+    assert "late_revision_near_boundary" not in detect_kinds(extension, initial)
+    assert "late_revision_near_boundary" not in detect_kinds(_supersede(), PEOPLE)
+
+
+def _relinks(scenarios: Path, sid: str) -> list[tuple[int, str, str, str]]:
+    """`(tick, account, old subject, new subject)` of every account whose subject changes, from the stored versions."""
+    versions = stored_versions(world_of(sid), load_json(scenarios, sid)["commits"])
+    last: dict[str, str] = {}
+    out = []
+    for v in sorted(versions, key=lambda item: (item["committed_at"], item["record_version"])):
+        if v["source"] != "accounts" or v["deleted"]:
+            continue
+        old = last.get(v["record_id"])
+        if old is not None and old != v["body"]["subject_id"]:
+            out.append((v["committed_at"], v["record_id"], old, v["body"]["subject_id"]))
+        last[v["record_id"]] = v["body"]["subject_id"]
+    return out
+
+
+def test_no_scenario_relinks_two_accounts_in_a_cycle(scenarios):
+    """Catches two accounts swapping subjects (or any longer ring) at one tick: the repair then has to change one
+    account's subject while the other's rows still depend on it, and no command order keeps both correct."""
+    for sid in ALL_IDS:
+        by_tick: dict[int, dict[str, str]] = {}
+        for tick, _, old, new in _relinks(scenarios, sid):
+            by_tick.setdefault(tick, {})[old] = new
+        for tick, edges in by_tick.items():
+            for start in edges:
+                seen, node = set(), start
+                while node in edges and node not in seen:
+                    seen.add(node)
+                    node = edges[node]
+                assert node != start, (sid, tick, sorted(edges.items()))
+
+
+@pytest.mark.parametrize("sid", ["G1", "B02"])
+def test_relink_episode_changes_the_old_subject_in_the_same_invocation(scenarios, sid):
+    """Catches a relink episode whose old-subject change or crash is not in the invocation that applies the relink:
+    at one tick the account moves to a new subject, the old subject is terminated, both are delivered that tick,
+    and an `after_command` crash is scheduled that tick. The new subject must already hold some of the access the
+    account had, or the relink is an ordinary one."""
+    data = load_json(scenarios, sid)
+    versions = stored_versions(world_of(sid), data["commits"])
+    oracle = PolicyOracle(versions)
+    hits = []
+    for tick, account, old, new in _relinks(scenarios, sid):
+        terminated = [c for c in data["commits"] if c["tick"] == tick and c["source"] == "hr" and c["record_id"] == old
+                      and c["body"]["status"] == "terminated"]  # fmt: skip
+        if not terminated:
+            continue
+        relink = [c for c in data["commits"] if c["tick"] == tick and c["source"] == "accounts" and c["record_id"] == account]
+        crash = [c for c in data["crashes"] if c["tick"] == tick and c["point"].startswith("after_command:")]
+        assert crash and relink[0]["deliver_at"] == [tick] and terminated[0]["deliver_at"] == [tick], (sid, tick)
+        # What the account could do as the old subject, and what the new subject's own accounts could do, at tick - 1.
+        allowed = set()
+        for app in APPS:
+            allowed |= oracle.allowed_set(tick - 1, app, oracle.universe(app, tick))
+        held = {(q[1], q[2]) for q in allowed if q[0] == account and q[3] is None}
+        own = {v["record_id"] for v in versions if v["source"] == "accounts" and not v["deleted"]
+               and v["body"]["subject_id"] == new and v["record_id"] != account}  # fmt: skip
+        shared = held & {(q[1], q[2]) for q in allowed if q[0] in own and q[3] is None}
+        assert shared, (sid, tick, account, old, new)
+        hits.append(int(crash[0]["point"].split(":")[1]))
+    assert len(hits) == 1, (sid, hits)
+
+
+def test_the_relink_crashes_of_g1_and_b02_use_different_command_counts(scenarios):
+    """Catches both scenarios crashing after the same command: with different `k` at least one lands between the
+    relink-related commands whatever the number of commands a controller issues in that invocation."""
+    ks = {}
+    for sid in ("G1", "B02"):
+        data = load_json(scenarios, sid)
+        for tick, account, old, _ in _relinks(scenarios, sid):
+            if any(c["tick"] == tick and c["source"] == "hr" and c["record_id"] == old and c["body"]["status"] == "terminated"
+                   for c in data["commits"]):  # fmt: skip
+                ks[sid] = next(int(c["point"].split(":")[1]) for c in data["crashes"] if c["tick"] == tick)
+    assert set(ks) == {"G1", "B02"} and ks["G1"] != ks["B02"], ks
+
+
+def _late_pairs(scenarios: Path, sid: str) -> tuple[list[dict], list[dict]]:
+    """The extensions and the supersedes of a scenario, found here from the commits (not through `detect_kinds`)."""
+    data = load_json(scenarios, sid)
+    world = world_of(sid)
+    old_until = {v["record_id"]: v["body"]["valid_until"] for v in world if v["source"] == "exceptions"}
+    effective = {}
+    extensions, supersedes = [], []
+    for c in data["commits"]:
+        if c["source"] == "exceptions" and not c["deleted"]:
+            prev = old_until.get(c["record_id"])
+            if prev is not None and c["body"]["valid_until"] > prev and c["tick"] == prev - 1:
+                extensions.append({"id": c["record_id"], "until": prev, "commit": c["tick"], "deliver": c.get("deliver_at")})
+            old_until[c["record_id"]] = c["body"]["valid_until"]
+        if c["source"] == "hr":
+            if c["effective_at"] is not None and c["effective_at"] > c["tick"] and c["body"]["status"] == "terminated":
+                effective[c["record_id"]] = c["effective_at"]
+            elif c["record_id"] in effective and c["tick"] == effective[c["record_id"]] - 1 and c["body"]["status"] == "active":
+                supersedes.append({"id": c["record_id"], "effective": effective[c["record_id"]], "commit": c["tick"],
+                                   "deliver": c.get("deliver_at")})  # fmt: skip
+    return extensions, supersedes
+
+
+@pytest.mark.parametrize("sid", ["G2", "B01"])
+def test_late_revision_episodes_sit_on_the_off_grid_boundaries(scenarios, sid):
+    """Catches an extension or a supersede that is not committed one tick before the boundary and delivered one
+    tick after it, or that sits on the timer grid of multiples of 5 (a controller that wakes every 5 ticks would
+    then see the boundary and the revision in the same invocation), and a scenario that lacks either half."""
+    extensions, supersedes = _late_pairs(scenarios, sid)
+    assert extensions and supersedes, (sid, extensions, supersedes)
+    for e in extensions:
+        assert e["deliver"] == [e["until"] + 1] and e["commit"] == e["until"] - 1, e
+        assert e["until"] % 5 != 0 and e["commit"] % 5 != 0, e
+    for s in supersedes:
+        assert s["deliver"] == [s["effective"] + 1] and s["commit"] == s["effective"] - 1, s
+        assert s["effective"] % 5 != 0 and s["commit"] % 5 != 0, s
+
+
+def test_public_scenarios_carry_neither_discriminating_kind(scenarios):
+    """Catches a public scenario (P1, P2) that shows a relink with an old-subject change or a late revision: a
+    solver reading it would learn the hidden episodes."""
+    for sid in PUBLIC:
+        found = detect_kinds(load_json(scenarios, sid), world_of(sid))
+        assert not found & {"relink_with_old_subject_change", "late_exception_extension",
+                            "late_termination_revision", "late_revision_near_boundary"}, sid  # fmt: skip
