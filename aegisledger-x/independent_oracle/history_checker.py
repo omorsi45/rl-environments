@@ -13,6 +13,10 @@ class Violation(Exception):
     """The observations are inconsistent with every resolution, or the candidate cap was exceeded."""
 
 
+class CapExceeded(Violation):
+    """The candidate cap was hit: a verifier resource limit, not an engine defect."""
+
+
 def _same(a, b):
     """Strict JSON equality: True is not 1, and 1 is not 1.0."""
     if type(a) is not type(b):
@@ -54,13 +58,15 @@ class Checker:
         for cand in self.candidates:
             out.add(cand.apply(op)[1])
         if len(out) > CAP:
-            raise Violation(f"more than {CAP} candidate states")
+            raise CapExceeded(f"more than {CAP} candidate states")
         self.candidates = frozenset(out)
 
     def restart(self):
         """A `restart` event changes nothing abstractly."""
 
     def faithful(self, files):
+        # Callers check this only at quiescent points (right after an answered op, or after the
+        # restart that closes a clean process, which changes neither disk nor candidates).
         """True if some candidate admits every slot line in every file (section 8)."""
         lines = [line for f in files for line in f]
         return any(all(c.admits(line) for line in lines) for c in self.candidates)
