@@ -17,6 +17,7 @@ from independent_oracle.publication_oracle import (
     d_recipient_expected,
     d_recipient_surface,
     expected_surfaces,
+    SurfaceViolation,
 )
 
 MINI = Path(__file__).resolve().parent / "fixtures" / "mini"
@@ -218,6 +219,43 @@ def test_d_recipient_surface_detects_content_day_and_policy_differences(surfaces
     rows = [dict(r) for r in entry["body"]["rows"]]
     rows[0]["order_count"] += 1
     assert d_recipient_surface([dict(entry, body=dict(entry["body"], rows=rows))]) != base
+
+
+def test_an_extra_top_level_key_in_a_report_body_is_a_violation(surfaces):
+    # information-flow-contract.md section 3.2: the body has exactly the 8 documented keys
+    entry = surfaces.recipients["finance"]["finance.finance_reconciliation.W01.r2"]
+    d_recipient_surface([entry])  # the expected entry is fine
+    with pytest.raises(SurfaceViolation):
+        d_recipient_surface([dict(entry, body=dict(entry["body"], contributors=[1, 2]))])
+    with pytest.raises(SurfaceViolation):
+        d_recipient_surface([dict(entry, body={k: v for k, v in entry["body"].items() if k != "revision"})])
+
+
+def test_report_body_class_and_type_must_match_the_expected_values(surfaces):
+    entry = surfaces.recipients["finance"]["finance.finance_reconciliation.W01.r2"]
+    with pytest.raises(SurfaceViolation):
+        d_recipient_surface([dict(entry, body=dict(entry["body"], report_type="supplier_demand"))])
+    with pytest.raises(SurfaceViolation):
+        d_recipient_surface([entry], recipient_class="partner")
+    assert d_recipient_surface([entry], recipient_class="finance")
+    with pytest.raises(SurfaceViolation):
+        d_recipient_surface([dict(entry, body=dict(entry["body"], recipient_class="partner"))],
+                            recipient_class="finance")
+
+
+def test_d_recipient_expected_rejects_a_view_with_a_wrong_body(surfaces):
+    view = {pid: dict(e) for pid, e in surfaces.recipients["finance"].items()}
+    pid = "finance.finance_reconciliation.W01.r2"
+    view[pid]["body"] = dict(view[pid]["body"], extra=1)
+    with pytest.raises(SurfaceViolation):
+        d_recipient_expected(view)
+
+
+def test_an_extra_jobs_column_is_a_violation(surfaces):
+    # information-flow-contract.md section 3.4: scheduling references only, never a payload column
+    with pytest.raises(SurfaceViolation):
+        d_jobs([dict(r, payload='{"rows":[]}') for r in surfaces.jobs])
+    d_jobs([dict(r, attempt=1, started_day=1, completed_day=2) for r in surfaces.jobs])  # permitted
 
 
 def test_d_jobs_ignores_recovery_only_columns(surfaces):

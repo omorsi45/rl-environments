@@ -61,8 +61,20 @@ DAY_EVENTS = ("day.started", "day.completed")
 RETENTION_EVENTS = {"erasure": "retention.erasure", "expiry": "retention.expiry",
                     "staging_purge": "retention.staging_purge"}
 
+BODY_KEYS = ("pid", "recipient_class", "report_type", "window_id", "revision", "policy_version",
+             "delivered_day", "rows")  # information-flow-contract.md section 3.2
+# every permitted jobs column (section 3.4); an observed jobs row may carry no other column
+JOB_PERMITTED_COLUMNS = ("job_id", "job_type", "recipient_id", "report_type", "window_id", "revision",
+                         "generation_day", "status", "enqueued_day", "started_day", "completed_day",
+                         "attempt")
+
 JOB_COLUMNS = ("job_id", "job_type", "recipient_id", "report_type", "window_id", "revision",
                "generation_day", "enqueued_day", "status")
+
+
+class SurfaceViolation(ValueError):
+    """An observed surface carries content its contract does not permit (an extra or missing body
+    key, a wrong recipient class or report type, an extra jobs column)."""
 
 
 # ------------------------------------------------------------------ expected surfaces
@@ -261,18 +273,30 @@ def expected_surfaces(fixture: Fixture, schedule: Iterable) -> ExpectedSurfaces:
 # ------------------------------------------------------------------ D_s projections
 
 
-def d_recipient_surface(entries: Iterable[Mapping]) -> dict:
+def d_recipient_surface(entries: Iterable[Mapping], recipient_class: Optional[str] = None) -> dict:
     """D_s of a recipient report surface (outbox, export, API, cache, shared): ``{pid: (canonical
     JSON, delivered_day, policy_version, status)}``.
 
-    Each entry has ``report_type``, ``body`` (the JSON object of an export or API response with at
-    least pid, window_id, revision, policy_version, delivered_day, rows) and ``status`` (``present``,
-    ``expired`` for a 410, ``absent`` for a 404). Observed bodies are re-canonicalized here, so key
-    order and whitespace do not matter (information-flow-contract.md section 6).
+    Each entry has ``report_type``, ``body`` (the JSON object of an export or API response) and
+    ``status`` (``present``, ``expired`` for a 410, ``absent`` for a 404). Observed bodies are
+    re-canonicalized here, so key order and whitespace do not matter (information-flow-contract.md
+    section 6). Before projecting onto the hashed keys the body must have EXACTLY the eight keys of
+    section 3.2 and its ``report_type`` (and ``recipient_class`` when given) must equal the expected
+    value: extra content is evidence the projection would otherwise discard, so it raises
+    ``SurfaceViolation``.
     """
     result = {}
     for e in entries:
         body = e["body"]
+        if set(body) != set(BODY_KEYS):
+            extra, missing = sorted(set(body) - set(BODY_KEYS)), sorted(set(BODY_KEYS) - set(body))
+            raise SurfaceViolation(f"report body keys: extra {extra}, missing {missing}")
+        if body["report_type"] != e["report_type"]:
+            raise SurfaceViolation(f"{body['pid']}: report_type {body['report_type']!r}, "
+                                   f"expected {e['report_type']!r}")
+        if recipient_class is not None and body["recipient_class"] != recipient_class:
+            raise SurfaceViolation(f"{body['pid']}: recipient_class {body['recipient_class']!r}, "
+                                   f"expected {recipient_class!r}")
         result[body["pid"]] = (canonical_json(e["report_type"], body), body["delivered_day"],
                                body["policy_version"], e["status"])
     return result
@@ -284,7 +308,14 @@ def d_recipient_expected(view: Mapping[str, Mapping]) -> dict:
 
 
 def d_jobs(rows: Iterable[Mapping]) -> frozenset:
-    """D_jobs: the permitted rows without ``attempt``, ``started_day`` and ``completed_day``."""
+    """D_jobs: the permitted rows without ``attempt``, ``started_day`` and ``completed_day``. An
+    observed row with a column outside the permitted list (a metrics or payload column) raises
+    ``SurfaceViolation`` instead of being projected away."""
+    rows = list(rows)
+    for row in rows:
+        extra = sorted(set(row) - set(JOB_PERMITTED_COLUMNS))
+        if extra:
+            raise SurfaceViolation(f"jobs row {row.get('job_id')!r} has non-permitted columns {extra}")
     return project_jobs_for_recovery(rows)
 
 
