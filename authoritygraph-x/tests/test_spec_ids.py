@@ -5,6 +5,7 @@ reference names a defined requirement. The verifier's requirement matrix keys on
 missing, duplicated, or dangling id breaks traceability between published and graded behaviour.
 """
 
+import json
 import re
 from pathlib import Path
 
@@ -61,20 +62,22 @@ COMMANDS = [
 ]
 
 TAXONOMY = [
+    "account_subject_linking",
+    "checkpoint_before_apply",
+    "delegation_constraints",
+    "department_scope_mapping",
+    "dynamic_group_membership",
+    "event_delivery_loss",
+    "exception_scope",
+    "exception_validity_window",
     "lifecycle_record_ordering",
     "nested_group_resolution",
-    "exception_validity_window",
-    "checkpoint_before_apply",
-    "account_subject_linking",
-    "dynamic_group_membership",
-    "department_scope_mapping",
-    "exception_scope",
-    "delegation_constraints",
-    "service_dependency_grants",
     "policy_version_selection",
     "replica_outage_staleness",
-    "event_delivery_loss",
+    "service_dependency_grants",
 ]
+
+CATEGORY = re.compile(r"\b(" + "|".join(TAXONOMY) + r")\b")
 
 ID = r"[A-Z]+-\d+"
 DEFINITION = re.compile(rf"\*\*\[({ID})\]\*\*")
@@ -134,6 +137,62 @@ def test_report_schema_lists_every_taxonomy_value():
     text = (SPEC / "report-schema.md").read_text(encoding="utf-8")
     missing = [value for value in TAXONOMY if f"`{value}`" not in text]
     assert missing == []
+
+
+def _json_category_arrays(value) -> list[list[str]]:
+    if isinstance(value, dict):
+        return [found for item in value.values() for found in _json_category_arrays(item)]
+    if isinstance(value, list):
+        found = [inner for item in value for inner in _json_category_arrays(item)]
+        if value and all(isinstance(item, str) and item in TAXONOMY for item in value):
+            found.append(value)
+        return found
+    return []
+
+
+def _table_first_cell_categories(text: str) -> list[list[str]]:
+    tables, current = [], []
+    for line in text.splitlines() + [""]:
+        if line.startswith("|"):
+            current += CATEGORY.findall(line.split("|")[1])
+        elif current:
+            tables.append(current)
+            current = []
+    return tables
+
+
+def _category_lists(text: str) -> list[list[str]]:
+    """Every list of categories a reader meets in one file, each in reading order."""
+    lists = [CATEGORY.findall(line) for line in text.splitlines()]
+    lists += _table_first_cell_categories(text)
+    for block in re.findall(r"```json\n(.*?)```", text, re.DOTALL):
+        try:
+            lists += _json_category_arrays(json.loads(block))
+        except json.JSONDecodeError:
+            continue  # multi-object framing blocks; their lines are checked above
+    return [found for found in lists if len(found) > 1]
+
+
+def test_every_category_list_is_in_alphabetical_order():
+    # Any other order can carry a hint, for example the true categories listed first.
+    assert TAXONOMY == sorted(TAXONOMY)
+    out_of_order = [
+        f"{name}: {found}" for name, text in _texts().items() for found in _category_lists(text) if found != sorted(found)
+    ]
+    assert out_of_order == []
+
+
+def test_report_schema_category_enum_is_the_whole_taxonomy_in_order():
+    text = (SPEC / "report-schema.md").read_text(encoding="utf-8")
+    schema = json.loads(re.search(r"```json\n(\{\n  \"\$schema\".*?)```", text, re.DOTALL).group(1))
+    assert schema["properties"]["root_causes"]["items"]["properties"]["category"]["enum"] == TAXONOMY
+
+
+def test_report_schema_category_tables_cover_all_thirteen_in_order():
+    # Taxonomy, correction semantics, and qualifying refs: every category, phrased alike, none singled out.
+    tables = _table_first_cell_categories((SPEC / "report-schema.md").read_text(encoding="utf-8"))
+    assert len(tables) >= 3
+    assert all(table == TAXONOMY for table in tables)
 
 
 def test_readme_holds_the_task_version():

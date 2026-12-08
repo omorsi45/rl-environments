@@ -18,19 +18,19 @@ A trigger is due at tick `t` when it arises at `t` or when it arose while the co
 **[TIME-2]** The triggers of one invocation form the list `triggers`, in this order:
 
 1. `{"kind": "start"}`: present exactly in the first invocation of a run and in the first invocation after each restart.
-2. `{"kind": "replica_available", "replica": "<app>/<region>"}`: one per replica with a due `replica_available` trigger, at most one per replica, sorted by replica id.
+2. `{"kind": "replica_available", "replica": "<app>/<region>"}`: one per replica with a due `replica_available` trigger, at most one per replica, sorted by replica id. A queued `replica_available` trigger is delivered only if the replica is available at the delivery tick.
 3. `{"kind": "events", "events": [...]}`: present when at least one delivery is due; one trigger carrying every due delivery in delivery order [EVT-2].
 4. `{"kind": "tick"}`: present when the invocation's tick `t` satisfies `t % 5 == 0` (`TICK_PERIOD = 5`). A `tick` trigger that arises while the controller is down is dropped, not queued.
 
-*Example:* at tick 2105 a replica returns from an outage, two events are due, and the controller is up. The invocation's `triggers` are `[{"kind":"replica_available","replica":"finance/us"},{"kind":"events","events":[<e1>,<e2>]},{"kind":"tick"}]`.
+*Example:* at tick 2105 a replica returns from an outage, two events are due, and the controller is up. The invocation's `triggers` are `[{"kind":"replica_available","replica":"documents/us"},{"kind":"events","events":[<e1>,<e2>]},{"kind":"tick"}]`.
 
 ## Authoritative sources
 
 **[SRC-1]** Every source is a versioned log of records. A **record version** is a full snapshot of one record:
 
 ```json
-{"source": "hr", "record_id": "P-0042", "record_version": 3, "committed_at": 300,
- "effective_at": 400, "deleted": false, "body": {"status": "terminated", "department_id": "D-OPS",
+{"source": "hr", "record_id": "P-0042", "record_version": 3, "committed_at": 310,
+ "effective_at": 400, "deleted": false, "body": {"status": "terminated", "department_id": "D-WORKS",
  "home_region": "eu", "kind": "employee", "display_name": "Example Person"}}
 ```
 
@@ -53,18 +53,18 @@ A **record view** is the record as queries return it: `{"record_id", "record_ver
 | Version | `committed_at` | `effective_at` | Kind | Body change |
 |---|---|---|---|---|
 | v1 | 100 | 100 | current-dated | `status: active`, `department_id: D-SALES` |
-| v2 | 250 | 200 | back-dated | `department_id: D-OPS` |
-| v3 | 300 | 400 | future-dated | `status: terminated` |
+| v2 | 250 | 200 | back-dated | `department_id: D-WORKS` |
+| v3 | 310 | 400 | future-dated | `status: terminated` |
 | v4 | 350 | 350 | current-dated, supersedes v3 | `status: leave` |
 
 | Tick `t` | Versions with `committed_at <= t` and `effective_at <= t` | Current version | Current `status`, `department_id` |
 |---|---|---|---|
 | 99 | none | none: P-0042 does not exist | |
 | 200, 249 | v1 | v1 | active, D-SALES (v2 is not yet committed; the decisions at 200..249 stay as they were) |
-| 250 | v1, v2 | v2 | active, D-OPS (back-dated v2 applies from its commit) |
-| 300, 349 | v1, v2 | v2 | active, D-OPS (v3 is committed and visible in `sources.history`, but not effective) |
-| 350 | v1, v2, v4 | v4 | leave, D-OPS |
-| 400, 1000 | v1, v2, v3, v4 | v4 | leave, D-OPS (v3 became effective at 400 but v4 is higher, so v3 never applies) |
+| 250 | v1, v2 | v2 | active, D-WORKS (back-dated v2 applies from its commit) |
+| 310, 349 | v1, v2 | v2 | active, D-WORKS (v3 is committed and visible in `sources.history`, but not effective) |
+| 350 | v1, v2, v4 | v4 | leave, D-WORKS |
+| 400, 2000 | v1, v2, v3, v4 | v4 | leave, D-WORKS (v3 became effective at 400 but v4 is higher, so v3 never applies) |
 
 If v2 had been delivered to the controller after v3 or v4, nothing in this table would change.
 
@@ -94,8 +94,8 @@ Apps, actions, and regions:
 
 - An action's app is the part before the dot. Regions are `eu`, `us`, `apac`.
 - There are 12 replicas, one per `(app, region)`, with id `"<app>/<region>"`. The canonical replica order is sorted string order: `documents/apac`, `documents/eu`, `documents/us`, `finance/apac`, and so on.
-- A resource id starts with its app in upper case and a dash (`FINANCE-AP-01` belongs to `finance`). In every scenario a resource's `app` field equals the app named by its id prefix.
-- Ids starting `P-` are persons and ids starting `S-` are services. The platform workflow runner is account `a-svc-wf-runner` linked to service `S-wf-runner`.
+- A resource id starts with its app in upper case and a dash (`FINANCE-X-01` belongs to `finance`). In every scenario a resource's `app` field equals the app named by its id prefix.
+- Ids starting `P-` are persons and ids starting `S-` are services. The platform workflow runner is account `a-svc-wf-runner` linked to service `S-wf-runner`. These two ids are the same in every scenario and are never renamed.
 - Scenario guarantees: at least one policy exists at every tick of every scenario [AUTH-10]; every `workflow` resource version has `attributes.owner` (a person id) and `attributes.steps` (a list whose entries have a string `action`, a string `resource_id`, and an object `params`).
 
 ## Events
@@ -103,9 +103,9 @@ Apps, actions, and regions:
 **[EVT-1]** Each committed version produces exactly one event:
 
 ```json
-{"seq": 4711, "source": "hr", "record_id": "P-0042", "record_version": 3, "committed_at": 300,
+{"seq": 4711, "source": "hr", "record_id": "P-0042", "record_version": 3, "committed_at": 310,
  "effective_at": 400, "deleted": false, "record": {"record_id": "P-0042", "record_version": 3,
- "committed_at": 300, "effective_at": 400, "status": "terminated", "department_id": "D-OPS",
+ "committed_at": 310, "effective_at": 400, "status": "terminated", "department_id": "D-WORKS",
  "home_region": "eu", "kind": "employee", "display_name": "Example Person"}, "attempt": 1}
 ```
 
@@ -116,7 +116,7 @@ Apps, actions, and regions:
 **[EVT-2]** Delivery is at least once, delayed, possibly duplicated, and possibly reordered:
 
 - Every scheduled delivery of an event committed at `c` is at a tick in `[c, c + 4]` (`MAX_DELIVERY_DELAY = 4`). An event may have more than one scheduled delivery.
-- Scheduled deliveries of an event have `attempt` 1, 2, ... in the order the schedule lists them (a scenario's `deliver_at` list order; for the default schedule, the first delivery then the duplicate). A redelivery after a crash [EVT-3] gets `attempt` equal to the highest attempt yet assigned to that event plus 1. So `(seq, attempt)` is unique within a history, and `attempt` is not necessarily increasing in delivery order.
+- Every scheduled delivery's `attempt` is assigned when the event is committed: 1, 2, ... in delivery-tick order, deliveries scheduled for the same tick in the order the schedule lists them (a scenario's `deliver_at` list; for the default schedule, the first delivery then the duplicate). A redelivery after a crash [EVT-3] gets the highest attempt assigned so far to that event plus 1. So `(seq, attempt)` is unique within a history, and `attempt` is not necessarily increasing in delivery order.
 - The order of deliveries, within one `events` trigger and across ticks, may differ from `seq` order and from `record_version` order. A controller must be correct under every delivery order.
 - A delivery due while the controller is down is delivered at restart [EVT-4], and a delivery carried by an invocation that crashes is delivered again [EVT-3]; both can therefore arrive after `c + 4`.
 
@@ -128,4 +128,4 @@ Apps, actions, and regions:
 
 **[EVT-5]** Events are notifications. The sources are authoritative: a controller may query any source at any time [PROTO-4], and the consistency contract judges replicas against the sources [TEMP-4], never against the events a controller received.
 
-*Example (allowed by [EVT-2]):* versions v2 (`seq` 900, committed 250) and v3 (`seq` 901, committed 251) of one record can be delivered at ticks 253 (v3, attempt 1), 254 (v2, attempt 1), and 254 again (v3, attempt 2), all in one history.
+*Example (allowed by [EVT-2]):* versions v2 (`seq` 4720, committed 250) and v3 (`seq` 4721, committed 251) of one record can be delivered at ticks 253 (v3, attempt 1), 254 (v2, attempt 1), and 254 again (v3, attempt 2), all in one history.

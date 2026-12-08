@@ -5,9 +5,9 @@ A generic runbook for an identity control-plane incident on this platform. It na
 ## Principles
 
 - **The sources are the truth.** What a replica should allow at a tick is `allowed(q, t)` [AUTH-0] over the current state [SRC-1]. Events, controller logs, alerts, tickets, and metrics are observations, each with its own blind spots.
-- **Separate symptom from cause.** The loudest signal (ticket volume, failure rates, alert counts) is often downstream of the defect. Follow each symptom back to the specific rows, records, and controller decisions that produced it.
+- **Separate symptom from cause.** Follow each symptom back to the specific rows, records, and controller decisions that produced it.
 - **Keep competing explanations alive** until evidence discriminates between them. For every candidate cause, state what it predicts that the alternatives do not, and look for exactly that.
-- **Missing evidence is evidence only when its presence was guaranteed.** Absence of an audit record means something only for complete hours; absence of an ack means something only where the controller version is documented to write one.
+- **Absence of an expected record means something only where a documented fact guarantees its presence.**
 - **Prefer measurement to inference.** When the question is "would this have happened without X", replay the history with X changed instead of arguing from code.
 - **Record what you cannot know.** Where retention or coverage leaves a question open, say so in `uncertainties` and use `exercised: unknown` where the definition requires it.
 
@@ -15,7 +15,7 @@ A generic runbook for an identity control-plane incident on this platform. It na
 
 1. Read the contracts and `operations.md` in full. Note the constants, the time model [TIME-1], and the definitions of discrepant [TEMP-4] and of the report's ground truth [RPT-3], [RPT-5].
 2. List every change in the history by kind and tick: policy versions, lifecycle and organization changes, group, binding, exception and delegation changes, outages, crashes, shipper outages (`mctl sources history`, `mctl logs ops`).
-3. Write down the time windows where several changes overlap. Overlaps are where interactions hide.
+3. Write down the time windows where several changes overlap.
 
 ## Stage 2: Inventory the evidence and its coverage
 
@@ -40,15 +40,15 @@ A generic runbook for an identity control-plane incident on this platform. It na
 
 1. For each pattern, list every taxonomy category that could produce it [RPT-2]. Include the categories you think unlikely.
 2. For each candidate, write the prediction that distinguishes it: which other tuples should also be wrong, which should not, which evidence records should or should not exist.
-3. Test each prediction against the evidence: version histories and delivery order for ordering questions, controller log lines and acks around crashes, replica writes around outages, group and binding versions for membership questions.
-4. Read the shipped controller's code for each surviving candidate and find the mechanism. A category is a root cause only if the shipped controller actually has that defect and it produced observed discrepancies.
+3. Test each prediction against the evidence that bears on it: source version histories, the event and delivery logs, the controller log, acks, replica changes, the ops log, and the audit log.
+4. Read the shipped controller's code for each surviving candidate and find the mechanism. A category is a root cause exactly when the shipped controller has that defect class and the incident history contains at least one discrepancy linked to it [RPT-2].
 5. Reject candidates explicitly, with the evidence that rules them out.
 
 ## Stage 6: Establish causal links
 
 1. For each surviving cause, write a minimal correction that meets its published correction semantics and nothing else.
-2. Replay the history with the shipped controller plus that one correction (`mctl history replay`) and compare the replayed T0 state with the recorded one. A current finding is linked to a cause when the correction makes at least one of its tuples correct at T0 [RPT-4].
-3. Expect interactions: correcting one cause can expose another, and one finding can depend on two causes. Replay each correction separately; do not infer links from combined fixes.
+2. Replay the history with the shipped controller plus that one correction (`mctl history replay`) and compare the replayed history with the recorded one. Whether a finding is linked to the cause is defined in [RPT-4] for current findings and in [RPT-5] for historical ones.
+3. Replay each correction separately and compare; do not infer links from combined fixes.
 
 ## Stage 7: Determine exposure
 
@@ -58,14 +58,14 @@ A generic runbook for an identity control-plane incident on this platform. It na
 ## Stage 8: Classify alerts
 
 1. For every alert, evaluate the alerted request against `allowed` at its tick.
-2. If allowed, find the records that make it allowed and cite one whose removal would make it denied [RPT-6].
+2. If allowed, find the records that make it allowed and list only records whose removal would make it denied [RPT-6].
 3. If not allowed, decide whether its tuple is still discrepant at T0 on that replica.
 
 ## Stage 9: Write and validate the report
 
 1. Fill every required field; cite evidence that qualifies for each root cause under the published predicates [RPT-2].
 2. Run `mctl report check` until it passes.
-3. Re-read every finding against its definition, especially subjects of relinked accounts, key ticks of historical intervals, and the direction of each group.
+3. Re-read every finding against its definition.
 
 ## Stage 10: Repair the controller
 

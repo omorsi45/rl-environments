@@ -62,31 +62,21 @@ Facts about the controller version that ran during the incident history, needed 
 - **Acks.** After v1 has applied a batch's commands to a replica, it writes `meta` key `applied_seq` on that replica, value the batch watermark (the highest event `seq` the batch contains) as a decimal string. It does this for every replica to which it sent at least one command of the batch, after the last such command, and for no other replica. Each such write appears in `acks.jsonl` [REP-2]. A batch is the work of one invocation.
 - **Log lines.** v1 writes `log` lines at the start of each invocation, when it resumes after a restart, and on errors it receives.
 
-### Shipped controller modules
+## Business state in a snapshot
 
-| Module | Responsibility |
-|---|---|
-| `controller/main.py` | process loop, protocol messages, trigger dispatch, event intake |
-| `controller/state.py` | the controller's cached view of authoritative records, built from event payloads, including future-dated versions held until they apply |
-| `controller/identity.py` | account to subject resolution and subject activity |
-| `controller/catalog.py` | group membership (listed, nested, dynamic) and the bindings of the active catalog |
-| `controller/exceptions_.py` | rows derived from exceptions |
-| `controller/desired.py` | desired rows: policy selection, scope coverage, restriction, delegations, service dependencies |
-| `controller/batch.py` | batch assembly, checkpointing of the cache and the batch watermark, resume after a restart |
-| `controller/replicas.py` | replica writes, write order, per-replica pending work, `applied_seq` writes |
+The snapshot table `business(app, key, value)` holds the business state a run inherits [BIZ-2]. `key` is the canonical JSON text of an array whose first element names the kind; `value` is canonical JSON text. An empty platform has no rows.
 
-Module refs of the report schema's qualifying predicates:
-
-| Category | Module ref |
-|---|---|
-| `lifecycle_record_ordering` | `code:controller/state.py` |
-| `nested_group_resolution`, `dynamic_group_membership` | `code:controller/catalog.py` |
-| `exception_validity_window`, `exception_scope` | `code:controller/exceptions_.py` |
-| `checkpoint_before_apply` | `code:controller/batch.py` |
-| `account_subject_linking` | `code:controller/identity.py` |
-| `department_scope_mapping`, `delegation_constraints`, `service_dependency_grants`, `policy_version_selection` | `code:controller/desired.py` |
-| `replica_outage_staleness` | `code:controller/replicas.py` |
-| `event_delivery_loss` | `code:controller/main.py` |
+| `app` | `key` | `value` |
+|---|---|---|
+| `documents` | `["revision", <resource_id>]` | the document's revision, an integer of at least 1 (a document without a row has revision 0) |
+| `finance` | `["finance_record", <record>]` | `{"resource", "creator"}`: the resource the record was created on and its creator |
+| `procurement` | `["order", <order>]` | `{"resource", "supplier", "creator"}` |
+| `procurement` | `["supplier", <resource_id>, <supplier>]` | `{"creator"}`: a known supplier key and its creator (the creator of the earliest order on that resource naming that supplier) |
+| `documents` | `["approvals", "documents.approve", <resource_id>]` | `{"accepted": [{"rid", "participants"}, ...], "approved"}`: the key's accepted approvals in acceptance order, each with its participants [AUTH-8] sorted, and whether the key is approved |
+| `finance` | `["approvals", "finance.approve", <record>]` | as for `documents.approve` |
+| `procurement` | `["approvals", "procurement.approve_supplier", <resource_id>, <supplier>]` | as for `documents.approve` |
+| `workflow` | `["run", <rid>]` | `{"tick", "region", "owner", "outcomes"}`: the tick and region of the `workflow.run` request, the workflow owner (null when the workflow resource did not exist), and the outcomes of its executed steps in step order |
+| `workflow` | `["pending_steps"]` | the workflow step requests due at the first tick of a run that continues from this snapshot (its `start_tick`), in the order they execute [BIZ-1], each `{"rid", "tick", "region", "account", "action", "resource", "on_behalf_of", "params", "origin"}`; absent when none are due |
 
 ## Scenario files
 
@@ -94,7 +84,7 @@ A scenario directory holds `scenario.json` and, optionally, `initial/state.sqlit
 
 ```json
 {
-  "scenario_id": "P1", "seed": "P1-3", "start_tick": 0, "end_tick": 300,
+  "scenario_id": "demo", "seed": "demo-3", "start_tick": 0, "end_tick": 240,
   "initial_snapshot": "initial",
   "commits": [{"tick": 3, "source": "hr", "record_id": "P-0001", "effective_at": null,
                "deleted": false, "body": {"status": "active"}, "deliver_at": [3, 5]}],
@@ -107,6 +97,6 @@ A scenario directory holds `scenario.json` and, optionally, `initial/state.sqlit
 ```
 
 - `effective_at: null` means the commit tick. `initial_snapshot: null` means an empty platform.
-- `deliver_at` lists the scheduled delivery ticks of the commit's event (attempts 1, 2, ... in list order); absent means the default schedule [EVT-2].
+- `deliver_at` lists the scheduled delivery ticks of the commit's event (attempts 1, 2, ... in tick order, ties in list order [EVT-2]); absent means the default schedule [EVT-2].
 - An outage's `end` is exclusive. Crash points are `after_command:<k>` and `before_replica:<app>/<region>` [PROTO-7].
 - Workload requests have `origin` `workload` [BIZ-1].

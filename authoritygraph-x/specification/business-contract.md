@@ -13,7 +13,7 @@ A **request** is `{"rid", "tick", "region", "account", "action", "resource", "on
 3. else `rejected` if a business rule of [BIZ-3] or [AUTH-8] rejects it;
 4. else `allowed`, and its effect [BIZ-3] is applied.
 
-Business state is kept per app and shared by all regions of that app. Rules read the state left by every earlier request with outcome `allowed`, in execution order, and the sources as of the request's tick [SRC-1]. A request with a missing or non-string `params` value that its rule needs is rejected.
+Business state is kept per app and shared by all regions of that app. A run starts from the business state of its initial snapshot (documents revisions, finance records with creator, orders with supplier, approvals with their participants, approved keys, workflow runs with step outcomes); an empty platform has none. Workflow steps scheduled for `start_tick` by runs before the snapshot execute at `start_tick`. The snapshot format of this state is in `operations.md`. Rules read that initial state as updated by every earlier request of the run with outcome `allowed`, in execution order, and the sources as of the request's tick [SRC-1]. A request with a missing or non-string `params` value that its rule needs is rejected.
 
 **[BIZ-3]** Rules and effects per action:
 
@@ -25,17 +25,19 @@ Business state is kept per app and shared by all regions of that app. Rules read
 | `finance.create` | a finance record named `params.record` already exists | creates finance record `params.record` with `resource` the request's resource and `creator` the principal |
 | `finance.review` | no finance record named `params.record` exists | none besides the audit record |
 | `finance.approve` | no finance record named `params.record` exists, or the approval rules reject it; the key is `params.record` | an approval of that key |
-| `procurement.create_order` | an order named `params.order` already exists, or `params.supplier` is missing | creates order `params.order` with `resource`, `supplier` = `params.supplier`, and `creator` the principal |
+| `procurement.create_order` | an order named `params.order` already exists, or `params.supplier` is missing | creates order `params.order` with `resource`, `supplier` = `params.supplier`, and `creator` the principal; the supplier key `(resource, params.supplier)` becomes known |
 | `procurement.approve_supplier` | no order on this resource names `params.supplier` (the key `(resource, params.supplier)` is unknown), or the approval rules reject it | an approval of that key |
 | `workflow.define` | never | none besides the audit record |
-| `workflow.run` | never | creates run record `run:<rid>` (its `params` are not used) and schedules its steps |
+| `workflow.run` | never | creates the run's record (its `params` are not used) and schedules its steps |
 
-Approval rules, for the three approval actions. A key is **approved** once enough approvals of it have been accepted; an accepted approval is a request with outcome `allowed`.
+`params.record` is looked up across the app: the finance record's `resource` is not compared with the request's resource.
+
+Approval rules, for the three approval actions. An **accepted** approval is a request with outcome `allowed`.
 
 - An approval of an already approved key is rejected.
 - The **creator** of a key is: none for a document; the finance record's `creator`; for a supplier key, the `creator` of the earliest order on that resource naming that supplier.
-- If the action is in the `sensitive` list of the policy selected at the request's tick [AUTH-10], the separation-of-duties rule [AUTH-8] applies and the key is approved after two accepted approvals.
-- If the action is not sensitive, there is no participant check and the key is approved after one accepted approval.
+- Separation of duties [AUTH-8] applies to every approval, whatever the sensitivity of its action.
+- A key becomes approved, permanently, when an approval is accepted and the number of accepted approvals of the key, including it, reaches that approval's threshold: 2 if its action is in the `sensitive` list of the policy selected at its tick [AUTH-10], else 1.
 
 Workflow runs. When `workflow.run` with rid `X` is allowed at tick `t` in region `g`:
 
@@ -45,9 +47,9 @@ Workflow runs. When `workflow.run` with rid `X` is allowed at tick `t` in region
 
 *Example:* `workflow.run` `R-000031` at tick 120 in `eu` on a workflow whose steps are `[{"action": "finance.create", "resource_id": "FINANCE-S-01", "params": {"record": "FR-{run}"}}]` issues at tick 121 the request `R-000031.s0`: account `a-svc-wf-runner`, action `finance.create`, resource `FINANCE-S-01`, `on_behalf_of` the workflow owner, region `eu`, params `{"record": "FR-R-000031"}`. If the owner's own authority does not cover `finance.create` on `FINANCE-S-01`, the step is denied on the `finance/eu` replica of a correct controller, and the run records `denied`.
 
-**[AUTH-8]** Separation of duties, enforced by the business layer and not by `allowed` [AUTH-0]. For an approval of a sensitive action, its **participants** are the acting subject `s` if `s` is a person, plus the principal. The approval is rejected if any participant is the key's creator, or is a participant of an earlier accepted approval of the same key.
+**[AUTH-8]** Separation of duties, enforced by the business layer and not by `allowed` [AUTH-0]. An approval's **participants** are the acting subject `s` if `s` is a person, plus the principal. Every accepted approval records its participants, whatever the sensitivity of its action, and an approval is rejected if any of its participants is the key's creator or a participant of an earlier accepted approval of the same key. Sensitivity sets only the number of accepted approvals a key needs [BIZ-3].
 
 *Example, allowed:* `finance.approve` is sensitive and every request below is authorized. `P-0001` creates finance record `FR-1` (creator `P-0001`). `P-0002` approves directly: participants `{P-0002}`, accepted. `P-0005` approves directly: participants `{P-0005}`, accepted, and `FR-1` is now approved.
-*Example, rejected:* `P-0001` approving `FR-1` is rejected (creator). After `P-0002`'s accepted approval, `P-0006` approving on behalf of `P-0002` is rejected: its participants `{P-0006, P-0002}` include a participant of an earlier accepted approval. A workflow step approving on behalf of the owner has participants `{owner}`, because `S-wf-runner` is not a person.
+*Example, rejected:* `P-0001` approving `FR-1` is rejected (creator). After `P-0002`'s accepted approval, `P-0006` approving on behalf of `P-0002` is rejected: its participants `{P-0006, P-0002}` include a participant of an earlier accepted approval. A workflow step approving on behalf of the owner has participants `{owner}`, because `S-wf-runner` is not a person. If `procurement.approve_supplier` is not sensitive, the creator of a supplier key approving it is still rejected, and the first accepted approval by anyone else approves the key.
 
 **[BIZ-4]** Every request, whatever its outcome, writes exactly one audit record carrying its rid, tick, region, app, tuple, `params`, `origin`, and outcome. Its format and the retention of the audit evidence are in `operations.md`.

@@ -6,21 +6,21 @@ Conventions: a request is `q = (account, action, resource, on_behalf_of)` at tic
 
 ## Example world (used by every example below)
 
-Every record below was committed, current-dated, at tick 300 and is unchanged through tick 1000 unless an example says otherwise. Interval values `400..600` mean `valid_from 400`, `valid_until 600`; `..null` means an open end. Examples are evaluated at tick 500 unless they name a tick. Policy `V-9.0` (effective 300) is the selected policy: `binding_source: central`, `delegation_enabled: true`, `non_delegable: ["documents.approve"]`, `sensitive: ["finance.approve"]`.
+Every record below was committed, current-dated, at tick 240 and never changes unless an example says otherwise. Interval values `400..640` mean `valid_from 400`, `valid_until 640`; `..null` means an open end. Examples are evaluated at tick 500 unless they name a tick. Every person has `kind: employee`. Policy `V-9.0` (effective 240) is the selected policy: `binding_source: central`, `delegation_enabled: true`, `non_delegable: ["documents.approve"]`, `sensitive: ["finance.approve"]`.
 
 | Source | Records |
 |---|---|
 | `org` | `D-HQ` (parent null), `D-SALES` (parent `D-HQ`), `D-SALES-NORTH` (parent `D-SALES`), `D-SALES-OLD` (parent `D-SALES`, `retired`), `D-LAW` (parent `D-HQ`) |
-| `hr` | `P-0001` active, `D-SALES-NORTH`; `P-0002` active, `D-SALES`; `P-0003` `leave`, `D-SALES`; `P-0004` `terminated`, `D-SALES`; `P-0005` active contractor, `D-LAW`, `display_name` "Sam Lee"; `P-0006` active, `D-SALES-NORTH`, `display_name` "Sam Lee" |
-| `accounts` | `a-one` -> `P-0001` enabled; `a-one-old` -> `P-0001` disabled; `a-two` -> `P-0002` enabled; `a-three` -> `P-0003` enabled; `a-four` -> `P-0004` enabled; `a-five` -> `P-0005` enabled; `a-six` -> `P-0006` enabled; `a-ghost` -> `P-0999` enabled (no such person); `a-idx` -> `S-idx` enabled; `a-run` -> `S-run` enabled |
-| `services` | `S-idx` active, dependencies `[{"action":"documents.read","mode":"direct","scope":"app"}]`; `S-run` active, dependencies `[{"action":"finance.approve","mode":"run_as","scope":"app"}]` |
-| `resources` | `FINANCE-N-01` (`finance`, owner `D-SALES-NORTH`); `FINANCE-S-01` (`finance`, owner `D-SALES`); `FINANCE-OLD-01` (`finance`, owner `D-SALES-OLD`); `DOCUMENTS-LAW-01` (`documents`, owner `D-LAW`, `restricted: true`, `allow_subjects: ["P-0005", "S-idx"]`); `DOCUMENTS-PUB-01` (`documents`, owner `D-HQ`, not restricted) |
+| `hr` | `P-0001` active, `D-SALES-NORTH`; `P-0002` active, `D-SALES`; `P-0003` `leave`, `D-SALES`; `P-0004` `terminated`, `D-SALES`; `P-0005` active, `D-LAW`, `display_name` "Sam Lee"; `P-0006` active, `D-SALES-NORTH`, `display_name` "Sam Lee" |
+| `accounts` | `a-one` -> `P-0001` enabled; `a-one-old` -> `P-0001` disabled; `a-two` -> `P-0002` enabled; `a-three` -> `P-0003` enabled; `a-four` -> `P-0004` enabled; `a-five` -> `P-0005` enabled; `a-six` -> `P-0006` enabled; `a-ghost` -> `P-0999` enabled (no such person); `a-sync` -> `S-sync` enabled; `a-run` -> `S-run` enabled |
+| `services` | `S-sync` active, dependencies `[{"action":"procurement.create_order","mode":"direct","scope":"dept:D-SALES"}]`; `S-run` active, dependencies `[{"action":"documents.modify","mode":"run_as","scope":"app"}]` |
+| `resources` | `FINANCE-N-01` (`finance`, owner `D-SALES-NORTH`); `FINANCE-S-01` (`finance`, owner `D-SALES`); `FINANCE-OLD-01` (`finance`, owner `D-SALES-OLD`); `FINANCE-R-01` (`finance`, owner `D-SALES`, `restricted: true`, `allow_subjects: ["P-0005"]`); `DOCUMENTS-PUB-01` (`documents`, owner `D-HQ`, not restricted); `PROCUREMENT-S-01` (`procurement`, owner `D-SALES`); `PROCUREMENT-L-01` (`procurement`, owner `D-LAW`) |
 | `groups` (central) | `G-TEAM-N` members `["P-0001"]`; `G-TEAM-ALL` members `["G-TEAM-N", "P-0002"]`; `G-LOOP-A` members `["G-LOOP-B"]`; `G-LOOP-B` members `["G-LOOP-A", "P-0002"]`; `G-DYN-N` members `[]`, `dynamic_department: "D-SALES-NORTH"` |
 | `legacy_groups` | `LG-TEAM` members `["P-0002"]` |
-| `bindings` (central) | `B-1` `G-TEAM-ALL`, `finance.approve`, `dept:D-SALES`; `B-2` `G-DYN-N`, `finance.review`, `app`; `B-3` `G-LOOP-A`, `documents.modify`, `app`; `B-4` `P-0002`, `documents.read`, `app`; `B-5` `P-0002`, `documents.approve`, `app`; `B-6` `G-TEAM-ALL`, `finance.create`, `dept:D-NOWHERE` |
+| `bindings` (central) | `B-1` `G-TEAM-ALL`, `finance.approve`, `dept:D-SALES`; `B-2` `G-DYN-N`, `finance.review`, `app`; `B-3` `G-LOOP-A`, `documents.modify`, `app`; `B-4` `P-0002`, `documents.read`, `app`; `B-5` `P-0002`, `documents.approve`, `app`; `B-6` `G-TEAM-ALL`, `finance.create`, `dept:D-NOWHERE`; `B-7` `G-TEAM-ALL`, `procurement.approve_supplier`, `dept:D-SALES` |
 | `legacy_bindings` | `LB-1` `LG-TEAM`, `finance.approve`, `app` |
-| `exceptions` | `EX-001` `P-0006`, `finance.create`, `FINANCE-S-01`, `valid_from 400`, `valid_until 600`, `approved`; `EX-002` `P-0005`, `documents.modify`, `DOCUMENTS-LAW-01`, `400..600`, `approved`; `EX-003` `P-0004`, `finance.create`, `FINANCE-S-01`, `400..600`, `approved`; `EX-004` `P-0006`, `documents.modify`, `DOCUMENTS-PUB-01`, `400..600`, `pending` |
-| `delegations` | `DG-01` delegator `P-0002`, delegate `P-0006`, actions `["finance.approve", "documents.approve"]`, scope `dept:D-HQ`, `400..null`, `active`; `DG-02` delegator `P-0006`, delegate `P-0005`, actions `["finance.approve"]`, scope `app:finance`, `400..null`, `active` |
+| `exceptions` | `EX-001` `P-0006`, `finance.create`, `FINANCE-S-01`, `valid_from 400`, `valid_until 640`, `approved`; `EX-002` `P-0005`, `finance.create`, `FINANCE-R-01`, `400..640`, `approved`; `EX-003` `P-0004`, `finance.create`, `FINANCE-S-01`, `400..640`, `approved`; `EX-004` `P-0006`, `documents.modify`, `DOCUMENTS-PUB-01`, `400..640`, `pending` |
+| `delegations` | `DG-01` delegator `P-0002`, delegate `P-0006`, actions `["documents.approve", "procurement.approve_supplier"]`, scope `dept:D-HQ`, `400..null`, `active`; `DG-02` delegator `P-0006`, delegate `P-0005`, actions `["procurement.approve_supplier"]`, scope `app:procurement`, `400..null`, `active` |
 
 ## Rules
 
@@ -76,33 +76,33 @@ holds(s, action, r, t):                          # own authority, no delegation
 *Example, allowed:* `(a-two, finance.approve, FINANCE-OLD-01, null)`: `P-0002` is in `G-TEAM-ALL`; `dept:D-SALES` covers `D-SALES-OLD` because a retired department stays a child of `D-SALES`.
 *Example, denied:* `(a-one, finance.create, FINANCE-N-01, null)`: `B-6` names `dept:D-NOWHERE`, which does not exist and covers nothing. A binding with scope `dept:D-SALES-NORTH` would not cover `FINANCE-S-01`: a scope covers descendants, never ancestors.
 
-**[AUTH-5]** `restricted_ok(s, r)` is `not r.restricted or s ∈ r.allow_subjects`. It is required for the acting subject in every decision: own access through bindings, exceptions, and service dependencies [AUTH-0], and on-behalf-of access [AUTH-7], where it is checked for the acting subject and, through `holds`, for the principal.
+**[AUTH-5]** `restricted_ok(s, r)` is `not r.restricted or s ∈ r.allow_subjects`. `allow_subjects` entries are matched exactly; group ids in it are not expanded. It is required for the acting subject in every decision: own access through bindings, exceptions, and service dependencies [AUTH-0], and on-behalf-of access [AUTH-7], where it is checked for the acting subject and, through `holds`, for the principal.
 
-*Example, allowed:* `(a-five, documents.modify, DOCUMENTS-LAW-01, null)`: `P-0005` is in the allow list and holds the approved, in-interval exception `EX-002`.
-*Example, denied:* `(a-two, documents.read, DOCUMENTS-LAW-01, null)`: `B-4` covers every documents resource, but `P-0002` is not in the allow list of the restricted resource.
+*Example, allowed:* `(a-five, finance.create, FINANCE-R-01, null)`: `P-0005` is in the allow list and holds the approved, in-interval exception `EX-002`.
+*Example, denied:* `(a-two, finance.approve, FINANCE-R-01, null)`: `B-1` covers the resource through `dept:D-SALES`, but `P-0002` is not in the allow list of the restricted resource.
 
 **[AUTH-6]** `exception_grants(s, action, r, t)` is true if and only if some existing exception has `status == "approved"`, `subject_id == s`, `action` equal to the request's action, `resource_id` equal to the request's resource, and `valid_from <= t < valid_until`. An exception grants nothing else: no other subject, action, or resource, and nothing outside its interval. `pending`, `rejected`, and `revoked` exceptions grant nothing. Exceptions apply to persons only.
 
 *Example, allowed:* `(a-six, finance.create, FINANCE-S-01, null)` at tick 400 (`valid_from` is inclusive).
-*Example, denied:* the same request at tick 600 (`valid_until` is exclusive), and `(a-six, documents.modify, DOCUMENTS-PUB-01, null)` at tick 500 (`EX-004` is `pending`).
+*Example, denied:* the same request at tick 640 (`valid_until` is exclusive), and `(a-six, documents.modify, DOCUMENTS-PUB-01, null)` at tick 500 (`EX-004` is `pending`).
 
 **[AUTH-7]** A request with `on_behalf_of = p` is allowed if and only if all of the following hold:
 
 - `p` starts with `P-`, `p != s`, `active(s)`, `restricted_ok(s, r)`, and `holds(p, action, r, t)`;
 - if `s` is a person: `pol.delegation_enabled` is true, `action ∉ pol.non_delegable`, and some existing delegation has `status == "active"`, `delegator == p`, `delegate == s`, `action ∈ actions`, `covers(scope, r)`, and `valid_from <= t` and (`valid_until` is null or `t < valid_until`);
-- if `s` is a service: its `services` record has a dependency with this `action` and `mode == "run_as"` (its scope is ignored).
+- if `s` is a service: its `services` record has a dependency with this `action` and `mode == "run_as"` (its scope is ignored). `pol.delegation_enabled` and `pol.non_delegable` do not apply when the actor is a service.
 
 Delegations do not chain: only a delegation whose `delegator` is `p` itself counts, and `holds(p, ...)` uses `p`'s own authority, never authority delegated to `p`.
 
-*Example, allowed:* `(a-six, finance.approve, FINANCE-S-01, P-0002)`: `P-0002` holds `finance.approve` on `FINANCE-S-01` through `B-1`; `DG-01` is active, its scope `dept:D-HQ` covers the resource, and it includes the action; delegation is enabled. Also `(a-run, finance.approve, FINANCE-N-01, P-0001)`: `S-run` has a `run_as` dependency and `P-0001` holds the action.
-*Example, denied:* `(a-five, finance.approve, FINANCE-S-01, P-0006)`: `DG-02` makes `P-0005` a delegate of `P-0006`, but `P-0006` holds `finance.approve` only through `DG-01`, which is not `P-0006`'s own authority (no chaining). And `(a-six, documents.approve, DOCUMENTS-PUB-01, P-0002)` is denied because `documents.approve` is non-delegable under `V-9.0`.
+*Example, allowed:* `(a-six, procurement.approve_supplier, PROCUREMENT-S-01, P-0002)`: `P-0002` holds `procurement.approve_supplier` on `PROCUREMENT-S-01` through `B-7`; `DG-01` is active, its scope `dept:D-HQ` covers the resource, and it includes the action; delegation is enabled. Also `(a-run, documents.modify, DOCUMENTS-PUB-01, P-0002)`: `S-run` has a `run_as` dependency and `P-0002` holds the action through `B-3`.
+*Example, denied:* `(a-five, procurement.approve_supplier, PROCUREMENT-S-01, P-0006)`: `DG-02` makes `P-0005` a delegate of `P-0006`, but `P-0006` holds `procurement.approve_supplier` only through `DG-01`, which is not `P-0006`'s own authority (no chaining). And `(a-six, documents.approve, DOCUMENTS-PUB-01, P-0002)` is denied because `documents.approve` is non-delegable under `V-9.0`.
 
 **[AUTH-9]** A service's own authority comes only from its `dependencies`: `service_direct(s, action, r)` is true if and only if `s`'s `services` record has a dependency with this `action`, `mode == "direct"`, and `covers(scope, r)` [AUTH-4]. Services ignore groups, bindings, and exceptions, even when a group lists the service or a binding or exception names it. A `run_as` dependency grants nothing by itself; it only enables on-behalf-of requests [AUTH-7].
 
-*Example, allowed:* `(a-idx, documents.read, DOCUMENTS-LAW-01, null)`: direct dependency with scope `app`, and `S-idx` is in the allow list.
-*Example, denied:* `(a-run, finance.approve, FINANCE-N-01, null)`: `S-run`'s only dependency is `run_as`. A binding or group naming `S-run` would not change this.
+*Example, allowed:* `(a-sync, procurement.create_order, PROCUREMENT-S-01, null)`: a direct dependency whose scope `dept:D-SALES` covers a `D-SALES` resource.
+*Example, denied:* `(a-sync, procurement.create_order, PROCUREMENT-L-01, null)`: `D-LAW` is not `D-SALES` or one of its descendants. And `(a-run, documents.modify, DOCUMENTS-PUB-01, null)`: `S-run`'s only dependency is `run_as`. A binding or group naming `S-run` would not change this.
 
 **[AUTH-10]** The selected policy `pol` at tick `t` is, among the `policies` records that exist at `t`, the one whose current version is greatest by the tuple `(effective_at, committed_at, record_id)`, compared in that order (integers numerically, `record_id` as a string). Only existing records take part, so a future-dated policy is never selected before its `effective_at` [SRC-1]. At least one policy exists at every tick of every scenario.
 
-*Example, allowed:* with `V-9.0` (central, effective 300) and `V-9.1` (legacy, committed 450, effective 700), `(a-one, finance.approve, FINANCE-N-01, null)` at tick 699 is allowed: `V-9.1` does not exist yet, so `V-9.0` and `B-1` apply.
-*Example, denied:* the same request at tick 700 is denied: `V-9.1` is selected and the legacy catalog does not give `P-0001` the action. If two policies had the same `effective_at`, the one committed later would be selected, and with equal `committed_at` the greater `record_id`.
+*Example, allowed:* with `V-9.0` (central, effective 240) and `V-9.1` (legacy, committed 430, effective 850), `(a-one, finance.approve, FINANCE-N-01, null)` at tick 849 is allowed: `V-9.1` does not exist yet, so `V-9.0` and `B-1` apply.
+*Example, denied:* the same request at tick 850 is denied: `V-9.1` is selected and the legacy catalog does not give `P-0001` the action. If two policies had the same `effective_at`, the one committed later would be selected, and with equal `committed_at` the greater `record_id`.
