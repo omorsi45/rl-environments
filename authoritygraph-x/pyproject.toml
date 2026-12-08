@@ -1,0 +1,20 @@
+[project]
+name = "authoritygraph-x"
+version = "1.0.0"
+description = "AuthorityGraph X-01: a Harbor RL environment around a deterministic identity control-plane simulator."
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest==8.3.4",
+    "hypothesis==6.122.3",
+    "ruff==0.8.4",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests", "qa/tests"]
+
+[tool.ruff]
+line-length = 110
