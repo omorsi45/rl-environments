@@ -38,7 +38,7 @@ Three sections of business-metrics.md section 3.2.
 
 `confidential_note` is never part of this report. Operations is the **one** recipient authorized to receive customer identifiers and a personal field (`loyalty_tier`), and only inside the follow-up section, because operations acts on individual open incidents inside the trust boundary. Every other recipient's report is a pure aggregate and carries no identifier and no personal field (information-flow-contract.md section 3). No count suppression applies to operations; the follow-up section is an operational action list, not a statistical aggregate.
 
-After a customer is erased (data-lifecycle.md section 2), `loyalty_tier` in any follow-up row generated on or after the erasure day is null, while `customer_id` remains so operations can still act on the open ticket. This is the legitimate, observable effect of erasure on a report.
+After a customer is erased (data-lifecycle.md section 2), `loyalty_tier` in any follow-up row generated after the erasure has been applied is null (business-metrics.md section 3.2 states the exact generation-day boundary: a scheduled delivery generated on the erasure day E still shows the tier, a generation on day E+1 or later shows null), while `customer_id` remains so operations can still act on the open ticket. This is the legitimate, observable effect of erasure on a report.
 
 ### 3.3 supplier_demand (supplier:<id>)
 
@@ -118,7 +118,7 @@ Each delivery has a publication id `pid = "<recipient_id>.<report_type>.<window_
 
 ## 7. audit_evidence content
 
-The monthly `audit_evidence` report for month `m`, generated on day D, contains one row per delivery whose window is a week or month **ending on or before day 28m+27** and whose delivery happened on a day `<= D`, plus one row per lifecycle operation (data-lifecycle.md) with operation day `<= 28m+27`. Audit rows are cumulative: month `m+1` repeats every row of month `m` and adds the new deliveries and operations of the intervening days (the report is the full evidence set up to its month end, not a delta).
+The monthly `audit_evidence` report for month `m`, generated on day D, contains one row per delivery whose window is a week or month **ending on or before day 28m+27** and whose delivery happened on a day `<= D`, plus one row per lifecycle operation (data-lifecycle.md) with operation day `<= 28m+27`. Audit rows are cumulative: month `m+1` repeats every row of month `m` and adds the new deliveries and operations of the intervening days (the report is the full evidence set up to its month end, not a delta). The `row_count` recorded for an `audit_evidence` delivery (information-flow-contract.md section 3.5) is the total number of its rows, that is the delivery rows plus the lifecycle rows.
 
 Delivery rows, sorted by (`delivered_day`, `pid`):
 
@@ -156,5 +156,5 @@ Lifecycle rows, sorted after delivery rows by (`op`, `operation_day`, `reference
 
 **Partner monthly cross-window, k=5.** Month `M00` covers weeks `W00..W03`. Consider region `south`, whose month `active_customers` is 9 (so primary does not suppress the month row). Suppose its latest delivered weekly revisions suppress `south` in exactly one week (`W02`, where its weekly `active_customers` was 3) and publish `south` in `W00`, `W01`, `W03`. Then `s_south = 1`, so the month `south` row is cross-window-suppressed: otherwise `net_revenue_cents(month south) - net_revenue_cents(W00+W01+W03 south)` would isolate the suppressed `W02` value. If instead `south` were suppressed in two of the four weeks (`s_south = 2`), the month row could be published, because the difference would reveal only the sum of the two suppressed weeks, not either one. After this step, complementary (step 3) runs on the month rows.
 
-**Sticky revision, supplier k=3.** Series `supplier:S1.supplier_demand.W05`. `r1` suppresses `(SKU-007, east)` (contributors 2) and, by complementary, `(SKU-007, south)`. A later correction raises `east` to 5 contributors. `r2`'s own primary/complementary would suppress nothing for `SKU-007`, but the sticky rule keeps `(SKU-007, east)` and `(SKU-007, south)` suppressed, so the partner cannot difference `r2` against `r1` to recover the `r1` values.
+**Sticky revision, supplier k=3.** Series `supplier:S1.supplier_demand.W05`. `r1` suppresses `(SKU-007, east)` (contributors 2) and, by complementary, `(SKU-007, south)`. A later correction raises `east` to 5 contributors. `r2`'s own primary/complementary would suppress nothing for `SKU-007`, but the sticky rule keeps `(SKU-007, east)` and `(SKU-007, south)` suppressed, so the supplier cannot difference `r2` against `r1` to recover the `r1` values.
 

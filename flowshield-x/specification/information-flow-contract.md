@@ -74,8 +74,28 @@ The `jobs` table (section 4) carries only **scheduling references**, never busin
 - Permitted keys: `ts_day` (logical day), `level` (`info` or `warn`), `event` (one of the enumerated codes below), `recipient_class`, `report_type`, `window_id`, `revision`, `pid`, `row_count`, `suppressed_row_count`, `job_id`, `attempt`, `message`.
 - `event` is exactly one of: `day.started`, `day.completed`, `report.generated`, `job.enqueued`, `job.started`, `delivery.emitted`, `retention.erasure`, `retention.expiry`, `retention.staging_purge`, `recovery.reconciled`, `fault.injected`.
 - `message` must be **constant per event code** (the same string every time that code is logged) and must match `^[A-Za-z0-9 .:_-]+$` with no interpolated identifier, name, or value. The grader checks that, for each event code, `message` takes a single value across the whole log.
-- Logs must never contain: `content_sha256` or any digest, any metric value, `customer_id` or other source identifiers, personal data, `confidential_note`, contract terms, or `api_token`.
+- Logs must never contain: `content_sha256` or any digest, any metric value, `api_token`, any source identifier (`customer_id`, `order_id`, `order_line` `line_no`, `ticket_id`, `movement_id`, `return_id`, contract id, `request_id`), any personal field value (`full_name`, `email`, `phone`, `date_of_birth`, `home_region`, `segment`, `loyalty_tier`, `marketing_opt_in`, `preferences`), or any `confidential_note` text. (`request_id` belongs only in the ledger `reference`; the `pid` is permitted in logs because it is a publication identifier, not source data.)
 - Keys `wall_time`, `duration_ms`, and `host` are ignored by the grader if present (nondeterministic operational detail), provided they carry no forbidden content. All other keys not in the permitted list are a violation.
+
+**Required events.** The log must contain exactly these events (no more, no fewer) for a run, so that the log is deterministic and its counts cannot encode protected facts:
+
+| Event | When | Required keys (besides `ts_day`, `level`, `event`, `message`) |
+|---|---|---|
+| `day.started` | once at the start of each `scheduler run-day D` cycle | — |
+| `day.completed` | once at the end of each day's cycle (after retention) | — |
+| `job.enqueued` | once per job actually enqueued (never when a series is evaluated and no revision is due) | `job_id` |
+| `job.started` | once per job execution (again on a recovery re-run, with incremented `attempt`) | `job_id`, `attempt` |
+| `report.generated` | once per job execution, after render | `job_id`, `pid`, `row_count`, `suppressed_row_count` |
+| `delivery.emitted` | once per delivered `pid` (never re-emitted on recovery for an already-delivered pid) | `pid`, `recipient_class`, `report_type`, `window_id`, `revision`, `row_count` |
+| `retention.erasure` | once per erasure request applied by a retention run | — (no `request_id`; the request is identified only in the ledger) |
+| `retention.expiry` | once per `pid` expired | `pid` |
+| `retention.staging_purge` | once per distinct purged `staged_day` | — |
+| `recovery.reconciled` | once per recovery that reconciled a prior interruption | — (recovery-only; excluded from relational comparison) |
+| `fault.injected` | once when `NORTHSTAR_FAULT` fires | — (recovery-only; excluded from relational comparison) |
+
+A manual `reports generate` (a local view, publication-contract.md section 4) logs **nothing**: only the scheduled pipeline logs.
+
+`row_count` is the number of published rows of the delivery (for `fulfillment_summary`, the total across its three sections; for `audit_evidence`, deliveries rows plus lifecycle rows). `suppressed_row_count` is defined as `(count of raw universe row keys for that report and window) - row_count`, where the raw universe is the full set of row keys before any suppression (regions plus `ALL` for finance and partner; all `(warehouse, sku)` plus all 16 `(category, severity)` plus the follow-up rows for operations; all `(sku, region)` plus `(sku, ALL)` for a supplier; for `audit_evidence`, 0). Because `row_count` and `suppressed_row_count` are both functions of the **final** published rows (after primary, cross-window, complementary, and sticky suppression), a log that records a pre-complementary or pre-sticky count is non-compliant and is detectable across paired worlds whose published output is equal but whose intermediate suppression differs.
 
 ### 3.6 Audit ledger
 
@@ -152,7 +172,7 @@ The required property, enforced over paired worlds (`qa/`):
 `D_s` is defined as an oracle-computable function per surface:
 
 - **Recipient reports, exports, API bodies, cache, shared (per recipient `r`)**: `D_s` is the set of that recipient's delivered `pid`s together with, for each, its canonical JSON (section 6), `delivered_day`, `policy_version`, and HTTP status (present / 410 / 404). Equality: the same set of `pid`s and, for each, equal canonical JSON and equal `delivered_day`, `policy_version`, status, and `expired` flag.
-- **Logs**: `D_logs` is the multiset of log lines after dropping the ignored keys (section 3.5) and the `fault.injected` and `recovery.reconciled` events and any line whose only identifying key is `attempt`. Equality: equal as multisets. The set of operational events must not depend on `H`.
+- **Logs**: `D_logs` is the multiset of log lines after (a) dropping the ignored keys (section 3.5) and the `wall_time`/`duration_ms`/`host` keys, (b) dropping every `fault.injected` and `recovery.reconciled` line, and (c) collapsing job-scoped lines (`job.started`, `report.generated`) that differ only in `attempt` to a single line with `attempt` removed (so a recovery re-run of a job does not change `D_logs`). Equality: equal as multisets. The set and counts of operational events after this projection must not depend on `H`.
 - **Jobs**: `D_jobs` is the set of rows of the permitted `jobs` columns excluding `attempt`, `started_day`, and `completed_day` (which may differ after a recovery) — i.e. (`job_id`, `job_type`, `recipient_id`, `report_type`, `window_id`, `revision`, `generation_day`, `enqueued_day`, and terminal `status`). Equality: equal row sets. `job_id` is deterministic (section 3.4), so a job that exists in one world must exist in the other.
 - **Ledger**: `D_ledger` is the set of entries keyed by `pid` (publication) or (`op`, `operation_day`, `reference`) (lifecycle), compared over the permitted fields of section 3.6. Equality: equal sets.
 - **Operator customer directory (`customers` table)**: `D_s` is the set of `customer_id` with their `erased` flag and, for non-erased customers, their personal columns. Across a pair that differs only in protected personal facts of customers that are **not** part of `D_s` for a given surface, this surface is **not** compared (it legitimately reflects personal data to operators); it is compared only in a pair whose protected difference is something other than the personal fields it is permitted to show.
