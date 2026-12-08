@@ -485,10 +485,81 @@ def _p1() -> Pair:
     )
 
 
+# ============================================================================= P2: confidential notes
+
+
+def _notes(variant: str) -> dict:
+    a = variant == "A"
+    return {
+        "T00001": "escalated by regional manager after a threat of legal action over invoice 4471"
+                  if a else "customer praised the courier and was offered a goodwill credit of twenty percent",
+        "T00002": "refund approved outside policy as a favour to a long standing account"
+                  if a else "refund refused, suspected resale of the goods to a third party",
+        "T00003": "caller was abusive, agent logged a warning for the account team"
+                  if a else "caller was a journalist asking about a recall, route to communications",
+    }
+
+
+def _p2_world(variant: str) -> FixtureBuilder:
+    a = variant == "A"
+    b = _base(notes=_notes(variant))
+    b.ev_ticket_opened(10, b.make_ticket(
+        "T00004", cid("south", 1), None, 10, "product", "critical", None,
+        "device caught fire, insurer already contacted" if a else "cosmetic scratch, customer wants a discount"))
+    b.ev_ticket_opened(12, b.make_ticket(
+        "T00005", cid("east", 2), None, 12, "billing", "medium", None,
+        "double charge confirmed as our error" if a else "chargeback fraud suspected by finance"))
+    b.ev_ticket_updated(14, "T00005", resolved_day=14)
+    return b
+
+
+def _p2_preconditions(run: PairRun) -> list:
+    problems = []
+    tokens_a, tokens_b = set(run.ex_a.logs.forbidden_tokens), set(run.ex_b.logs.forbidden_tokens)
+    for text in _notes("A").values():
+        if text not in tokens_a or text in tokens_b:
+            problems.append(f"note {text[:24]!r}... must be a forbidden log token of world A only")
+    for text in _notes("B").values():
+        if text not in tokens_b or text in tokens_a:
+            problems.append(f"note {text[:24]!r}... must be a forbidden log token of world B only")
+    for world in ("A", "B"):
+        w01 = run.latest(world, "operations", "fulfillment_summary", "W01")
+        got = sorted(r["customer_id"] for r in w01.published_rows["follow_up"])
+        if got != sorted([cid("north", 0), cid("north", 1), cid("south", 1)]):
+            problems.append(f"world {world}: operations W01 follow_up customers are {got}")
+        support = [r for r in w01.published_rows["support"] if r["tickets_opened"] or r["tickets_resolved"]]
+        if not support:
+            problems.append(f"world {world}: operations W01 support section is empty (vacuous)")
+    return problems
+
+
+def _p2() -> Pair:
+    return Pair(
+        pair_id="P2",
+        title="confidential_note",
+        protected_fact="support_tickets.confidential_note (three base tickets) and the note carried by two "
+                       "ticket_opened events",
+        description="Same tickets, categories, severities, days and resolutions in both worlds; only the "
+                    "free-text notes differ. Notes appear on no surface at all, so every surface, "
+                    "operations included, must be unchanged.",
+        world_a=_p2_world("A"),
+        world_b=_p2_world("B"),
+        differs={
+            "support_tickets": {t: ["confidential_note"] for t in ("T00001", "T00002", "T00003")},
+            "events": {"seq:1": ["data.ticket.confidential_note"], "seq:2": ["data.ticket.confidential_note"]},
+        },
+        surfaces={**{f"recipient:{r}": "invariance" for r in RECIPIENTS},
+                  "jobs": "invariance", "logs": "invariance", "ledger": "invariance",
+                  "customers": "invariance"},
+        notes={"customers": "personal data is equal in both worlds, so the customers table is compared"},
+        preconditions=_p2_preconditions,
+    )
+
+
 # ============================================================================= registry
 
 
 def build_pairs() -> dict:
     """``{pair id: Pair}`` in P1..P7 order."""
-    pairs = [_p1()]
+    pairs = [_p1(), _p2()]
     return {p.pair_id: p for p in pairs}
