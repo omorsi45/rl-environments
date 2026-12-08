@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from northstar import build, opsdb, worker
+from northstar import build, retention, worker
 from northstar.config import Layout
 from northstar.opsdb import History, Record
 from northstar.runtime import Runtime
@@ -100,6 +100,7 @@ def _execute_day(rt: Runtime, resumed: bool) -> None:
     if not _day_row(rt, rt.day)[0]:
         generate(rt)
     worker.process_queue(rt)
+    retention.run(rt)
     rt.log.emit("day.completed")
     rt.ops.execute("UPDATE days SET completed = 1 WHERE day = ?", (rt.day,))
     rt.commit()

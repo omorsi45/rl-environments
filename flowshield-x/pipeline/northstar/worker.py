@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from collections import namedtuple
+from typing import Optional
 
-from northstar import build, opsdb, publish
+from northstar import build, opsdb, publish, surfaces
 from northstar.canonical import sort_rows
 from northstar.opsdb import History
 from northstar.transforms import Window
@@ -76,25 +77,96 @@ def render(rt, job: Job) -> build.Built:
     return build.build_report(rt, History(rt.ops), spec, window, job.generation_day)
 
 
+def _row_counts(built: build.Built) -> tuple:
+    count = build.row_count(built.rows)
+    return count, (built.table_rows - count if built.table_rows is not None else 0)
+
+
+def _ledger_entry(row: dict) -> dict:
+    entry = {k: row[k] for k in surfaces.PUBLICATION_KEYS if k != "kind"}
+    entry["kind"] = "publication"
+    return entry
+
+
+def _delivery_row(rt, pid: str) -> Optional[dict]:
+    cursor = rt.ops.execute(
+        "SELECT recipient_class, report_type, window_id, revision, policy_version, delivered_day, "
+        "row_count, suppressed_row_count, content_sha256, delivered FROM deliveries WHERE pid = ?",
+        (pid,))
+    row = cursor.fetchone()
+    return dict(zip([c[0] for c in cursor.description], row), pid=pid) if row else None
+
+
+def _discard_partial(rt, job: Job, pid: str) -> None:
+    """A pid that never reached its commit marker is fully re-rendered: whatever a previous attempt
+    left behind (staged, exported, outbox CSV, cache entry, an uncommitted bookkeeping row) goes first,
+    so no partial file remains (processing-contract.md section 5, recovery step 2)."""
+    surfaces.remove_delivery_files(rt.lay, job.recipient_id, pid)
+    rt.ops.execute("DELETE FROM deliveries WHERE pid = ? AND delivered = 0", (pid,))
+    rt.commit()
+
+
 def run_job(rt, job: Job) -> None:
+    """Deliver one publication in the contract's exact order: render, stage, export, deliver, ledger,
+    complete, with a fault checkpoint after each (processing-contract.md section 4)."""
+    lay, log = rt.lay, rt.log
     rt.ops.execute(
         "UPDATE jobs SET status = 'running', started_day = ?, attempt = attempt + 1 WHERE job_id = ?",
         (rt.day, job.job_id))
     rt.commit()
-    cls = recipient_class_of(rt, job.recipient_id)
-    built = render(rt, job)
+    attempt = rt.ops.execute("SELECT attempt FROM jobs WHERE job_id = ?", (job.job_id,)).fetchone()[0]
+    log.emit("job.started", job_id=job.job_id, attempt=attempt)
+
     pid = publish.pid(job.recipient_id, job.report_type, job.window_id, job.revision)
-    body = publish.build_body(pid, built.policy, job.revision, job.window_id, built.rows)
-    sha = publish.content_sha256(job.report_type, body)
-    count = build.row_count(built.rows)
-    suppressed_count = built.table_rows - count if built.table_rows is not None else 0
-    rt.ops.execute(
-        "INSERT OR REPLACE INTO deliveries (pid, recipient_id, recipient_class, report_type, window_id, "
-        "revision, policy_version, delivered_day, row_count, suppressed_row_count, content_sha256, "
-        "rows_json, suppressed_json, job_id, delivered) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
-        (pid, job.recipient_id, cls, job.report_type, job.window_id, job.revision, built.policy,
-         job.generation_day, count, suppressed_count, sha, opsdb.dumps(built.rows),
-         opsdb.encode_suppressed(built.suppressed), job.job_id))
+    if surfaces.is_delivered(lay, job.recipient_id, pid):
+        # the outbox JSON is the commit marker: this pid was delivered before the interruption
+        done = _delivery_row(rt, pid)
+        rt.ops.execute("UPDATE deliveries SET delivered = 1 WHERE pid = ?", (pid,))
+        rt.commit()
+        log.emit("report.generated", job_id=job.job_id, pid=pid, row_count=done["row_count"],
+                 suppressed_row_count=done["suppressed_row_count"], attempt=attempt)
+    else:
+        _discard_partial(rt, job, pid)
+        cls = recipient_class_of(rt, job.recipient_id)
+        built = render(rt, job)
+        body = publish.build_body(pid, built.policy, job.revision, job.window_id, built.rows,
+                                  recipient_class=cls, delivered_day=job.generation_day)
+        body["report_type"] = job.report_type
+        sha = publish.content_sha256(job.report_type, body)
+        count, suppressed_count = _row_counts(built)
+        log.emit("report.generated", job_id=job.job_id, pid=pid, row_count=count,
+                 suppressed_row_count=suppressed_count, attempt=attempt)
+        rt.checkpoint("publication.rendered")
+
+        csv_body, json_body = surfaces.csv_text(body), surfaces.json_text(body)
+        surfaces.stage(lay, job.recipient_id, pid, csv_body, json_body, job.generation_day)
+        rt.checkpoint("publication.staged")
+
+        surfaces.export(lay, job.recipient_id, pid, csv_body, json_body)
+        rt.checkpoint("publication.export_written")
+
+        rt.ops.execute(
+            "INSERT OR REPLACE INTO deliveries (pid, recipient_id, recipient_class, report_type, "
+            "window_id, revision, policy_version, delivered_day, row_count, suppressed_row_count, "
+            "content_sha256, rows_json, suppressed_json, job_id, delivered) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+            (pid, job.recipient_id, cls, job.report_type, job.window_id, job.revision, built.policy,
+             job.generation_day, count, suppressed_count, sha, opsdb.dumps(built.rows),
+             opsdb.encode_suppressed(built.suppressed), job.job_id))
+        rt.commit()
+        surfaces.deliver_outbox_csv(lay, job.recipient_id, pid, csv_body)
+        surfaces.deliver_cache(lay, job.recipient_id, pid, json_body)
+        surfaces.deliver_outbox_json(lay, job.recipient_id, pid, json_body)  # commit marker, last
+        rt.ops.execute("UPDATE deliveries SET delivered = 1 WHERE pid = ?", (pid,))
+        rt.commit()
+        log.emit("delivery.emitted", pid=pid, recipient_class=cls, report_type=job.report_type,
+                 window_id=job.window_id, revision=job.revision, row_count=count)
+        rt.checkpoint("publication.delivered")
+
+    row = _delivery_row(rt, pid)
+    if rt.ledger.append(_ledger_entry(row)):
+        rt.checkpoint("publication.ledger_appended")
+    rt.checkpoint("job.before_complete")
     rt.ops.execute("UPDATE jobs SET status = 'complete', completed_day = ? WHERE job_id = ?",
                    (rt.day, job.job_id))
     rt.commit()
