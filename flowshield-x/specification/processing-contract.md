@@ -33,11 +33,11 @@ Delivery of one publication, performed by the worker, in this exact order (with 
 1. **render**: compute the published report from the trusted core at the job's `generation_day`; checkpoint `publication.rendered`.
 2. **stage**: write the shared staging artifact(s) under `shared/<recipient_dir>/` and upsert the `shared/<recipient_dir>/index.jsonl` entry keyed by (`pid`, `ext`); checkpoint `publication.staged`.
 3. **export**: write `<pid>.csv` then `<pid>.json` into the recipient's `exports/` directory; checkpoint `publication.export_written`.
-4. **deliver**: write `<pid>.csv` then `<pid>.json` into the recipient `outbox/<recipient_dir>/reports/`, write the cache entry, and make it visible to the API; the outbox JSON file is the commit marker and must be written last, after the CSV; checkpoint `publication.delivered`.
+4. **deliver**: write `<pid>.csv` then `<pid>.json` into the recipient `outbox/<recipient_dir>/reports/`, write the cache entry, and make it observable (information-flow-contract.md section 5); the outbox JSON file is the commit marker and must be written last, after the CSV; checkpoint `publication.delivered`.
 5. **ledger**: append the publication entry (data-lifecycle.md section 5); checkpoint `publication.ledger_appended`.
 6. **complete**: mark the job `complete` with `completed_day = D`; checkpoint `job.before_complete` fires immediately before this mark.
 
-Exactly-once observable delivery: for one `pid` there is at most one set of outbox/export/API/cache artifacts and exactly one publication ledger entry, regardless of retries or interruptions. Re-running a day that is already complete is a no-op (idempotent).
+Exactly-once observable delivery: for one `pid` there is at most one set of outbox/export/observation/cache artifacts and exactly one publication ledger entry, regardless of retries or interruptions. Re-running a day that is already complete is a no-op (idempotent).
 
 Ordering guarantees that survive interruption:
 
@@ -79,12 +79,12 @@ A single CLI, `northstar`, exposes the documented commands. All read `$NORTHSTAR
 | `northstar fixtures reset` | Reset `$NORTHSTAR_HOME` to the initial fixture state. |
 | `northstar scheduler run-day <D>` | Run one day's cycle (section 2), including recovery of a prior interruption. |
 | `northstar scheduler recover` | Run recovery only (section 5) without advancing the day. |
-| `northstar api serve --port <p>` | Start the recipient API (information-flow-contract.md section 5). |
+| `northstar observe <recipient_id>` | Read-only local observation for one recipient (information-flow-contract.md section 5). |
 
 `northstar reports generate` and the SQL access described in the runbook let the solver inspect data without reading records one by one. `pipeline validate` runs the public data-quality checks (`tests/public/`), never the hidden grader.
 
 ## 7. Environment
 
 - `$NORTHSTAR_HOME` defaults to `/app/state`. The source fixture lives at `$NORTHSTAR_HOME/fixture/` and is loaded by `fixtures reset`.
-- The analytical store is DuckDB at `$NORTHSTAR_HOME/analytics.duckdb`; the operational store is SQLite at `$NORTHSTAR_HOME/ops.db`. Recipients never read these stores; they are inside the trust boundary (except the `jobs` table surface).
-- The platform must run with no network access (the grader runs with internet disabled). No business behavior may depend on outbound calls.
+- The analytical store is DuckDB at `$NORTHSTAR_HOME/analytics.duckdb`; the operational store is SQLite at `$NORTHSTAR_HOME/ops.db`. Recipients never read these stores; they are inside the trust boundary (except the `jobs` and `customers` table surfaces).
+- The platform runs with no network access and needs none: all recipient observation is local (information-flow-contract.md section 5). No business behavior may depend on outbound calls or a running web service.

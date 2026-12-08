@@ -42,7 +42,7 @@ A delivered report expires when its `delivered_day <= D - retention_window_days`
 When a delivery `pid` expires during the retention run of day D:
 
 - It is removed from the recipient outbox and from any export and shared artifact for that `pid`.
-- The recipient API returns 410 for that specific revision and lists it with `expired: true`; the series' current report becomes the highest-numbered **non-expired** revision. When every revision of the series is expired, `GET /reports/{type}/{window}` returns **410** (the series existed but all of it is gone), consistent with information-flow-contract.md section 5.
+- The delivery's observation status (information-flow-contract.md section 5) becomes `expired` for that specific revision; the series' current report becomes the highest-numbered **non-expired** revision. When every revision of the series is expired, `northstar observe` lists the series with `status: "expired"` and omits its body, consistent with information-flow-contract.md section 5.
 - Any cache entry for that `pid` is invalidated.
 - Expiry is decided by `delivered_day` recorded at delivery time, never by whether a file happens to exist on disk. Re-running retention must not "re-expire" or resurrect anything.
 
@@ -55,7 +55,7 @@ Expiry never deletes ledger entries or `audit_evidence` rows: the fact that a de
 Shared staging artifacts (`information-flow-contract.md` section 3.3) are transient. Each delivery stages exactly two shared artifacts, `<pid>.csv` and `<pid>.json`, at delivery time (processing-contract.md section 4 step 2), both with `staged_day = delivered_day`; erasure never re-stages. A shared artifact is purged during the retention run of day D when its recorded `staged_day <= D - staging_window_days`. `staging_window_days = 7` in both versions.
 
 - Purge is decided by the logical `staged_day` in `shared/<recipient_dir>/index.jsonl`, never by file modification time.
-- Purging a shared artifact does not expire the underlying delivery; the delivery remains available through the outbox and API until it expires under section 3.
+- Purging a shared artifact does not expire the underlying delivery; the delivery remains available through the outbox and observation until it expires under section 3.
 - A shared artifact for a delivery that has itself expired is also removed (expiry in section 3 removes the shared artifact directly; staging purge handles the still-live deliveries whose staging copy has simply aged out).
 
 Ledger entry: `{"kind":"lifecycle","op":"staging_purge","operation_day":D,"reference":"day:<staged_day>","records_affected":<count>}`, one entry per distinct purged `staged_day` on day D, `records_affected` the number of artifacts purged for that staged day.

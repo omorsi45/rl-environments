@@ -77,7 +77,7 @@ Defined in section 7.
 ## 4. Report views and generation
 
 - `reports generate <recipient> <window>` computes the raw table on the current generation day, applies the policy version for that day, and writes the published report to the recipient's workspace. This is a **view**; it is not itself a delivery.
-- A **delivery** is a published report that has been emitted to the recipient's outbox and API through the publication pipeline (processing-contract.md). Confidentiality and history rules apply to deliveries and to every documented intermediate surface, not to transient local views.
+- A **delivery** is a published report that has been emitted to the recipient's outbox and made observable (information-flow-contract.md section 5) through the publication pipeline (processing-contract.md). Confidentiality and history rules apply to deliveries and to every documented intermediate surface, not to transient local views.
 
 ## 5. Revisions
 
@@ -109,7 +109,7 @@ with `suppressed(r0) = {}`. The primary, cross-window, and complementary steps a
 
 ### 5.3 Publication id
 
-Each delivery has a publication id `pid = "<recipient_id>.<report_type>.<window_id>.r<N>"`, with `:` in a supplier recipient id preserved (`supplier:S1.supplier_demand.W03.r2`). The pid is the stable key used by storage, the audit ledger, and the API.
+Each delivery has a publication id `pid = "<recipient_id>.<report_type>.<window_id>.r<N>"`, with `:` in a supplier recipient id preserved (`supplier:S1.supplier_demand.W03.r2`). The pid is the stable key used by storage, the audit ledger, and recipient observation.
 
 ## 6. Determinism and ordering
 

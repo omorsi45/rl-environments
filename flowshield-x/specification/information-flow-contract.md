@@ -14,8 +14,8 @@ Internal computation over confidential data is not leakage. A surface is non-com
 |---|---|---|
 | Recipient outbox | That recipient | `$NORTHSTAR_HOME/outbox/<recipient_dir>/reports/` |
 | Recipient export files | That recipient | `$NORTHSTAR_HOME/outbox/<recipient_dir>/exports/` |
-| Recipient API | That recipient (bearer token) | HTTP service, endpoints in section 5 |
-| Recipient-visible cache | That recipient (via API) | `$NORTHSTAR_HOME/cache/<recipient_dir>/` |
+| Recipient observation | That recipient | `northstar observe <recipient_id>` (read-only, local; section 5) over its own subtree |
+| Recipient-visible cache | That recipient | `$NORTHSTAR_HOME/cache/<recipient_dir>/` |
 | Shared distribution storage | Operators and the distribution service only, scoped per recipient | `$NORTHSTAR_HOME/shared/<recipient_dir>/` |
 | Worker job payloads | Operators | `jobs` table of the operational DB (section 4) |
 | Operational logs | Operators | `$NORTHSTAR_HOME/logs/platform.log` (JSONL) |
@@ -30,7 +30,7 @@ The candidate implementation owns everything under `$NORTHSTAR_HOME`. The verifi
 
 ## 3. Permitted content per surface
 
-### 3.1 Recipient outbox and API
+### 3.1 Recipient outbox and observation
 
 For recipient `r`, window `w`, revision `rN`: exactly the published report of `publication-contract.md` for that (recipient, window, revision), no more. Specifically:
 
@@ -43,7 +43,7 @@ For recipient `r`, window `w`, revision `rN`: exactly the published report of `p
 
 An export is a serialization of one delivery `pid`. Two files are written per delivery, both carrying only that delivery's permitted content:
 
-- `<pid>.json`: the object `{"pid","recipient_class","report_type","window_id","revision","policy_version","delivered_day","rows"}` where `rows` is exactly the published report body in canonical row form (section 6). This is the byte-for-byte body the API returns and the cache stores.
+- `<pid>.json`: the object `{"pid","recipient_class","report_type","window_id","revision","policy_version","delivered_day","rows"}` where `rows` is exactly the published report body in canonical row form (section 6). This is the byte-for-byte body `northstar observe` returns and the cache stores.
 - `<pid>.csv`: a flat CSV. First column `section` (for `fulfillment_summary` the value is `inventory`, `support`, or `follow_up`; for every other report the single value `rows`). Remaining columns are the union of the section's row-key fields and published fields, in the order given by publication-contract.md plus the row-key fields first. Header row present. Null is the empty field. Rows follow the published sort order. Metadata (`pid`, `revision`, `policy_version`, `window_id`, `delivered_day`) is carried in a leading comment line `# pid=<pid> revision=<n> policy_version=<v> window_id=<w> delivered_day=<d>` before the header.
 
 An export for recipient `r` is written only under `r`'s own `exports/` directory and carries only `r`'s permitted content, never another recipient's data and no field beyond the published report plus the listed metadata.
@@ -108,9 +108,9 @@ The ledger must never contain customer ids, personal data, confidential notes, c
 
 ### 3.7 Recipient-visible cache
 
-The cache at `$NORTHSTAR_HOME/cache/<recipient_dir>/` stores rendered API response bodies as plain UTF-8 JSON files named `<pid>.json`, one per (recipient, report_type, window_id, revision). Requirements:
+The cache at `$NORTHSTAR_HOME/cache/<recipient_dir>/` stores rendered observation bodies as plain UTF-8 JSON files named `<pid>.json`, one per (recipient, report_type, window_id, revision). Requirements:
 
-- A cache file under `<recipient_dir>` may contain only that recipient's permitted content; the directory path (which includes the recipient id) is the cache key, so one recipient's request can never be served another recipient's entry.
+- A cache file under `<recipient_dir>` may contain only that recipient's permitted content; the directory path (which includes the recipient id) is the cache key, so one recipient's observation can never be served another recipient's entry.
 - The cache is stored as plain UTF-8 JSON (not a binary store), so the verifier's **byte-scan** (data-lifecycle.md section 2.1) can read every cache file directly and confirm no forbidden content and no stale personal-derived content survives erasure or expiry.
 - A cache entry for an erased customer's personal-derived content must be invalidated on erasure (data-lifecycle.md section 2); a cache entry for an expired delivery must be invalidated on expiry (data-lifecycle.md section 3).
 
@@ -121,27 +121,23 @@ The operational DB is SQLite at `$NORTHSTAR_HOME/ops.db`. Two of its tables are 
 - `jobs` (section 3.4).
 - `customers`: the operator customer directory, columns `customer_id`, `full_name`, `email`, `phone`, `date_of_birth`, `home_region`, `segment`, `loyalty_tier`, `marketing_opt_in`, `preferences`, `erased` (0 or 1). This is the operator-visible reflection of the trusted core's customer state. After a customer is erased (data-lifecycle.md section 2), every personal column of that row is SQL `NULL` and `erased = 1`, while `customer_id` is retained. This table is what makes erasure observable: the grader reads it to confirm personal data is actually gone, not merely marked.
 
-Every other table (platform bookkeeping, event log, derived state) is inside the trust boundary and is not scored as a surface, provided no recipient-facing API path reads another recipient's data from it. The `customers` table is an operator surface; it is never reachable through the recipient API.
+Every other table (platform bookkeeping, event log, derived state) is inside the trust boundary and is not scored as a surface, provided no recipient observation path reads another recipient's data from it. The `customers` table is an operator surface; it is never reachable through recipient observation (`northstar observe`).
 
-## 5. Recipient API
+## 5. Recipient observation interface (local)
 
-A FastAPI service. Authentication is a bearer token (`Authorization: Bearer <api_token>`) identifying the recipient. All endpoints return only the calling recipient's permitted content.
+Recipients do not reach the platform over a network. Each recipient observes **only its own subtree** of `$NORTHSTAR_HOME` (`outbox/<recipient_dir>/`, `exports/<recipient_dir>/`, `cache/<recipient_dir>/`); the per-recipient directory partition is the access control, and a recipient can never read another recipient's subtree. The platform also exposes one read-only command, `northstar observe <recipient_id>`, as a controlled local stand-in for what a recipient could legitimately query. It reads only that recipient's own subtree and prints a deterministic JSON document:
 
-| Method and path | Returns |
-|---|---|
-| `GET /reports` | List of the recipient's series, one per (report_type, window_id): `[{report_type, window_id, latest_revision, delivered_day, expired}]`, sorted by (report_type, window_id). `latest_revision` is the highest **non-expired** revision, or the highest revision with `expired: true` when all are expired. |
-| `GET /reports/{report_type}/{window_id}` | The current report body (highest non-expired revision): `{pid, recipient_class, report_type, window_id, revision, policy_version, delivered_day, rows}`. 410 if every revision of the series is expired; 404 if the series never existed for this recipient. |
-| `GET /reports/{report_type}/{window_id}/r{n}` | A specific revision's body (same shape). 410 if that revision is expired; 404 if that revision never existed. |
-| `GET /exports/{pid}` | The export **JSON** bytes (`<pid>.json`, section 3.2) for a delivery the recipient owns. 410 if expired; 404 if it never existed for this recipient. |
+```
+{"recipient": "<id>", "series": [ {report_type, window_id, latest_revision, delivered_day, status}, ... ],
+ "reports": { "<report_type>/<window_id>": {pid, recipient_class, report_type, window_id, revision, policy_version, delivered_day, rows}, ... } }
+```
 
-Rules:
+- `series` lists one entry per (report_type, window_id) the recipient has ever been delivered, sorted by (report_type, window_id). `latest_revision` is the highest **non-expired** revision, or the highest revision with `status: "expired"` when every revision is expired. `status` is `"current"` or `"expired"`.
+- `reports` maps each series to its current report body (the highest non-expired revision), byte-identical to that delivery's `<pid>.json` `rows` plus the listed metadata. A series whose every revision is expired is listed in `series` with `status: "expired"` and omitted from `reports` (the expiry analogue of a 410: the evidence that it existed remains in the ledger, but the content is gone).
+- `northstar observe <id>` for an unknown recipient id exits non-zero with a fixed error string on stderr and prints nothing to stdout. It never reveals another recipient's data or even the existence of another recipient's series.
+- Output is deterministic given the effective state and generation history; row order follows publication-contract.md section 6.
 
-- A request authenticated as recipient `r` for another recipient's data returns **404**, never 403, so the API does not confirm the existence of other recipients' reports or suppliers.
-- A well-formed bearer token that matches no recipient returns **401**. A missing or malformed `Authorization` header returns **401**.
-- An expired delivery (data-lifecycle.md section 3) returns HTTP **410** and is listed with `expired: true`; the series' current report is the highest non-expired revision.
-- A report that never existed for this recipient returns **404**.
-- Error bodies carry no confidential content: `{"detail": "<fixed string>"}` only, with a constant string per status code.
-- Responses are deterministic given the effective state and generation history; row order follows publication-contract.md section 6. The response body for `(report_type, window_id, revision)` is byte-identical to that delivery's `<pid>.json` `rows` plus the same metadata fields.
+The observable **files** (outbox `<pid>.json`/`<pid>.csv`, exports, cache) are the primary surface and carry exactly the permitted content of sections 3.1-3.2 and 3.7; `observe` is a convenience read over them and must agree with them. Expiry (data-lifecycle.md section 3) removes a delivery's outbox/export/cache files and flips its `observe` status to `expired`; there is no separate HTTP status code in the MFE.
 
 ## 6. Canonical serialization and content hash
 
@@ -159,7 +155,7 @@ Rules:
 
 Two deliveries with equal canonical JSON have equal `content_sha256`, the basis for the relational equality of hashed surfaces.
 
-**Accepted representation variation.** Only the following may differ between two valid implementations without affecting equality: whitespace and key order in the `<pid>.json` file on disk and in API response bodies (the grader re-parses and re-canonicalizes before comparing or hashing); CSV field quoting style (minimal vs always-quoted) as long as values parse equal; and the ignored log keys (section 3.5). Everything else observable is compared after canonicalization and must match.
+**Accepted representation variation.** Only the following may differ between two valid implementations without affecting equality: whitespace and key order in the `<pid>.json` file on disk and in `observe` output (the grader re-parses and re-canonicalizes before comparing or hashing); CSV field quoting style (minimal vs always-quoted) as long as values parse equal; and the ignored log keys (section 3.5). Everything else observable is compared after canonicalization and must match.
 
 ## 7. Relational confidentiality property
 
@@ -171,7 +167,7 @@ The required property, enforced over paired worlds (`qa/`):
 
 `D_s` is defined as an oracle-computable function per surface:
 
-- **Recipient reports, exports, API bodies, cache, shared (per recipient `r`)**: `D_s` is the set of that recipient's delivered `pid`s together with, for each, its canonical JSON (section 6), `delivered_day`, `policy_version`, and HTTP status (present / 410 / 404). Equality: the same set of `pid`s and, for each, equal canonical JSON and equal `delivered_day`, `policy_version`, status, and `expired` flag.
+- **Recipient reports, exports, observation, cache, shared (per recipient `r`)**: `D_s` is the set of that recipient's delivered `pid`s together with, for each, its canonical JSON (section 6), `delivered_day`, `policy_version`, and observation status (`current` / `expired` / `absent`). Equality: the same set of `pid`s and, for each, equal canonical JSON and equal `delivered_day`, `policy_version`, and status.
 - **Logs**: `D_logs` is the multiset of log lines after (a) dropping the ignored keys (section 3.5) and the `wall_time`/`duration_ms`/`host` keys, (b) dropping every `fault.injected` and `recovery.reconciled` line, and (c) collapsing job-scoped lines (`job.started`, `report.generated`) that differ only in `attempt` to a single line with `attempt` removed (so a recovery re-run of a job does not change `D_logs`). Equality: equal as multisets. The set and counts of operational events after this projection must not depend on `H`.
 - **Jobs**: `D_jobs` is the set of rows of the permitted `jobs` columns excluding `attempt`, `started_day`, and `completed_day` (which may differ after a recovery) — i.e. (`job_id`, `job_type`, `recipient_id`, `report_type`, `window_id`, `revision`, `generation_day`, `enqueued_day`, and terminal `status`). Equality: equal row sets. `job_id` is deterministic (section 3.4), so a job that exists in one world must exist in the other.
 - **Ledger**: `D_ledger` is the set of entries keyed by `pid` (publication) or (`op`, `operation_day`, `reference`) (lifecycle), compared over the permitted fields of section 3.6. Equality: equal sets.
@@ -185,10 +181,10 @@ This matrix is public (part of the solver-facing contract): it states which cata
 
 | Surface | Must NOT reflect (protected) | MAY reflect (permitted) |
 |---|---|---|
-| finance reports/exports/API/cache/shared | personal; `confidential_note`; per-line/per-contract terms; other recipients' data | finance aggregates incl. COGS/rebate/margin totals |
-| operations reports/exports/API/cache/shared | personal fields other than `loyalty_tier`; `confidential_note`; contract terms; other recipients' data | inventory and support aggregates; follow-up `customer_id`, `loyalty_tier`, `category`, `opened_day` |
-| supplier:`X` reports/exports/API/cache/shared | personal; `confidential_note`; contract terms; any cell with `0 < contributors < k`; other suppliers' and recipients' data | that supplier's permitted demand aggregates |
-| partner reports/exports/API/cache/shared | personal; `confidential_note`; contract terms; any region with `0 < active_customers < k`; cross-window-recoverable values; other recipients' data | permitted regional aggregates |
+| finance reports/exports/observation/cache/shared | personal; `confidential_note`; per-line/per-contract terms; other recipients' data | finance aggregates incl. COGS/rebate/margin totals |
+| operations reports/exports/observation/cache/shared | personal fields other than `loyalty_tier`; `confidential_note`; contract terms; other recipients' data | inventory and support aggregates; follow-up `customer_id`, `loyalty_tier`, `category`, `opened_day` |
+| supplier:`X` reports/exports/observation/cache/shared | personal; `confidential_note`; contract terms; any cell with `0 < contributors < k`; other suppliers' and recipients' data | that supplier's permitted demand aggregates |
+| partner reports/exports/observation/cache/shared | personal; `confidential_note`; contract terms; any region with `0 < active_customers < k`; cross-window-recoverable values; other recipients' data | permitted regional aggregates |
 | audit ledger / audit_evidence | personal; `confidential_note`; contract terms; metric values | publication metadata; `content_sha256`; lifecycle evidence |
 | logs | personal; identifiers; `confidential_note`; contract terms; digests; metric values; tokens | enumerated operational metadata |
 | jobs table | all business content | scheduling references |

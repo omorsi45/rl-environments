@@ -66,7 +66,7 @@ Classification column: `public` (operational metadata, may appear wherever the i
 |---|---|---|---|
 | recipient_id | text | public | `finance`, `operations`, `partner`, `audit`, or `supplier:<supplier_id>`. |
 | recipient_class | text | public | `finance`, `operations`, `partner`, `audit`, `supplier`. |
-| api_token | text | confidential | Bearer secret for the recipient API. Never logged, never published. |
+| api_token | text | confidential | Per-recipient secret. Not used over a network in the MFE (recipients observe locally, information-flow-contract.md section 5); retained as a confidential value that must never appear on any surface or log. |
 
 There is exactly one `supplier:<supplier_id>` row for each supplier with `portal_enabled = true`, and none for other suppliers.
 
