@@ -63,7 +63,7 @@ def test_a_ledger_entry_for_a_delivery_the_oracle_never_makes_is_caught(l6_expec
 
     def ghost(entries):
         entry = dict(entries[index_of(entries, d.pid)])
-        entry["pid"], entry["revision"] = "finance.finance_reconciliation.W00.r9", 9
+        entry["pid"], entry["revision"] = "finance.finance_reconciliation.W00.r99", 99
         entries.append(entry)
 
     record = variant(l6_clean, only_day=69, edit=lambda s: edit_ledger(s, ghost))
