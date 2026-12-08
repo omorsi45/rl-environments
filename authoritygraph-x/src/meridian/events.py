@@ -28,6 +28,11 @@ class EventFeed:
         # Deliveries carried by an invocation that has not ended yet, in carried order.
         self._carried: dict[int, list[tuple[int, int]]] = {}
 
+    @property
+    def seed(self) -> str:
+        """The scenario seed that orders deliveries (rank) and draws default schedules."""
+        return self._seed
+
     def _rank(self, seq: int, attempt: int) -> float:
         return random.Random(f"{self._seed}:rank:{seq}:{attempt}").random()
 
@@ -123,8 +128,17 @@ class EventFeed:
         return rows
 
     def events(self) -> list[dict[str, Any]]:
-        """Every event as snapshot rows (`events`: no record body, which the versions hold), by `seq`."""
-        return [{key: self._events[seq][key] for key in _EVENT_ROW_KEYS} for seq in sorted(self._events)]
+        """Every event as snapshot rows (`events`: no record body, which the versions hold), by `seq`.
+
+        `max_attempt` is the highest attempt assigned so far to the event, so redelivery numbering survives
+        a snapshot even when the highest attempt is no longer pending.
+        """
+        rows = []
+        for seq in sorted(self._events):
+            row = {key: self._events[seq][key] for key in _EVENT_ROW_KEYS}
+            row["max_attempt"] = self._max_attempt[seq]
+            rows.append(row)
+        return rows
 
     def load_events(self, rows: list[dict[str, Any]], store: SourceStore) -> None:
         """Restore events from snapshot rows; each `record` is rebuilt from the stored version."""
@@ -135,7 +149,9 @@ class EventFeed:
             event = {key: row[key] for key in _EVENT_ROW_KEYS}
             event["record"] = None if row["deleted"] else record_view(version)
             self._events[row["seq"]] = event
-            self._max_attempt.setdefault(row["seq"], 0)
+            self._max_attempt[row["seq"]] = max(
+                self._max_attempt.get(row["seq"], 0), row.get("max_attempt", 0)
+            )
             self.next_seq = max(self.next_seq, row["seq"] + 1)
 
     def load_pending(self, rows: list[dict[str, Any]]) -> None:

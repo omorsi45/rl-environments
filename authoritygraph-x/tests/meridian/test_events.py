@@ -345,9 +345,10 @@ def test_pending_round_trip_through_snapshot_rows():
     rows = world.feed.pending()
     events = world.feed.events()
     assert {"seq", "attempt", "deliver_at", "rank"} == set(rows[0])
-    assert {"seq", "source", "record_id", "record_version", "committed_at", "effective_at", "deleted"} == set(
-        events[0]
-    )
+    assert {
+        "seq", "source", "record_id", "record_version", "committed_at", "effective_at", "deleted",
+        "max_attempt",
+    } == set(events[0])  # fmt: skip
     restored = EventFeed("persist")
     restored.load_events(events, world.store)
     restored.load_pending(rows)
@@ -371,6 +372,30 @@ def test_loaded_redelivery_keeps_attempts_unique():
     restored.carry(9, due)
     restored.requeue_unacked(9, 107)
     assert sorted(a for _, a in restored.due(107)) == [4, 5]
+
+
+def test_max_attempt_survives_a_snapshot_when_a_higher_attempt_was_already_acked():
+    # Catches redelivery numbering reusing an attempt after a save/load (EVT-2: `(seq, attempt)` is unique):
+    # attempt 3 (a redelivery) was delivered and acknowledged, attempt 2 is still pending, so the pending rows
+    # alone only show 2. The events rows carry the highest attempt ever assigned.
+    world = World()
+    event = world.commit(100, deliver_at=[100, 104])
+    world.feed.carry(1, world.feed.due(100))
+    world.feed.requeue_unacked(1, 103)  # attempt 3 at 103
+    world.feed.carry(2, world.feed.due(103))
+    world.feed.ack(2)
+    assert [(row["seq"], row["attempt"]) for row in world.feed.pending()] == [(event["seq"], 2)]
+    assert [row["max_attempt"] for row in world.feed.events()] == [3]
+    restored = EventFeed("seed")
+    restored.load_events(world.feed.events(), world.store)
+    restored.load_pending(world.feed.pending())
+    restored.carry(3, restored.due(104))
+    restored.requeue_unacked(3, 107)
+    assert delivery_ticks(restored, event["seq"]) == [(107, 4)]
+
+
+def test_feed_exposes_its_seed():
+    assert EventFeed("abc").seed == "abc"
 
 
 def test_load_pending_rejects_an_unknown_event():
