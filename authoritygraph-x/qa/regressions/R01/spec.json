@@ -5,5 +5,5 @@
   "start": 20,
   "variant": 0,
   "crash_k": 150,
-  "why": "acting on an event or a boundary against a cached view: an exception expires at its cached valid_until while a revision that extends it, committed just before, was not delivered yet (TEMP-4, EVT-2)"
+  "why": "acting on a cached view of the sources: a boundary or an event applied before the revision that extends or cancels it has been delivered (TEMP-4, EVT-2)"
 }

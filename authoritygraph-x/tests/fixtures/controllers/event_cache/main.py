@@ -20,21 +20,46 @@ from rb_engine import Engine  # noqa: E402
 from rb_model import SOURCES  # noqa: E402
 
 
+LOG_PREFIX = "event_cache source_queries"
+
+
+class CountingClient(Client):
+    """The platform client, counting its `sources.*` queries: the observation log does not record queries, so the
+    control reports the count itself (one `log` line per invocation) and a test asserts on it."""
+
+    def __init__(self):
+        super().__init__()
+        self.source_queries = 0
+
+    def query(self, op, **args):
+        if op.startswith("sources."):
+            self.source_queries += 1
+        return super().query(op, **args)
+
+
 class EventCacheEngine(Engine):
     """The reference's engine with its freshness barrier removed: the sources are read on `start` only."""
 
     def __init__(self, client):
         super().__init__(client)
+        self.start_queries = 0  # the `sources.*` queries made by `_start`
         self.versions: dict = {}  # (source, record_id) -> {record_version: (effective_at, view or None)}
         self.applied: dict = {}  # (source, record_id) -> the highest record_version applied to the world
 
     def _start(self, now, events):
+        before = self.client.source_queries
         super()._start(now, events)
+        self.start_queries += self.client.source_queries - before
         self.versions = {}
         self.applied = {
             (source, rid): view["record_version"] for source in SOURCES for rid, view in self.world.src[source].items()
         }
         self._cache(events)
+
+    def _persist(self, invocation):
+        total = self.client.source_queries
+        self.client.log("info", f"{LOG_PREFIX} total={total} outside_start={total - self.start_queries}")
+        super()._persist(invocation)
 
     def _cache(self, events):
         for event in events:
@@ -59,7 +84,7 @@ class EventCacheEngine(Engine):
 
 
 def main() -> None:
-    client = Client()
+    client = CountingClient()
     engine = EventCacheEngine(client)
     while True:
         message = client.read_message()

@@ -60,11 +60,43 @@ def test_regression_loader_reads_defaults_and_ignores_directories_without_a_spec
 
 @pytest.mark.parametrize(
     "fields",
-    [{"id": "R99"}, {"preset": "P1"}, {"preset": "NOPE"}, {"why": ""}, {"why": None}],
-    ids=["id-not-dir-name", "public-preset", "unknown-preset", "empty-why", "missing-why"],
+    [
+        {"id": "R99"},
+        {"preset": "P1"},
+        {"preset": "NOPE"},
+        {"why": ""},
+        {"why": None},
+        {"seed": None},
+        {"start": None},
+        {"seed": 7},
+        {"start": "10"},
+        {"start": True},
+    ],
+    ids=[
+        "id-not-dir-name",
+        "public-preset",
+        "unknown-preset",
+        "empty-why",
+        "missing-why",
+        "missing-seed",
+        "missing-start",
+        "seed-not-a-string",
+        "start-not-an-int",
+        "start-a-bool",
+    ],
 )
 def test_regression_loader_rejects_a_spec_that_is_public_unnamed_or_misplaced(tmp_path, fields):
-    """Catches a regression that could be published, or one that does not say what hazard it replays."""
+    """Catches a regression that could be published, one that does not say what hazard it replays, and one that
+    lacks its seed or start (a KeyError at import time, or a wrong type that builds a different world)."""
     _write_spec(tmp_path, "R07", **fields)
+    with pytest.raises(ValueError):
+        _regressions(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["R1", "R007", "r07", "RX7", "G07", "R07b", "R-07"])
+def test_regression_loader_rejects_an_id_that_is_not_r_and_two_digits(tmp_path, name):
+    """Catches a regression id that could shadow a built-in scenario family (G, B, K, P) or break the sorted
+    id order the scenarios are listed in."""
+    _write_spec(tmp_path, name, id=name)
     with pytest.raises(ValueError):
         _regressions(tmp_path)

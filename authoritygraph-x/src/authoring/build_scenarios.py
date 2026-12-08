@@ -10,6 +10,7 @@ into anything shipped to the solver.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,7 @@ __all__ = ["PUBLIC", "REGRESSIONS_DIR", "SCENARIOS", "Spec", "main"]
 PUBLIC: tuple[str, ...] = ("P1", "P2")
 # One directory per regression scenario, each holding a `spec.json` (see `qa/regressions/README.md`).
 REGRESSIONS_DIR = Path(__file__).resolve().parents[2] / "qa" / "regressions"
+_REGRESSION_ID = re.compile(r"R\d{2}")
 
 
 @dataclass(frozen=True)
@@ -58,10 +60,16 @@ def _regressions(root: Path = REGRESSIONS_DIR) -> dict[str, Spec]:
     for path in sorted(Path(root).glob("*/spec.json")):
         data = json.loads(path.read_text(encoding="utf-8"))
         scenario_id = path.parent.name
+        if not _REGRESSION_ID.fullmatch(scenario_id):
+            raise ValueError(f"{path}: a regression id is R and two digits, not {scenario_id!r}")
         if data.get("id") != scenario_id:
             raise ValueError(f"{path}: id {data.get('id')!r} is not the directory name {scenario_id!r}")
         if data.get("preset") not in PRESETS or PRESETS[data["preset"]].public:
             raise ValueError(f"{path}: preset {data.get('preset')!r} is not a hidden preset")
+        if not isinstance(data.get("seed"), str) or not data["seed"]:
+            raise ValueError(f"{path}: a regression needs a `seed` string")
+        if type(data.get("start")) is not int:
+            raise ValueError(f"{path}: a regression needs an integer `start`")
         if not isinstance(data.get("why"), str) or not data["why"].strip():
             raise ValueError(f"{path}: a regression names the hazard it replays in `why`")
         found[scenario_id] = Spec(

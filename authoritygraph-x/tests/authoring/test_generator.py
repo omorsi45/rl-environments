@@ -384,6 +384,12 @@ def mismatches(sid: str, scenarios: Path) -> dict[str, int]:
     return out
 
 
+def test_the_drifted_scenarios_are_g2_and_the_two_regressions_built_on_it():
+    """Catches a new scenario that starts drifted without anyone noticing: the clean-start check below skips every
+    drifted one, so the skipped set is pinned exactly."""
+    assert {s for s in ALL_IDS if PRESETS[SCENARIOS[s].preset].drifted} == {"G2", "R01", "R02"}
+
+
 @pytest.mark.parametrize("sid", [s for s in ALL_IDS if not PRESETS[SCENARIOS[s].preset].drifted])
 def test_clean_presets_start_consistent(scenarios, sid):
     """Catches initial rows that disagree with the oracle (a wrong valid_until, a missing principal grant for an

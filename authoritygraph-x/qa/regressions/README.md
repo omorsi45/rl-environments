@@ -18,15 +18,15 @@ Rules:
 
 | Field | Meaning |
 |---|---|
-| `id` | the directory name |
+| `id` | the directory name: `R` and two digits |
 | `preset` | a hidden preset of `authoring.presets.PRESETS` |
-| `seed` | the generator seed |
-| `start` | the first tick of the scenario |
+| `seed` | the generator seed (a string, required) |
+| `start` | the first tick of the scenario (an integer, required) |
 | `variant` | the preset variant (default 0) |
 | `crash_k` | the `after_command` count for presets that use it (default 1) |
 | `why` | one line: the hazard this scenario replays |
 
 | Id | Inputs | Hazard |
 |---|---|---|
-| R01 | `G2 G2-6916 start 20 crash_k 150` | a boundary of an exception acted on from a cached copy of the record |
-| R02 | `G2 G2-8029 start 10 crash_k 150` | a delivered commit that is cancelled by one not delivered yet |
+| R01 | `G2 G2-6916 start 20 crash_k 150` | acting on a cached view of the sources, before a later revision is delivered |
+| R02 | `G2 G2-8029 start 10 crash_k 150` | acting on a cached view of the sources, before a later commit is delivered |
