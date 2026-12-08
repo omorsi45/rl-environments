@@ -168,3 +168,14 @@ code, duration and the first 4000 characters of its output), `build.log`, `audit
 
 Exit status: 0 when `reward.json` was written, 2 when the grader refused to run (nothing is
 written), 1 when the grader itself failed.
+
+## Acceptance breadth
+
+Engines A and B both get reward 1 from the grader. Each was graded as `merged(<engine>, common)`
+in local-authoring mode with the default budget. `qa/acceptance_breadth/README.md` records both
+engines' `reward.json` fields, the step and suite timings, and how the two engines differ: durable
+files, commit protocol and write weight, recovery writes, memory, proof organization, and the one
+shared proof file. Two slow tests repeat the grades. Engine A's is
+`verifier/formal/tests/test_grade.py::test_engine_a_gets_reward_1`, and engine B's is
+`verifier/formal/tests/test_grade_engine_b.py`, which also checks the assembled file list, every
+obligation's axioms and replay, and every suite family.
