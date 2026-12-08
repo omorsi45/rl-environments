@@ -2,6 +2,7 @@
 property families) against engines."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,8 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from independent_oracle.scenario_runner import run_scenario, trace_writes
+from independent_oracle import scenario_runner
+from independent_oracle.scenario_runner import TraceError, run_scenario, trace_writes
 from verifier.behavioral import cases, property_cases, run_suite
+from verifier.behavioral.cases import Limits
 from verifier.behavioral.templates import TEMPLATES
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -30,12 +33,16 @@ def engine_a_results(engine_a_bin, tmp_path_factory):
     return result, json.loads(out.read_text())
 
 
+@pytest.mark.slow
 def test_suite_passes_on_engine_a(engine_a_results):
     result, data = engine_a_results
     assert data["failures"] == [], data["failures"][:5]
     assert data["passed"] == data["total"]
     assert data["total"] >= 1000
-    assert data["seconds"] <= 300
+    limit = float(os.environ.get("AEGIS_SUITE_MAX_SECONDS", "300"))
+    print(f"suite wall time: {data['seconds']} s (limit {limit} s, AEGIS_SUITE_MAX_SECONDS)")
+    assert data["seconds"] <= limit, f"{data['seconds']} s > {limit} s"
+    assert data["capped"] == [], data["capped"]  # engine A stays under the default --max-writes
     assert result.returncode == 0
     assert set(data["families"]) == {"fixed", "single", "second", "interrupted", "property"}
     assert {k: data["families"]["property"][k] for k in ("passed", "total")} == {"passed": 1, "total": 1}
@@ -361,6 +368,7 @@ def test_interrupted_recovery_family_passes_on_engine_a_for_one_template_op(engi
     assert results.total > 50 and results.passed == results.total, results.failures[:3]
 
 
+@pytest.mark.slow
 def test_second_and_interrupted_counts_stay_in_budget(engine_a_bin, tmp_path):
     """Design budget: second crash <= 1500 and interrupted recovery <= 4000 scenarios before dedup
     (a scenario is one crash-spec path, not one follow-up variant)."""
@@ -371,13 +379,6 @@ def test_second_and_interrupted_counts_stay_in_budget(engine_a_bin, tmp_path):
     print(f"second: {len(second)} scenarios, interrupted: {len(interrupted)} scenarios before dedup")
     assert 0 < len(second) <= 1500
     assert 0 < len(interrupted) <= 4000
-
-
-def test_property_family_passes_on_engine_a(engine_a_bin, tmp_path):
-    out = list(property_cases.property_cases(engine_a_bin, tmp_path))
-    assert [c.case_id for c in out] == ["property"]
-    results = run_suite.run_cases(engine_a_bin, out, tmp_path)
-    assert results.passed == 1 and results.total == 1
 
 
 def test_property_family_reports_a_shrunk_scenario_for_the_toy_engine(toy_bin, tmp_path):
@@ -520,3 +521,165 @@ def test_property_generator_sometimes_draws_an_interrupted_recover_process():
     assert 10 < len(recovers) < 150
     assert all(p["ops"] == [] and 0 <= p["frac"] < 1 and p["crash_op"] is None for p in recovers)
     assert {p["torn"] for p in recovers} == {False, True}
+
+
+# ----------------------------------------------------------------------------- post-crash checks
+
+
+def test_follow_up_write_process_is_checked_with_two_bounded_commits_after_the_fresh_one():
+    """After a crash the engine boots on the first op of the write process; the commits at index 1
+    and 2 are bounded and every op's disk is checked. The observation process stays unchecked."""
+    for name in ("T1", "T2", "T3", "T5"):
+        ops = TEMPLATES[name]
+        for i, line in enumerate(ops):
+            follow_ups = cases._follow_ups(ops, i, boot=True)
+            assert set(follow_ups) == {"direct", "recover-first", "boot"}
+            for kind in ("direct", "recover-first"):
+                write, observation = follow_ups[kind][-2:]
+                assert write["checks"] is True and write["crash"] is None
+                assert "checks" not in observation and observation["ops"][0] == "audit"
+                lines = write["ops"]
+                assert lines[:3] == ["commit 900 1=9", "commit 901 3=3", "commit 902 2=2"]
+                if line.startswith("commit"):
+                    assert lines[3] == f"commit {line.split(' ')[1]} 0=5"
+                assert lines[-1] == "snapshot"
+
+
+def test_a_commit_bound_violation_after_a_crash_is_reported(engine_a_bin, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_runner, "_bound_problem", lambda before, after, n_pairs: "forced")
+    work = tmp_path / "w"
+    work.mkdir()
+    single = list(cases.single_crash_cases(engine_a_bin, work, only="single:T1:op1:k0:plain:same:direct"))
+    assert len(single) == 1
+    problems = cases.run_case(engine_a_bin, single[0], tmp_path / "run")
+    assert problems and "commit write bound" in problems[0] and "op 1" in problems[0], problems
+
+
+def test_an_unfaithful_disk_after_a_crash_is_reported_by_the_write_process(engine_a_bin, tmp_path, monkeypatch):
+    from independent_oracle import history_checker
+    calls = []
+    real = history_checker.Checker.faithful
+
+    def spy(self, files):
+        calls.append(files)
+        return real(self, files)
+
+    monkeypatch.setattr(history_checker.Checker, "faithful", spy)
+    work = tmp_path / "w"
+    work.mkdir()
+    single = list(cases.single_crash_cases(engine_a_bin, work, only="single:T1:op1:k0:plain:same:direct"))
+    before = len(calls)
+    assert cases.run_case(engine_a_bin, single[0], tmp_path / "run") == []
+    # the write process has 5 ops: every one of them is checked, then the end of the process, then the observation
+    assert len(calls) - before >= 6
+
+
+# ----------------------------------------------------------------------------- grading budgets
+
+
+def _sleeping_binary(tmp_path):
+    script = Path(tmp_path) / "sleeper"
+    script.write_text("#!/bin/sh\nexec sleep 30\n")  # exec: no grandchild keeps the pipes open
+    script.chmod(0o755)
+    return script
+
+
+def test_a_candidate_that_hangs_is_a_timeout_failure_not_infrastructure(tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_runner, "TIMEOUT_SECONDS", 1)
+    binary = _sleeping_binary(tmp_path)
+    results = run_suite.run_cases(binary, [cases.fixed_cases()[0]], tmp_path / "w")
+    assert results.passed == 0
+    assert results.failures[0]["message"].startswith("timeout:"), results.failures
+
+
+def test_a_hanging_candidate_keeps_the_timeout_prefix_while_crashed_states_are_made(tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_runner, "TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(cases, "TIMEOUT_SECONDS", 1)
+    binary = _sleeping_binary(tmp_path)
+    work = tmp_path / "w"
+    work.mkdir()
+    first = next(iter(cases.single_crash_cases(binary, work, only="single:T1:op0:")))
+    assert first.start.failures and first.start.failures[0].startswith("timeout:"), first.start.failures
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(TraceError, match="^timeout:"):
+        cases._recovery_writes(binary, data)
+    with pytest.raises(TraceError, match="^timeout:"):
+        trace_writes(binary, data, ["audit"], 0)
+    assert property_cases._trace_failure("the writes", TraceError("timeout: x")) == "timeout: x"
+    assert property_cases._trace_failure("the writes", TraceError("boom")).startswith("infrastructure:")
+
+
+def test_zero_budget_reports_a_resource_failure_for_every_family(engine_a_bin, tmp_path):
+    out = tmp_path / "results.json"
+    result = _run_cli(engine_a_bin, out, "--budget-seconds", "0")
+    data = json.loads(out.read_text())
+    assert result.returncode == 1
+    assert data["passed"] == 0
+    assert {f["case"] for f in data["failures"]} == {
+        f"{name}:resource" for name in ("fixed", "single", "second", "interrupted", "property")}
+    assert all(f["message"].startswith("resource:") for f in data["failures"]), data["failures"]
+    assert data["capped"] == []
+
+
+class _ExpiresAfter(Limits):
+    """A budget that runs out after `calls` checks."""
+
+    def __init__(self, calls):
+        super().__init__(budget_seconds=5)
+        self.calls = calls
+
+    def expired(self):
+        self.calls -= 1
+        return self.calls < 0
+
+
+def test_a_budget_that_runs_out_mid_family_ends_it_with_one_resource_failure(engine_a_bin, tmp_path):
+    produced = list(run_suite.all_cases(engine_a_bin, tmp_path, only="fixed", limits=_ExpiresAfter(3)))
+    ids = [c.case_id for c in produced]
+    assert ids[:3] == [c.case_id for c in cases.fixed_cases()[:3]]
+    assert ids[3:] == ["fixed:resource"]
+    assert produced[3].start.failures[0].startswith("resource:")
+
+
+def test_the_property_search_stops_when_the_budget_runs_out(engine_a_bin, tmp_path):
+    out = list(property_cases.property_cases(engine_a_bin, tmp_path, limits=_ExpiresAfter(0)))
+    assert [c.case_id for c in out] == ["property:resource"]
+    assert out[0].start.failures[0].startswith("resource:")
+
+
+# ----------------------------------------------------------------------------- the write-count cap
+
+
+def test_limits_enumerate_up_to_the_cap_and_only_the_edges_above_it():
+    limits = Limits(max_writes=4)
+    assert limits.cuts(4, "a") == [0, 1, 2, 3, 4] and limits.capped_notes() == []
+    assert limits.cuts(9, "b") == [0, 1, 8, 9]
+    assert limits.capped_notes() == [{"where": "b", "n": 9, "note": "resource: capped n=9"}]
+    assert Limits(max_writes=0).cuts(1, "c") == [0, 1]  # n - 1 and 0, n and 1 coincide
+
+
+def test_a_state_above_the_cap_is_enumerated_over_edge_cuts_and_noted(engine_a_bin, tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    limits = Limits(max_writes=0)  # every state with a write is above the cap (engine A has at most 3 writes per op)
+    single = list(cases.single_crash_cases(engine_a_bin, work, only="single:T1:op1:", limits=limits))
+    same_dir = tmp_path / "same"
+    (same_dir / "data").mkdir(parents=True)
+    n_same = trace_writes(engine_a_bin, same_dir / "data", TEMPLATES["T1"][:2], 1)
+    n_by_style = {"same": n_same, "fresh": n_same + 1}  # `fresh` boots first: one more (recovery) write
+    for style, expected_n in n_by_style.items():
+        ks = sorted({k for k, _, st, _ in _ids(single) if st == style})
+        n = max(ks)
+        assert n == expected_n, (style, ks)
+        assert ks == sorted({0, 1, n - 1, n})
+        assert (f"single:T1:op1:{style}", n) in limits.capped
+
+
+def test_capped_states_are_notes_in_the_results_not_failures(engine_a_bin, tmp_path):
+    out = tmp_path / "results.json"
+    result = _run_cli(engine_a_bin, out, "--only", "single:T1:op1:", "--max-writes", "1")  # `fresh` has 2 writes
+    data = json.loads(out.read_text())
+    assert result.returncode == 0 and data["failures"] == []
+    assert data["capped"] and all(c["note"] == f"resource: capped n={c['n']}" for c in data["capped"])
+    assert "capped:" in result.stdout

@@ -5,8 +5,15 @@ Written from sections 6 to 9 of docs/CONTRACT.md. Standard library plus the orac
 
 A scenario is a list of process specs:
 
-    {"ops": [op line, ...], "crash": None | {"op": I, "k": K, "torn": bool}}   one `run` process
+    {"ops": [op line, ...], "crash": None | {"op": I, "k": K, "torn": bool},
+     "checks": bool (optional)}                                                one `run` process
     {"recover": {"k": K | None, "torn": bool}}                                 one `recover` process
+
+`"checks": true` turns `check_each_op` and `check_commit_bound` on for that process only (the
+keyword flags of `run_scenario` apply to every process).
+
+A candidate process that runs longer than TIMEOUT_SECONDS is an engine failure whose message
+starts with `timeout:`; a verifier-side problem starts with `infrastructure:`.
 
 Event mapping (section 7.4): a clean `run` feeds `op` events then a restart; a `run` that crashes
 at parsed op I feeds `op` events for the ops before I, then a `crash` event for op I; a `recover`
@@ -77,6 +84,8 @@ def _exec(command, text=""):
     try:
         return subprocess.run([str(c) for c in command], input=text, capture_output=True,
                               text=True, timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as exc:
+        raise _Fail(f"timeout: {command[0]} {command[1]} ran longer than {TIMEOUT_SECONDS} s") from exc
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise _Fail(f"infrastructure: cannot run {command[0]} {command[1]}: {exc}") from exc
 
@@ -195,12 +204,14 @@ def _validate(scenario):
             if rec["torn"] and rec["k"] is None:
                 return f"{where}: torn recover needs k"
             continue
-        unknown = set(spec) - {"ops", "crash"}
+        unknown = set(spec) - {"ops", "crash", "checks"}
         if unknown:
             return f"{where} has unknown keys {sorted(map(str, unknown))}"
         ops = spec.get("ops")
         if not isinstance(ops, (list, tuple)) or any(not isinstance(line, str) for line in ops):
             return f"{where}: `ops` must be a list of strings"
+        if "checks" in spec and type(spec["checks"]) is not bool:
+            return f"{where}: `checks` must be a bool"
         crash = spec.get("crash")
         if crash is None:
             continue
@@ -251,12 +262,15 @@ def _run_scenario(binary, scenario, work, check_each_op, check_commit_bound, res
             if "recover" in spec:
                 _recover(binary, data, spec["recover"], p, trace)
             else:
-                _run_process(binary, data, work, spec, p, trace, check_each_op, check_commit_bound)
+                checks = spec.get("checks", False)
+                _run_process(binary, data, work, spec, p, trace, check_each_op or checks,
+                             check_commit_bound or checks)
         except _Fail as exc:
             prefix = ""
             message = str(exc)
-            if message.startswith("infrastructure:"):
-                prefix, message = "infrastructure: ", message[len("infrastructure:"):].strip()
+            for tag in ("infrastructure:", "timeout:"):
+                if message.startswith(tag):
+                    prefix, message = tag + " ", message[len(tag):].strip()
             if not message.startswith("process"):
                 message = f"process {p}: {message}"
             trace.failures.append(prefix + message)
@@ -400,6 +414,7 @@ def _check_commit_bound(binary, pre, ops, p, i, op, snap):
     try:
         writes = trace_writes(binary, pre, ops, i)
     except TraceError as exc:
-        raise _Fail(f"infrastructure: process {p} op {i}: trace_writes: {exc}") from exc
+        tag = "timeout" if str(exc).startswith("timeout:") else "infrastructure"
+        raise _Fail(f"{tag}: process {p} op {i}: trace_writes: {exc}") from exc
     if writes > n_pairs + 3:
         raise _Fail(f"process {p} op {i}: commit write bound: {writes} writes exceed {n_pairs} + 3")

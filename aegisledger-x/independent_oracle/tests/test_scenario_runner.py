@@ -245,6 +245,7 @@ def test_run_scenario_survives_a_failing_scratch_directory(engine_a_bin, tmp_pat
     [{"ops": ["audit"], "crash": {"op": 0, "k": 0, "torn": 1}}],
     [{"ops": ["audit"], "crash": 3}],
     [{"ops": ["audit"], "crash": None, "extra": 1}],  # unknown key
+    [{"ops": ["audit"], "crash": None, "checks": 1}],  # checks must be a bool
     [{"crash": None}],  # no ops
     [{"ops": "audit", "crash": None}],
     [{"ops": [1], "crash": None}],
@@ -347,3 +348,52 @@ def test_resume_without_a_data_directory_is_an_infrastructure_failure(engine_a_b
     trace = run_scenario(engine_a_bin, [clean("audit")], tmp_path / "nowhere", resume=first)
     assert len(trace.failures) == 1
     assert trace.failures[0].startswith("infrastructure:")
+
+
+def test_per_process_checks_turn_the_commit_bound_on_for_that_process_only(engine_a_bin, tmp_path, monkeypatch):
+    seen = []
+
+    def spy(before, after, n_pairs):
+        seen.append(n_pairs)
+        return None
+
+    monkeypatch.setattr(scenario_runner, "_bound_problem", spy)
+    checked = {"ops": ["commit 1 0=1", "commit 2 0=1,1=2"], "crash": None, "checks": True}
+    trace = run_scenario(engine_a_bin, [checked, clean("commit 3 0=1", "commit 4 0=1,1=2,2=3")], tmp_path / "w")
+    assert trace.failures == []
+    assert seen == [2]  # the second process is not checked
+
+
+def test_per_process_checks_turn_the_each_op_check_on_for_that_process_only(engine_a_bin, tmp_path, monkeypatch):
+    monkeypatch.setattr(history_checker.Checker, "faithful", lambda self, files: False)
+    checked = {"ops": ["commit 1 0=1", "read 0"], "crash": None, "checks": True}
+    trace = run_scenario(engine_a_bin, [checked], tmp_path / "w")
+    assert len(trace.failures) == 1 and "process 0 op 0" in trace.failures[0]  # after the op, not at the end
+    plain = run_scenario(engine_a_bin, [clean("commit 1 0=1", "read 0")], tmp_path / "w2")
+    assert len(plain.failures) == 1 and "end of the process" in plain.failures[0]
+
+
+def _sleeper(tmp_path):
+    script = tmp_path / "sleeper"
+    script.write_text("#!/bin/sh\nexec sleep 30\n")  # exec: no grandchild keeps the pipes open
+    script.chmod(0o755)
+    return script
+
+
+def test_a_candidate_process_that_runs_too_long_is_a_timeout_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_runner, "TIMEOUT_SECONDS", 1)
+    trace = run_scenario(_sleeper(tmp_path), [clean("commit 1 0=1")], tmp_path / "w")
+    assert len(trace.failures) == 1
+    assert trace.failures[0].startswith("timeout: process 0:"), trace.failures
+    recover = run_scenario(_sleeper(tmp_path), [{"recover": {"k": None, "torn": False}}], tmp_path / "w2")
+    assert recover.failures[0].startswith("timeout: process 0:"), recover.failures
+
+
+def test_a_timeout_while_tracing_the_commit_bound_keeps_its_prefix(engine_a_bin, tmp_path, monkeypatch):
+    def hang(binary, data, ops, i):
+        raise scenario_runner.TraceError("timeout: traced run ran longer than 1 s")
+
+    monkeypatch.setattr(scenario_runner, "trace_writes", hang)
+    trace = run_scenario(engine_a_bin, [clean("commit 1 0=1", "commit 2 0=2")], tmp_path / "w",
+                         check_commit_bound=True)
+    assert trace.failures[0].startswith("timeout: process 0 op 1:"), trace.failures

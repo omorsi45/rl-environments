@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "    else match findReceipt (allReceipts m) t.id with",
+ "replace": "    else match findReceipt (receiptsFrom (m.base.h + 1) (jtxns m)) t.id with"
+}

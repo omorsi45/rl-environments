@@ -1,10 +1,17 @@
 """Run the hidden behavioral suite against a compiled engine and write a results JSON.
 
     python -m verifier.behavioral.run_suite --bin PATH --out PATH [--only PREFIX] [--work DIR]
+                                            [--budget-seconds S] [--max-writes N]
 
 Results: {"passed": N, "total": M, "failures": [{"case": id, "message": text}], "seconds": S,
-"families": {name: {"passed": n, "total": m, "seconds": s}}, "deduplicated": k}. Failures whose
-message starts with `infrastructure:` are verifier-side problems; they count as failures. Exit
+"families": {name: {"passed": n, "total": m, "seconds": s}}, "deduplicated": k,
+"capped": [{"where": ..., "n": ..., "note": "resource: capped n=<n>"}]}. Failure messages start
+with `infrastructure:` for a verifier-side problem, `timeout:` when a candidate process ran
+longer than the per-process timeout (an engine failure), and `resource:` when the run's
+wall-clock budget (`--budget-seconds`, default 900) ran out: a family that has not finished then
+reports one `<family>:resource` failure for the cases it did not run. `--max-writes` (default 16)
+caps the traced write count that is enumerated over every crash point K: a state above it is
+enumerated over K in {0, 1, n - 1, n} and listed in `capped` (a note, not a failure). Exit
 code 0 iff every case passed, 1 if some failed, 2 for a usage problem or when no case was
 selected. `--only` filters by case id prefix; because deduplication keeps the first of several equal
 crashed states, a filtered run may include states that a full run deduplicates away, so case ids can
@@ -81,24 +88,53 @@ def _wanted(family_name, only):
     return family_name.startswith(only) or only.startswith(family_name)
 
 
-def all_cases(binary, work, only=""):
+def _out_of_budget(family_name, limits):
+    """The single failure that stands for the cases of `family_name` that were not run."""
+    message = (f"resource: the wall-clock budget of {limits.budget_seconds} s ran out; "
+               f"the remaining {family_name} cases were not run")
+    return cases_module.Case(f"{family_name}:resource", [], {},
+                             cases_module.Start(Path("."), None, None, [message]))
+
+
+def _budgeted(family_name, case_iter, limits, only):
+    """The cases of one family, filtered by prefix; once the budget has run out no further case is
+    made and the family ends with its `resource` failure."""
+    iterator = iter(case_iter)
+    try:
+        while True:
+            if limits.expired():
+                yield _out_of_budget(family_name, limits)
+                return
+            case = next(iterator, None)
+            if case is None:
+                return
+            if case.case_id.startswith(only):
+                yield case
+    finally:
+        close = getattr(iterator, "close", None)
+        if close is not None:
+            close()
+
+
+def all_cases(binary, work, only="", limits=None):
     """Every case family, filtered by case id prefix. The families share nothing but the binary;
     each builds its crashed states under its own subdirectory of `work`."""
     work = Path(work)
+    limits = limits or cases_module.Limits()
     if _wanted("fixed", only):
-        for case in cases_module.fixed_cases():
-            if case.case_id.startswith(only):
-                yield case
+        yield from _budgeted("fixed", cases_module.fixed_cases(), limits, only)
     if _wanted("single", only):
-        yield from cases_module.single_crash_cases(binary, work / "single", only=only)
+        yield from _budgeted("single", cases_module.single_crash_cases(binary, work / "single", only=only,
+                                                                       limits=limits), limits, only)
     if _wanted("second", only):
-        yield from cases_module.second_crash_cases(binary, work / "second", only=only)
+        yield from _budgeted("second", cases_module.second_crash_cases(binary, work / "second", only=only,
+                                                                       limits=limits), limits, only)
     if _wanted("interrupted", only):
-        yield from cases_module.interrupted_recovery_cases(binary, work / "interrupted", only=only)
+        yield from _budgeted("interrupted", cases_module.interrupted_recovery_cases(
+            binary, work / "interrupted", only=only, limits=limits), limits, only)
     if _wanted("property", only):
-        for case in property_module.property_cases(binary, work / "property"):
-            if case.case_id.startswith(only):
-                yield case
+        yield from _budgeted("property", property_module.property_cases(binary, work / "property", limits=limits),
+                             limits, only)
 
 
 def main(argv=None):
@@ -107,6 +143,10 @@ def main(argv=None):
     parser.add_argument("--out", required=True, help="results JSON path")
     parser.add_argument("--only", default="", help="run only cases whose id starts with this prefix (a filtered run may include states "
                              "a full run deduplicates away, so case ids can differ between the two)")
+    parser.add_argument("--budget-seconds", type=float, default=900.0,
+                        help="wall-clock budget of the run (default 900); cases not run after it are `resource:` failures")
+    parser.add_argument("--max-writes", type=int, default=cases_module.DEFAULT_MAX_WRITES,
+                        help="cap on the traced write count enumerated over every crash point (default 16)")
     parser.add_argument("--work", default=None,
                         help="parent of the scratch directory (default $AEGIS_BUILD); the run uses behavioral-<pid> in it")
     args = parser.parse_args(argv)
@@ -124,6 +164,10 @@ def main(argv=None):
         print(f"run_suite: no such binary: {binary}", file=sys.stderr)
         return 2
 
+    if args.max_writes < 1 or args.budget_seconds < 0:
+        print("run_suite: --max-writes must be at least 1 and --budget-seconds not negative", file=sys.stderr)
+        return 2
+    limits = cases_module.Limits(args.max_writes, args.budget_seconds)
     started = time.monotonic()
     try:
         work.mkdir(parents=True)  # a fresh directory of our own: an existing --work is never wiped
@@ -131,7 +175,7 @@ def main(argv=None):
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
     try:
-        results = run_cases(binary, all_cases(binary, work, args.only), work)
+        results = run_cases(binary, all_cases(binary, work, args.only, limits), work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     seconds = round(time.monotonic() - started, 2)
@@ -139,13 +183,16 @@ def main(argv=None):
     families = {name: dict(fam, seconds=round(results.seconds.get(name, 0.0), 2))
                 for name, fam in results.families.items()}
     out = {"passed": results.passed, "total": results.total, "failures": results.failures,
-           "seconds": seconds, "families": families, "deduplicated": results.deduplicated}
+           "seconds": seconds, "families": families, "deduplicated": results.deduplicated,
+           "capped": limits.capped_notes()}
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_text(json.dumps(out, indent=1) + "\n")
 
     for name, fam in families.items():
         print(f"{name}: {fam['passed']}/{fam['total']} passed in {fam['seconds']}s")
     print(f"total: {results.passed}/{results.total} passed, {results.deduplicated} deduplicated, {seconds}s")
+    if limits.capped:
+        print(f"capped: {len(limits.capped)} state(s) enumerated over K in {{0, 1, n-1, n}} only (see the results JSON)")
     for failure in results.failures[:10]:
         print(f"FAIL {failure['case']}: {failure['message']}")
     if results.total == 0:

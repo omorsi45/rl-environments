@@ -3,9 +3,13 @@
 Hypothesis draws 1 to 4 processes, each either 1 to 8 random operations (keys 0..3, ids 1..6,
 values 0..9) or, with small probability, an interrupted `recover`; the process count bounds the
 crashes at 4. Commits are valid by default (about one in nine is `-` or repeats a key). The
-generator tracks the effective log length (valid commits with an id not drawn before): `compact`
-targets are 0..length plus a rare length + 1, `readat` snapshot numbers 0..length + 1. A crashing
-process crashes in a writing op (`commit`, `snapshot`, `compact`) when it has one. A crash draws a
+generator tracks the effective log length (valid commits with an id not drawn before), the
+compaction horizon (the target of the last accepted `compact`) and the pins (the length at each
+`snapshot`). `compact` targets are mostly drawn from horizon..length, which the engine accepts;
+a low-weight out-of-range draw is length + 1 or, past a first compaction, a target below the
+horizon. `readat` snapshot numbers are 0..length + 1, a third of them a pin. A crashing process
+crashes in a writing op (`commit`, `snapshot`, `compact`) when it has one, and in three draws of
+four in an accepted `compact` that moves the horizon when it has one. A crash draws a
 fraction `frac` in [0, 1); once the history runs, the cut is `K = floor(frac * (n + 1))` with `n`
 the write count traced on the exact process and disk (so a cut point always lands inside the
 write list or at its end). Every history ends with a clean observation process (`audit`, every
@@ -24,7 +28,7 @@ from hypothesis import strategies as st
 
 from independent_oracle.scenario_runner import TraceError, run_scenario, trace_writes
 
-from .cases import Case, Start, _recovery_writes
+from .cases import Case, Limits, Start, _recovery_writes
 
 MARKER = "shrunk scenario: "
 _CLEAN_FLAGS = {"check_each_op": True, "check_commit_bound": True}
@@ -51,7 +55,9 @@ def _commit_line(draw, ids):
 @st.composite
 def _op_line(draw, state):
     """One operation line. `state` is {"length": effective log length, "ids": ids of valid commits
-    drawn so far}; a valid commit of a new id grows it."""
+    drawn so far, "horizon": compaction horizon, "pins": snapshot numbers pinned so far}; a valid
+    commit of a new id grows the length, an accepted `compact` moves the horizon and a `snapshot`
+    pins the length."""
     kind = draw(st.sampled_from(_KINDS))
     length = state["length"]
     if kind == "commit":
@@ -64,10 +70,22 @@ def _op_line(draw, state):
     if kind == "read":
         return f"read {draw(_KEYS)}"
     if kind == "readat":
-        return f"readat {draw(st.integers(0, length + 1))} {draw(_KEYS)}"
+        if state["pins"] and draw(st.integers(0, 2)) == 0:
+            number = draw(st.sampled_from(sorted(state["pins"])))
+        else:
+            number = draw(st.integers(0, length + 1))
+        return f"readat {number} {draw(_KEYS)}"
     if kind == "compact":
-        target = length + 1 if draw(st.integers(0, 7)) == 0 else draw(st.integers(0, length))
+        horizon = state["horizon"]
+        if draw(st.integers(0, 7)) == 0:  # a rejected target: past the log, or below the horizon
+            below = horizon > 0 and draw(st.booleans())
+            target = draw(st.integers(0, horizon - 1)) if below else length + 1
+        else:
+            target = draw(st.integers(horizon, length))
+            state["horizon"] = target
         return f"compact {target}"
+    if kind == "snapshot":
+        state["pins"].add(length)
     return kind
 
 
@@ -82,18 +100,26 @@ def histories(draw):
     "frac": f | None, "torn": bool}`. `frac` is None for a clean process; a `recover` process has
     no ops and always a `frac`. The last process is the clean final observation."""
     out = []
-    state = {"length": 0, "ids": set()}
+    state = {"length": 0, "ids": set(), "horizon": 0, "pins": set()}
     for _ in range(draw(st.integers(1, 4))):
         if draw(st.integers(0, 7)) == 0:
             out.append({"ops": [], "recover": True, "crash_op": None,
                         "frac": draw(st.floats(min_value=0.0, max_value=1.0, exclude_max=True)),
                         "torn": draw(st.booleans())})
             continue
-        ops = [draw(_op_line(state)) for _ in range(draw(st.integers(1, 8)))]
+        ops, advancing = [], []  # advancing: indices of accepted compactions that moved the horizon
+        for _ in range(draw(st.integers(1, 8))):
+            horizon = state["horizon"]
+            line = draw(_op_line(state))
+            if state["horizon"] > horizon:
+                advancing.append(len(ops))
+            ops.append(line)
         crash_op = frac = None
         torn = False
         if draw(st.booleans()):
             writing = [i for i, line in enumerate(ops) if line.split(" ")[0] in _WRITING]
+            if advancing and draw(st.integers(0, 3)) > 0:
+                writing = advancing
             crash_op = draw(st.sampled_from(writing) if writing else st.integers(0, len(ops) - 1))
             frac = draw(st.floats(min_value=0.0, max_value=1.0, exclude_max=True))
             torn = draw(st.booleans())
@@ -101,6 +127,17 @@ def histories(draw):
     out.append({"ops": _observation(state["length"]), "recover": False, "crash_op": None, "frac": None,
                 "torn": False})
     return out
+
+
+def _trace_failure(what, exc):
+    """A candidate timeout keeps its `timeout:` prefix; any other trace problem is verifier-side."""
+    if str(exc).startswith("timeout:"):
+        return str(exc)
+    return f"infrastructure: cannot trace {what}: {exc}"
+
+
+class _OutOfBudget(Exception):
+    """The run's wall-clock budget ran out during the search."""
 
 
 def _run_history(binary, history, work):
@@ -116,7 +153,7 @@ def _run_history(binary, history, work):
             try:
                 n = _recovery_writes(binary, data)
             except TraceError as exc:
-                return f"infrastructure: cannot trace the recovery writes: {exc}", resolved
+                return _trace_failure("the recovery writes", exc), resolved
             spec = {"recover": {"k": math.floor(process["frac"] * (n + 1)), "torn": process["torn"]}}
             resolved.append(spec)
             trace = run_scenario(binary, [spec], work, resume=trace)
@@ -129,7 +166,7 @@ def _run_history(binary, history, work):
             try:
                 n = trace_writes(binary, data, spec["ops"], process["crash_op"])
             except TraceError as exc:
-                return f"infrastructure: cannot trace the writes: {exc}", resolved
+                return _trace_failure("the writes", exc), resolved
             spec["crash"] = {"op": process["crash_op"], "k": math.floor(process["frac"] * (n + 1)),
                              "torn": process["torn"]}
             flags = {}
@@ -140,8 +177,10 @@ def _run_history(binary, history, work):
     return None, resolved
 
 
-def property_cases(binary, work):
-    """Run the hypothesis search now and yield its single case (see the module docstring)."""
+def property_cases(binary, work, limits=None):
+    """Run the hypothesis search now and yield its single case (see the module docstring). When
+    `limits` says the wall-clock budget ran out, the search stops and the case is a `resource:`
+    failure (`property:resource`)."""
     binary = Path(binary)
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -150,6 +189,9 @@ def property_cases(binary, work):
     @settings(derandomize=True, max_examples=150, database=None, deadline=None)
     @given(histories())
     def check(history):
+        if limits is not None and limits.expired():
+            last["budget"] = True
+            raise _OutOfBudget()
         message, resolved = _run_history(binary, history, work / "history")
         if message is not None:
             last["message"] = f"{message}; {MARKER}{json.dumps(resolved)}"
@@ -157,7 +199,12 @@ def property_cases(binary, work):
 
     try:
         check()
-    except Exception as exc:  # the shrunk failure, or a verifier-side error
+    except Exception as exc:  # the budget ran out, the shrunk failure, or a verifier-side error
+        if last.get("budget") and "message" not in last:
+            message = (f"resource: the wall-clock budget of {limits.budget_seconds} s ran out during the "
+                       f"property search")
+            yield Case("property:resource", [], {}, Start(Path("."), None, None, [message]))
+            return
         message = last.get("message")
         if message is None:
             message = f"infrastructure: unexpected {type(exc).__name__}: {exc}"

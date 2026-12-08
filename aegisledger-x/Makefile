@@ -1,9 +1,16 @@
-.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test build
+.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test test-fast build
 
 # Later tasks add targets here.
+#
+# Every test target prints its own wall time. `make test-fast` runs the same four targets without
+# the tests marked `slow` (real `lake build` runs, the full behavioral suite, the mutants); `make
+# test` runs everything. PYTEST_ARGS is appended to every pytest command line.
+
+PYTEST_ARGS ?=
 
 test-spec:
-	. scripts/env.sh && cd specification && lake build --wfail SpecTests
+	@s=$$(date +%s); { . scripts/env.sh && cd specification && lake build --wfail SpecTests; }; rc=$$?; \
+	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
 env-check:
 	sh scripts/check_env.sh
@@ -12,17 +19,22 @@ bootstrap:
 	sh scripts/bootstrap.sh
 
 test-python:
-	. scripts/env.sh && python -m pytest tests -q --basetemp="$$AEGIS_BUILD/pytest-python"
+	@s=$$(date +%s); { . scripts/env.sh && python -m pytest tests -q --basetemp="$$AEGIS_BUILD/pytest-python" $(PYTEST_ARGS); }; rc=$$?; \
+	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
-# test-oracle and test-behavioral succeed while their directory is missing or holds no tests
-# yet (pytest exit 5, or no directory); any other failure is reported.
 test-oracle:
-	. scripts/env.sh && if [ -d independent_oracle ]; then python -m pytest independent_oracle -q --basetemp="$$AEGIS_BUILD/pytest-oracle"; rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 5 ] || exit $$rc; else echo "independent_oracle: no tests yet"; fi
+	@s=$$(date +%s); { . scripts/env.sh && python -m pytest independent_oracle -q --basetemp="$$AEGIS_BUILD/pytest-oracle" $(PYTEST_ARGS); }; rc=$$?; \
+	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
 test-behavioral:
-	. scripts/env.sh && if [ -d verifier/behavioral ]; then python -m pytest verifier/behavioral -q --basetemp="$$AEGIS_BUILD/pytest-behavioral"; rc=$$?; [ $$rc -eq 0 ] || [ $$rc -eq 5 ] || exit $$rc; else echo "verifier/behavioral: no tests yet"; fi
+	@s=$$(date +%s); { . scripts/env.sh && python -m pytest verifier/behavioral -q --basetemp="$$AEGIS_BUILD/pytest-behavioral" $(PYTEST_ARGS); }; rc=$$?; \
+	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
 test: test-spec test-python test-oracle test-behavioral
+
+test-fast:
+	@s=$$(date +%s); $(MAKE) PYTEST_ARGS='-m "not slow"' test-spec test-python test-oracle test-behavioral; rc=$$?; \
+	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
 # Usage: make build SOL=<solution dir>
 build:
