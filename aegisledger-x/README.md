@@ -44,4 +44,7 @@ with a `lean-toolchain` file, such as `specification/`.
 | `make bootstrap` | Idempotent: installs elan if missing, installs the pinned Lean toolchain, creates the venv, installs `requirements-dev.txt` |
 | `make env-check` | Verifies Lean 4.36.0, lake, pytest and hypothesis, and the `.nosync` paths; prints `ok:` or `fail:` per check |
 
+| `make test-python` | Runs the Python tests (`tests/`) with the environment loaded |
+| `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build --wfail`; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide |
+
 Later tasks add more targets.

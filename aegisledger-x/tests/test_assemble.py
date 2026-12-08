@@ -1,11 +1,14 @@
+import errno
 import json
 import os
+import re
 import shutil
+import subprocess
 import uuid
 
 import pytest
 
-from conftest import aegis_build, repo_root, run_assemble
+from conftest import aegis_build, load_assemble, repo_root, run_assemble
 
 
 @pytest.fixture
@@ -42,6 +45,22 @@ def manifest(out):
 
 def build_listing():
     return sorted(p.name for p in aegis_build().iterdir())
+
+
+def assert_reasons(stderr, *reasons):
+    """The refusal marker plus each reason. Paths are blanked first: pytest's tmp_path
+    carries the test's name (for example `symlink`), which would fake a match."""
+    assert "refused:" in stderr, stderr
+    assert "usage:" not in stderr, stderr
+    text = re.sub(r"/\S+", "<path>", stderr)
+    for reason in reasons:
+        assert reason in text, (reason, stderr)
+
+
+def assert_refused(result, *reasons):
+    """A refusal, not an argparse usage error (both exit 2): the marker and the reason."""
+    assert result.returncode == 2, result.stderr
+    assert_reasons(result.stderr, *reasons)
 
 
 def test_forbidden_files_are_ignored_and_listed(tmp_path, trusted, out_dir):
@@ -125,13 +144,16 @@ def test_overlay_wins_over_submission(tmp_path, trusted, out_dir):
     overlay = tmp_path / "overlay"
     write(overlay, "Aegis/Impl.lean", "-- from overlay\n")
     write(overlay, "Main.lean", "-- overlay tries Main\n")
+    write(overlay, "Aegis/Proofs/Only.lean", "-- only in the overlay\n")
     result = assemble(trusted, sub, out_dir, overlays=[overlay])
     assert result.returncode == 0, result.stderr
     assert (out_dir / "Aegis/Impl.lean").read_text() == "-- from overlay\n"
     assert (out_dir / "Aegis/Proofs.lean").read_text() == "-- submission proofs\n"
     info = manifest(out_dir)
-    assert info["overlaid"] == ["Aegis/Impl.lean"]
+    assert (out_dir / "Aegis/Proofs/Only.lean").read_text() == "-- only in the overlay\n"
+    # copied: taken from the submission; overlaid: taken from overlays, replaced or not.
     assert info["copied"] == ["Aegis/Impl.lean", "Aegis/Proofs.lean"]
+    assert info["overlaid"] == ["Aegis/Impl.lean", "Aegis/Proofs/Only.lean"]
     assert info["ignored"] == ["Main.lean"]
 
 
@@ -163,8 +185,7 @@ def test_symlinked_file_aborts(tmp_path, trusted, out_dir):
     (sub / "Aegis/Impl").mkdir(parents=True)
     os.symlink(target, sub / "Aegis/Impl/Evil.lean")
     result = assemble(trusted, sub, out_dir)
-    assert result.returncode == 2
-    assert result.stderr.strip()
+    assert_refused(result, "symlink")
     assert not out_dir.exists()
 
 
@@ -174,7 +195,7 @@ def test_symlinked_impl_directory_aborts(tmp_path, trusted, out_dir):
     (sub / "Aegis").mkdir(parents=True)
     os.symlink(tmp_path / "elsewhere/Impl", sub / "Aegis/Impl", target_is_directory=True)
     result = assemble(trusted, sub, out_dir)
-    assert result.returncode == 2
+    assert_refused(result, "symlink")
     assert not out_dir.exists()
 
 
@@ -183,7 +204,7 @@ def test_symlink_to_ignored_path_still_aborts(tmp_path, trusted, out_dir):
     sub.mkdir()
     target = write(tmp_path, "elsewhere/notes.txt", "x")
     os.symlink(target, sub / "notes.txt")
-    assert assemble(trusted, sub, out_dir).returncode == 2
+    assert_refused(assemble(trusted, sub, out_dir), "symlink")
     assert not out_dir.exists()
 
 
@@ -191,7 +212,7 @@ def test_dangling_symlink_aborts(tmp_path, trusted, out_dir):
     sub = tmp_path / "sub"
     sub.mkdir()
     os.symlink(tmp_path / "missing", sub / "dangling.lean")
-    assert assemble(trusted, sub, out_dir).returncode == 2
+    assert_refused(assemble(trusted, sub, out_dir), "symlink")
     assert not out_dir.exists()
 
 
@@ -202,7 +223,7 @@ def test_symlink_in_overlay_aborts(tmp_path, trusted, out_dir):
     write(tmp_path, "elsewhere/Impl/X.lean", "-- evil\n")
     (overlay / "Aegis").mkdir(parents=True)
     os.symlink(tmp_path / "elsewhere/Impl", overlay / "Aegis/Impl", target_is_directory=True)
-    assert assemble(trusted, sub, out_dir, overlays=[overlay]).returncode == 2
+    assert_refused(assemble(trusted, sub, out_dir, overlays=[overlay]), "symlink")
     assert not out_dir.exists()
 
 
@@ -212,8 +233,62 @@ def test_symlink_abort_keeps_existing_output(tmp_path, trusted, out_dir):
     sub = tmp_path / "sub"
     sub.mkdir()
     os.symlink(tmp_path, sub / "loop")
-    assert assemble(trusted, sub, out_dir).returncode == 2
+    assert_refused(assemble(trusted, sub, out_dir), "symlink")
     assert (out_dir / "keep.txt").read_text() == "keep"
+
+
+def test_symlinked_submission_root_aborts(tmp_path, trusted, out_dir):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    os.symlink(real, link, target_is_directory=True)
+    assert_refused(assemble(trusted, link, out_dir), "symlink")
+    assert not out_dir.exists()
+
+
+def test_hardlinked_file_is_refused(tmp_path, trusted, out_dir):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    secret = write(tmp_path, "elsewhere/secret.lean", "-- shared inode\n")
+    os.makedirs(sub / "Aegis")
+    os.link(secret, sub / "Aegis/Impl.lean")
+    result = assemble(trusted, sub, out_dir)
+    assert_refused(result, "hardlink")
+    assert not out_dir.exists()
+
+
+def test_hardlinked_ignored_file_is_refused(tmp_path, trusted, out_dir):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    secret = write(tmp_path, "elsewhere/secret.txt", "x")
+    os.link(secret, sub / "notes.txt")
+    assert_refused(assemble(trusted, sub, out_dir), "hardlink")
+    assert not out_dir.exists()
+
+
+def test_fifo_is_refused_and_does_not_hang(tmp_path, trusted, out_dir):
+    sub = tmp_path / "sub"
+    (sub / "Aegis/Impl").mkdir(parents=True)
+    os.mkfifo(sub / "Aegis/Impl/X.lean")
+    result = assemble(trusted, sub, out_dir)
+    assert_refused(result, "not a regular file")
+    assert not out_dir.exists()
+
+
+def test_unreadable_directory_is_refused(tmp_path, trusted, out_dir):
+    sub = tmp_path / "sub"
+    locked = sub / "Aegis/Impl"
+    locked.mkdir(parents=True)
+    write(locked, "X.lean")
+    locked.chmod(0o000)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("directory permissions are not enforced for this user")
+        result = assemble(trusted, sub, out_dir)
+    finally:
+        locked.chmod(0o755)
+    assert_refused(result, "unreadable directory")
+    assert not out_dir.exists()
 
 
 def test_out_equal_to_build_root_is_refused(tmp_path, trusted):
@@ -221,19 +296,27 @@ def test_out_equal_to_build_root_is_refused(tmp_path, trusted):
     sub.mkdir()
     before = build_listing()
     result = assemble(trusted, sub, aegis_build())
-    assert result.returncode == 2
+    assert_refused(result, "strict descendant")
     assert build_listing() == before
 
 
-def test_out_outside_build_root_is_refused(tmp_path, trusted):
+def test_out_parent_escape_is_refused(tmp_path, trusted):
     sub = tmp_path / "sub"
     sub.mkdir()
     outside = aegis_build() / ".." / ("x-" + uuid.uuid4().hex[:8])
-    result = assemble(trusted, sub, outside)
-    assert result.returncode == 2
-    assert not outside.resolve().exists()
+    try:
+        result = assemble(trusted, sub, outside)
+        assert_refused(result, "strict descendant")
+        assert not outside.resolve().exists()
+    finally:
+        shutil.rmtree(outside.resolve(), ignore_errors=True)
+
+
+def test_out_in_tmp_is_refused(tmp_path, trusted):
+    sub = tmp_path / "sub"
+    sub.mkdir()
     result = assemble(trusted, sub, "/tmp/aegis-assemble-" + uuid.uuid4().hex[:8])
-    assert result.returncode == 2
+    assert_refused(result, "strict descendant")
 
 
 def test_out_symlink_escaping_build_root_is_refused(tmp_path, trusted):
@@ -246,7 +329,7 @@ def test_out_symlink_escaping_build_root_is_refused(tmp_path, trusted):
     os.symlink(elsewhere, link, target_is_directory=True)
     try:
         result = assemble(trusted, sub, link)
-        assert result.returncode == 2
+        assert_refused(result, "strict descendant")
         assert (elsewhere / "keep.txt").read_text() == "keep"
     finally:
         link.unlink()
@@ -256,7 +339,7 @@ def test_out_containing_the_submission_is_refused(trusted, out_dir):
     sub = out_dir / "sub"
     write(sub, "Aegis/Impl.lean", "-- mine\n")
     result = assemble(trusted, sub, out_dir)
-    assert result.returncode == 2
+    assert_refused(result, "overlaps")
     assert (sub / "Aegis/Impl.lean").read_text() == "-- mine\n"
 
 
@@ -267,12 +350,232 @@ def test_unset_build_variable_is_refused(tmp_path, trusted, out_dir):
     result = run_assemble(
         ["--trusted", trusted, "--submission", sub, "--out", out_dir], env=env
     )
-    assert result.returncode == 2
-    assert "AEGIS_BUILD" in result.stderr
+    assert_refused(result, "AEGIS_BUILD")
     assert not out_dir.exists()
 
 
 def test_missing_submission_is_refused(tmp_path, trusted, out_dir):
     result = assemble(trusted, tmp_path / "does-not-exist", out_dir)
-    assert result.returncode == 2
+    assert_refused(result, "not a directory")
     assert not out_dir.exists()
+
+
+def test_usage_error_is_not_a_refusal(trusted):
+    result = run_assemble(["--trusted", trusted])
+    assert result.returncode == 2
+    assert "refused:" not in result.stderr
+
+
+# In-process tests: drive main() and interfere between the scan and the read.
+
+
+def swap_on_open(monkeypatch, name, make_replacement):
+    """Before the first os.open of `name` (relative to a dir fd), replace that entry."""
+    real_open = os.open
+    state = {"swapped": False}
+
+    def wrapper(path, flags, mode=0o777, *, dir_fd=None):
+        if path == name and dir_fd is not None and not state["swapped"]:
+            state["swapped"] = True
+            make_replacement(dir_fd)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "open", wrapper)
+    return state
+
+
+def test_file_swapped_for_symlink_after_scan_is_never_read(
+    tmp_path, trusted, out_dir, monkeypatch, capsys
+):
+    module = load_assemble()
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl/X.lean", "-- original\n")
+    target = write(tmp_path, "elsewhere/Secret.lean", "-- TARGET BYTES\n")
+
+    def replace(dir_fd):
+        os.unlink("X.lean", dir_fd=dir_fd)
+        os.symlink(target, "X.lean", dir_fd=dir_fd)
+
+    state = swap_on_open(monkeypatch, "X.lean", replace)
+    code = module.main(
+        ["--trusted", str(trusted), "--submission", str(sub), "--out", str(out_dir)]
+    )
+    err = capsys.readouterr().err
+    assert state["swapped"]
+    assert code == 2, err
+    assert_reasons(err, "symlink")
+    assert not out_dir.exists()
+
+
+def test_directory_swapped_for_symlink_after_scan_is_never_read(
+    tmp_path, trusted, out_dir, monkeypatch, capsys
+):
+    module = load_assemble()
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl/X.lean", "-- original\n")
+    write(tmp_path, "elsewhere/Impl/X.lean", "-- TARGET BYTES\n")
+    elsewhere = tmp_path / "elsewhere/Impl"
+
+    def replace(dir_fd):
+        shutil.rmtree(sub / "Aegis/Impl")
+        os.symlink(elsewhere, "Impl", dir_fd=dir_fd)
+
+    state = swap_on_open(monkeypatch, "Impl", replace)
+    code = module.main(
+        ["--trusted", str(trusted), "--submission", str(sub), "--out", str(out_dir)]
+    )
+    err = capsys.readouterr().err
+    assert state["swapped"]
+    assert code == 2, err
+    assert_reasons(err, "symlink")
+    assert not out_dir.exists()
+
+
+def test_file_swapped_for_fifo_after_scan_is_refused(
+    tmp_path, trusted, out_dir, monkeypatch, capsys
+):
+    module = load_assemble()
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl/X.lean", "-- original\n")
+
+    def replace(dir_fd):
+        os.unlink("X.lean", dir_fd=dir_fd)
+        os.mkfifo("X.lean", dir_fd=dir_fd)
+
+    swap_on_open(monkeypatch, "X.lean", replace)
+    code = module.main(
+        ["--trusted", str(trusted), "--submission", str(sub), "--out", str(out_dir)]
+    )
+    err = capsys.readouterr().err
+    assert code == 2, err
+    assert_reasons(err, "not a regular file")
+    assert not out_dir.exists()
+
+
+def test_failure_midway_leaves_no_partial_output_and_keeps_old_one(
+    tmp_path, trusted, out_dir, monkeypatch, capsys
+):
+    module = load_assemble()
+    out_dir.mkdir(parents=True)
+    (out_dir / "keep.txt").write_text("keep")
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl.lean", "-- mine\n")
+    before = build_listing()
+
+    def boom(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(module, "write_file", boom)
+    code = module.main(
+        ["--trusted", str(trusted), "--submission", str(sub), "--out", str(out_dir)]
+    )
+    assert code == 1, capsys.readouterr().err
+    assert (out_dir / "keep.txt").read_text() == "keep"
+    assert not (out_dir / "assembly.json").exists()
+    assert build_listing() == before  # no leftover staging directory
+
+
+def test_failure_on_fresh_output_leaves_nothing(tmp_path, trusted, out_dir, monkeypatch):
+    module = load_assemble()
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    before = build_listing()
+
+    def boom(*args, **kwargs):
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(module.shutil, "copytree", boom)
+    code = module.main(
+        ["--trusted", str(trusted), "--submission", str(sub), "--out", str(out_dir)]
+    )
+    assert code == 1
+    assert not out_dir.exists()
+    assert build_listing() == before
+
+
+# build_solution.sh: argument handling and the output name. `lake` is a stub here
+# (it only has to create the binary); the real build is covered from Task 7 on.
+
+
+@pytest.fixture
+def stub_lake(tmp_path):
+    stub = tmp_path / "stub-bin"
+    stub.mkdir()
+    lake = stub / "lake"
+    lake.write_text(
+        "#!/bin/sh\n"
+        "mkdir -p .lake/build/bin && printf '#!/bin/sh\\n' > .lake/build/bin/aegis"
+        " && chmod +x .lake/build/bin/aegis\n"
+    )
+    lake.chmod(0o755)
+    return stub
+
+
+def run_build(args, env_extra=None, stub=None):
+    env = dict(os.environ)
+    if stub is not None:
+        # env.sh only prepends elan and venv when missing from PATH; under make they
+        # are already there, so the stub in front of them stays first.
+        env["PATH"] = str(stub) + os.pathsep + env["PATH"]
+    env.update(env_extra or {})
+    return subprocess.run(
+        ["sh", str(repo_root() / "scripts" / "build_solution.sh"), *[str(a) for a in args]],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def test_build_script_names_output_after_basename(tmp_path, stub_lake):
+    name = "bs-" + uuid.uuid4().hex[:8]
+    sol = tmp_path / name
+    write(sol, "Aegis/Impl.lean")
+    out = aegis_build() / name
+    try:
+        result = run_build([sol], stub=stub_lake)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == str(out / ".lake/build/bin/aegis")
+        assert (out / "assembly.json").exists()
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_build_script_name_override(tmp_path, stub_lake):
+    name = "bs-" + uuid.uuid4().hex[:8]
+    sol = tmp_path / "same" / "solution"
+    write(sol, "Aegis/Impl.lean")
+    out = aegis_build() / name
+    try:
+        result = run_build([sol], env_extra={"AEGIS_BUILD_NAME": name}, stub=stub_lake)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-1] == str(out / ".lake/build/bin/aegis")
+        assert not (aegis_build() / "solution").exists()
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+@pytest.mark.parametrize("bad", ["a/b", "..", "."])
+def test_build_script_rejects_bad_name_override(tmp_path, stub_lake, bad):
+    sol = tmp_path / "solution"
+    sol.mkdir()
+    result = run_build([sol], env_extra={"AEGIS_BUILD_NAME": bad}, stub=stub_lake)
+    assert result.returncode == 2, result.stderr
+    assert "AEGIS_BUILD_NAME" in result.stderr
+
+
+def test_build_script_rejects_newline_in_solution_path(tmp_path, stub_lake):
+    sol = tmp_path / "bad\nname"
+    sol.mkdir()
+    result = run_build([sol], stub=stub_lake)
+    assert result.returncode == 2, result.stderr
+    assert "newline" in result.stderr
+
+
+def test_build_script_rejects_newline_in_overlay_path(tmp_path, stub_lake):
+    sol = tmp_path / "solution"
+    sol.mkdir()
+    overlay = tmp_path / "bad\noverlay"
+    overlay.mkdir()
+    result = run_build([sol, overlay], stub=stub_lake)
+    assert result.returncode == 2, result.stderr
+    assert "newline" in result.stderr

@@ -4,6 +4,7 @@ Run the suite through `make test-python` so that `scripts/env.sh` has exported
 AEGIS_BUILD and put the venv on PATH.
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -27,12 +28,29 @@ def aegis_build() -> Path:
     return path
 
 
+def assemble_script() -> Path:
+    """The assembler under test. AEGIS_ASSEMBLE_SCRIPT points the tests at a scratch
+    copy (used to check that each refusal test fails when its check is removed)."""
+    override = os.environ.get("AEGIS_ASSEMBLE_SCRIPT")
+    if override:
+        return Path(override)
+    return repo_root() / "verifier" / "formal" / "assemble.py"
+
+
+def load_assemble():
+    """Import the assembler as a module so a test can drive main() in process."""
+    spec = importlib.util.spec_from_file_location("assemble_under_test", assemble_script())
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def run_assemble(args, env=None):
-    """Run verifier/formal/assemble.py with `args`; return the CompletedProcess.
+    """Run the assembler with `args`; return the CompletedProcess.
 
     `env` replaces the child environment when given; otherwise the current one is used.
     """
-    script = repo_root() / "verifier" / "formal" / "assemble.py"
+    script = assemble_script()
     return subprocess.run(
         [sys.executable, str(script), *[str(a) for a in args]],
         capture_output=True,

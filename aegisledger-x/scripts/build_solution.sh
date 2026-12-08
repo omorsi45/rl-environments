@@ -2,11 +2,16 @@
 # Usage: sh scripts/build_solution.sh <solution-dir> [overlay-dir ...]
 #
 # Assembles the trusted specification plus the solution's editable files (and
-# any overlays, which win over the solution) into $AEGIS_BUILD/<basename of
-# solution-dir>, then runs `lake build --wfail` there. On success the last
-# stdout line is the absolute path of the built `aegis` binary. All other
-# output (assembler messages, lake output) goes to stderr. Exit status is
-# non-zero on any failure.
+# any overlays, which win over the solution) into $AEGIS_BUILD/<name>, then
+# runs `lake build --wfail` there. On success the last stdout line is the
+# absolute path of the built `aegis` binary. All other output (assembler
+# messages, lake output) goes to stderr. Exit status is non-zero on any failure
+# (2 for a refused argument or path).
+#
+# <name> is the basename of solution-dir. Set AEGIS_BUILD_NAME to override it,
+# so two solutions with the same basename do not collide. It must be a single
+# path component (no "/", not "." or ".."). A solution or overlay path that
+# contains a newline is refused.
 
 fail() {
     echo "build_solution.sh: $1" >&2
@@ -14,6 +19,15 @@ fail() {
 }
 
 [ $# -ge 1 ] || fail "usage: build_solution.sh <solution-dir> [overlay-dir ...]" 2
+
+# Paths are passed on newline-separated lists below, so a newline would split one.
+nl='
+'
+for arg in "$@"; do
+    case $arg in
+        *"$nl"*) fail "refused: a solution or overlay path contains a newline" 2 ;;
+    esac
+done
 
 here=$(cd "$(dirname "$0")" && pwd) || fail "cannot locate the scripts directory"
 
@@ -23,6 +37,12 @@ shift
 [ -d "$sol_arg" ] || fail "solution directory not found: $sol_arg" 2
 solution=$(cd "$sol_arg" && pwd -P) || fail "cannot enter solution directory: $sol_arg" 2
 name=$(basename "$solution")
+if [ -n "${AEGIS_BUILD_NAME:-}" ]; then
+    case $AEGIS_BUILD_NAME in
+        */* | . | ..) fail "refused: AEGIS_BUILD_NAME must be a single path component: $AEGIS_BUILD_NAME" 2 ;;
+    esac
+    name=$AEGIS_BUILD_NAME
+fi
 
 overlay_args=""
 for overlay in "$@"; do

@@ -14,30 +14,59 @@ Rules:
         Aegis/Impl.lean, Aegis/Impl/**/*.lean, Aegis/Proofs.lean, Aegis/Proofs/**/*.lean
     Everything else is ignored and listed. Overlays are applied after the
     submission, in order, so they win over it.
-  * Any symlink (file or directory, at any depth) in a submission or overlay
-    aborts with exit status 2 before anything is touched.
+  * Submissions and overlays are read without ever following a link: every
+    directory is opened with O_DIRECTORY|O_NOFOLLOW relative to its parent
+    descriptor and every file with O_NOFOLLOW, then checked with fstat. So the
+    check and the read are one operation and a swap after the scan cannot
+    redirect a read. Every entry must be a real directory or a regular file with
+    a single link; a symlink, a hardlinked file or a special file (FIFO, device,
+    socket) aborts with exit status 2.
+  * All bytes are read into memory before the output is touched. The output is
+    assembled in a sibling temporary directory under $AEGIS_BUILD and moved into
+    place with os.replace, so a failure never leaves a half-assembled output.
   * <out>/assembly.json records {"copied", "ignored", "overlaid"} (sorted,
-    relative, POSIX separators). "copied" and "ignored" cover the submission and
-    all overlays; "overlaid" is every file that came from an overlay.
+    relative, POSIX separators). "copied" lists allowed files taken from the
+    submission, "overlaid" allowed files taken from overlays (whether or not they
+    replaced a submission file), "ignored" every other file of the submission and
+    the overlays.
 
-Exit status: 0 success, 2 refused (usage, unsafe path, symlink), 1 other failure.
+Every refusal prints `assemble.py: refused: <reason>` on stderr.
+Exit status: 0 success, 2 refused (unsafe path, link, special file, bad input),
+1 other failure. Usage errors from argparse also exit 2 but print `usage:`.
 Standard library only.
 """
 
 import argparse
+import errno
 import json
 import os
 import shutil
+import stat
 import sys
+import tempfile
 
 EXIT_REFUSED = 2
 
 ALLOWED_ROOT_FILES = ("Aegis/Impl.lean", "Aegis/Proofs.lean")
 ALLOWED_TREES = ("Aegis/Impl/", "Aegis/Proofs/")
 
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# O_NONBLOCK so that a FIFO swapped in after the scan cannot hang the open.
+FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+CHUNK = 1 << 20
+
 
 class Refused(Exception):
     """A validation failure: report on stderr and exit with status 2."""
+
+
+class Tree:
+    """What was read from one submission or overlay directory."""
+
+    def __init__(self):
+        self.files = {}  # relative path -> bytes, allowed files only
+        self.ignored = []  # relative paths of every other file
 
 
 def is_allowed(rel):
@@ -53,11 +82,11 @@ def is_within(path, parent):
 
 def resolve_out(out):
     build = os.environ.get("AEGIS_BUILD")
-    if not build:
+    if not build:  # check: unset-build
         raise Refused("AEGIS_BUILD is not set; source scripts/env.sh first")
     build_real = os.path.realpath(build)
     out_real = os.path.realpath(out)
-    if out_real == build_real or not is_within(out_real, build_real):
+    if out_real == build_real or not is_within(out_real, build_real):  # check: strict-descendant
         raise Refused(
             "--out %s resolves to %s, which is not a strict descendant of AEGIS_BUILD (%s)"
             % (out, out_real, build_real)
@@ -65,46 +94,93 @@ def resolve_out(out):
     return out_real
 
 
-def scan_tree(root, label):
-    """Return sorted relative POSIX paths of every file in `root`.
+def open_entry(name, flags, dir_fd, where, is_dir):
+    """os.open that never follows a link; maps failures to Refused."""
+    try:
+        return os.open(name, flags, dir_fd=dir_fd)
+    except OSError as err:
+        if err.errno == errno.ELOOP:
+            raise Refused("symlink found at read time: %s" % where)
+        if err.errno == errno.ENOTDIR:
+            # macOS reports a symlink opened with O_DIRECTORY|O_NOFOLLOW as ENOTDIR.
+            raise Refused("symlink or not a directory at read time: %s" % where)
+        kind = "directory" if is_dir else "file"
+        raise Refused("unreadable %s %s: %s" % (kind, where, err.strerror))
 
-    Raises Refused if `root` is not a real directory or contains a symlink.
-    """
-    if os.path.islink(root):
+
+def read_file(name, dir_fd, where):
+    fd = open_entry(name, FILE_FLAGS, dir_fd, where, False)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):  # check: not-regular
+            raise Refused("not a regular file: %s" % where)
+        if info.st_nlink != 1:  # check: hardlink
+            raise Refused("hardlink (link count %d): %s" % (info.st_nlink, where))
+        chunks = []
+        while True:
+            try:
+                chunk = os.read(fd, CHUNK)
+            except OSError as err:
+                raise Refused("unreadable file %s: %s" % (where, err.strerror))
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def walk(dir_fd, prefix, label, root, tree):
+    try:
+        names = sorted(os.listdir(dir_fd))
+    except OSError as err:
+        raise Refused("unreadable directory %s %s: %s" % (label, os.path.join(root, prefix), err.strerror))
+    for name in names:
+        rel = prefix + name
+        where = "%s %s: %s" % (label, root, rel)
+        try:
+            info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except OSError as err:
+            raise Refused("unreadable entry %s: %s" % (where, err.strerror))
+        mode = info.st_mode
+        if stat.S_ISLNK(mode):  # check: symlink
+            raise Refused("symlink: %s" % where)
+        if stat.S_ISDIR(mode):
+            child = open_entry(name, DIR_FLAGS, dir_fd, where, True)
+            try:
+                walk(child, rel + "/", label, root, tree)
+            finally:
+                os.close(child)
+            continue
+        if not stat.S_ISREG(mode):  # check: not-regular
+            raise Refused("not a regular file: %s" % where)
+        if info.st_nlink != 1:  # check: hardlink
+            raise Refused("hardlink (link count %d): %s" % (info.st_nlink, where))
+        if is_allowed(rel):
+            tree.files[rel] = read_file(name, dir_fd, where)
+        else:
+            tree.ignored.append(rel)
+
+
+def read_tree(root, label):
+    """Read every allowed file of `root` into memory; list the rest as ignored."""
+    if os.path.islink(root):  # check: symlink
         raise Refused("%s %s is a symlink" % (label, root))
-    if not os.path.isdir(root):
+    if not os.path.isdir(root):  # check: not-a-directory
         raise Refused("%s %s is not a directory" % (label, root))
-    files = []
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        for name in dirnames + filenames:
-            full = os.path.join(dirpath, name)
-            if os.path.islink(full):
-                rel = os.path.relpath(full, root)
-                raise Refused("%s %s contains a symlink: %s" % (label, root, rel))
-        for name in filenames:
-            files.append(os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
-    return sorted(files)
+    tree = Tree()
+    fd = open_entry(root, DIR_FLAGS, None, "%s %s" % (label, root), True)
+    try:
+        walk(fd, "", label, root, tree)
+    finally:
+        os.close(fd)
+    return tree
 
 
-def plan(sources):
-    """Decide what to copy. `sources` is [(root, is_overlay, files)] in order.
-
-    Returns (chosen, ignored, overlaid): chosen maps relative path to source
-    file path, later sources replacing earlier ones.
-    """
-    chosen = {}
-    ignored = set()
-    overlaid = set()
-    for root, is_overlay, files in sources:
-        for rel in files:
-            if is_allowed(rel):
-                chosen[rel] = os.path.join(root, *rel.split("/"))
-                if is_overlay:
-                    overlaid.add(rel)
-            else:
-                ignored.add(rel)
-    # A path an overlay supplied stays "overlaid" even if a later source replaced it.
-    return chosen, sorted(ignored), sorted(overlaid)
+def write_file(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
 
 
 def assemble(trusted, submission, overlays, out):
@@ -114,34 +190,57 @@ def assemble(trusted, submission, overlays, out):
     inputs += [("overlay", o) for o in overlays]
     for label, path in inputs:
         real = os.path.realpath(path)
-        if not os.path.isdir(real):
+        if not os.path.isdir(real):  # check: not-a-directory
             raise Refused("%s %s is not a directory" % (label, path))
-        if is_within(real, out_real) or is_within(out_real, real):
+        if is_within(real, out_real) or is_within(out_real, real):  # check: overlaps
             raise Refused("--out %s overlaps %s %s" % (out, label, path))
 
-    if not os.path.isdir(trusted) or os.path.islink(trusted):
-        raise Refused("trusted %s is not a real directory" % trusted)
+    if os.path.islink(trusted):
+        raise Refused("trusted %s is a symlink" % trusted)
 
-    sources = [(submission, False, scan_tree(submission, "submission"))]
-    for overlay in overlays:
-        sources.append((overlay, True, scan_tree(overlay, "overlay")))
-    chosen, ignored, overlaid = plan(sources)
+    # Read everything first. Nothing on disk changes until all of it succeeded.
+    sub_tree = read_tree(submission, "submission")
+    overlay_trees = [read_tree(o, "overlay") for o in overlays]
 
-    # Everything has been validated; only now touch the filesystem.
-    if os.path.lexists(out_real):
-        shutil.rmtree(out_real)
-    os.makedirs(os.path.dirname(out_real), exist_ok=True)
-    shutil.copytree(trusted, out_real, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
+    chosen = dict(sub_tree.files)
+    ignored = set(sub_tree.ignored)
+    overlaid = set()
+    for tree in overlay_trees:
+        chosen.update(tree.files)
+        overlaid.update(tree.files)
+        ignored.update(tree.ignored)
+    report = {
+        "copied": sorted(sub_tree.files),
+        "ignored": sorted(ignored),
+        "overlaid": sorted(overlaid),
+    }
 
-    for rel, src in chosen.items():
-        dest = os.path.join(out_real, *rel.split("/"))
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        shutil.copyfile(src, dest)
-
-    report = {"copied": sorted(chosen), "ignored": ignored, "overlaid": overlaid}
-    with open(os.path.join(out_real, "assembly.json"), "w", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, sort_keys=True)
-        handle.write("\n")
+    parent = os.path.dirname(out_real)
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".assemble-", dir=parent)
+    try:
+        shutil.copytree(
+            trusted,
+            staging,
+            symlinks=True,
+            ignore=shutil.ignore_patterns(".lake"),
+            dirs_exist_ok=True,
+        )
+        for rel, data in chosen.items():
+            write_file(os.path.join(staging, *rel.split("/")), data)
+        write_file(
+            os.path.join(staging, "assembly.json"),
+            (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"),
+        )
+        if os.path.lexists(out_real):
+            if os.path.isdir(out_real) and not os.path.islink(out_real):
+                shutil.rmtree(out_real)
+            else:
+                os.unlink(out_real)
+        os.replace(staging, out_real)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     return report
 
 
