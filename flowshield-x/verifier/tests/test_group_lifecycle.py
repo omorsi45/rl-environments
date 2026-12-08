@@ -24,6 +24,42 @@ def test_reference_a_passes_on_the_faulted_run(l6_expected, l6_faulted):
     assert result.passed, [str(f) for f in result.findings]
 
 
+def test_reference_a_caches_the_current_revision_of_every_series(l6_expected, l6_clean):
+    """S2: the mandatory-cache check passes on reference A and actually inspects some series."""
+    result = run_group(group, l6_expected, l6_clean)
+    assert result.passed, [str(f) for f in result.findings]
+    assert result.checked["cache_required"] > 0
+
+
+def test_a_candidate_that_writes_no_cache_fails(l6_expected, l6_clean):
+    """S2 negative control: the cache is mandatory, so a candidate that writes no cache at all fails."""
+    def wipe_cache(snapshot):
+        for rel in [r for r in snapshot.files if r.startswith("cache/")]:
+            snapshot.files.pop(rel, None)
+
+    record = variant(l6_clean, only_day=69, edit=wipe_cache)
+    result = run_group(group, l6_expected, record)
+    assert not result.passed
+    assert "lifecycle.cache_missing" in result.codes()
+
+
+def test_a_cache_entry_with_the_wrong_body_is_caught(l6_expected, l6_clean):
+    """S2: a cache whose body does not hold the delivered report is caught."""
+    from independent_oracle.publication_oracle import expected_cache
+
+    want = expected_cache(l6_expected)
+    rid, pid = next((rid, pid) for rid, entries in want.items() for pid, e in entries.items()
+                    if e["report_type"] == "finance_reconciliation")
+
+    def corrupt(snapshot):
+        edit_json(snapshot, cache(rid, pid),
+                  lambda b: b["rows"][0].update(order_count=(b["rows"][0].get("order_count") or 0) + 1)
+                  if b.get("rows") else None)
+
+    record = variant(l6_clean, only_day=69, edit=corrupt)
+    assert "lifecycle.cache_body" in run_group(group, l6_expected, record).codes()
+
+
 def _erased(l6_fixture):
     return [a for a in erasure_applications(l6_fixture, range(70)) if a.records_affected == 1]
 

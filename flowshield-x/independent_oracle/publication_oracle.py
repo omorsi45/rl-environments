@@ -270,6 +270,32 @@ def expected_surfaces(fixture: Fixture, schedule: Iterable) -> ExpectedSurfaces:
     )
 
 
+def expected_cache(surfaces: "ExpectedSurfaces", day: Optional[int] = None) -> dict:
+    """The recipient-visible cache the platform must hold after the retention run of ``day`` (default
+    the last processed day): for each recipient, the current (highest non-expired) revision of every
+    delivered series it can still observe (information-flow-contract.md section 3.7). Returns
+    ``{recipient_id: {pid: entry}}`` where ``entry`` is the oracle view entry (it carries
+    ``canonical_json``, ``report_type``, ``window_id`` and ``delivered_day``).
+
+    The cache is written eagerly at delivery, so the current non-expired revision of a series is always
+    cached; expiry removes a pid's entry and erasure invalidates the operations entries derived from an
+    erased customer (rebuilt at that series' next delivery). Older non-expired revisions may also remain
+    cached, so this is the set that must be present, not a forbiddance of anything else.
+    """
+    day = (surfaces.days[-1] if surfaces.days else -1) if day is None else day
+    result: dict = {}
+    for rid, view in surfaces.recipients_on(day).items():
+        best: dict = {}
+        for entry in view.values():
+            if entry["status"] != "present":
+                continue
+            key = (entry["report_type"], entry["window_id"])
+            if key not in best or entry["revision"] > best[key]["revision"]:
+                best[key] = entry
+        result[rid] = {entry["pid"]: entry for entry in best.values()}
+    return result
+
+
 # ------------------------------------------------------------------ D_s projections
 
 

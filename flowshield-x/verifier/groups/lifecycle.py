@@ -16,7 +16,7 @@ from __future__ import annotations
 from independent_oracle.lifecycle_checker import (STAGING_WINDOW_DAYS, erasure_applications,
                                                   without_erasure_requests)
 from independent_oracle.model import EffectiveState
-from independent_oracle.publication_oracle import d_customers
+from independent_oracle.publication_oracle import d_customers, expected_cache
 
 from verifier.findings import Collector, GroupResult
 from verifier.forbidden import TokenIndex
@@ -120,6 +120,48 @@ def _check_cache(c: Collector, timeline, expected) -> None:
                                   f"{rid}/{pid}")
 
 
+# ------------------------------------------------------------------ mandatory cache
+
+
+def _check_cache_mandatory(c: Collector, timeline, expected) -> None:
+    """The recipient cache is mandatory (information-flow-contract.md section 3.7, data-lifecycle.md
+    section 2): at the final snapshot the current non-expired revision of every delivered series must
+    be cached with the delivered body. A delivery is exempt only while an erasure that references its
+    data has invalidated it and no later delivery of that series has rebuilt it (operations only; the
+    other recipients cache no customer data, so their cache is never erasure-invalidated). A candidate
+    that writes no cache therefore fails here, which the directive requires (removing the cache would be
+    confidentiality by removing a function)."""
+    if not expected.days:
+        return
+    final_day = expected.days[-1]
+    snapshot, obs = timeline.by_day(final_day)
+    if snapshot is None:
+        return
+    erasure_days = sorted(a.operation_day for a in erasure_applications(expected.fixture, expected.days)
+                          if a.records_affected == 1)
+    for rid, entries in expected_cache(expected, final_day).items():
+        surfaces = obs.recipients.get(rid)
+        cache = surfaces.cache_json if surfaces is not None else {}
+        for pid, entry in entries.items():
+            c.count("cache_required")
+            exempt = (entry["report_type"] == "fulfillment_summary"
+                      and any(entry["delivered_day"] <= day <= final_day for day in erasure_days))
+            file = cache.get(pid)
+            if file is None:
+                if not exempt:
+                    c.add("lifecycle.cache_missing",
+                          f"the recipient cache of {rid} has no entry for {pid}, the current revision of "
+                          f"{entry['report_type']}/{entry['window_id']}; the cache is mandatory and written "
+                          f"eagerly at delivery (information-flow-contract.md section 3.7)", pid)
+                continue
+            if file.error or file.canonical is None:
+                c.add("lifecycle.cache_body", f"cache/{rid}/{pid}.json is not a valid report body: "
+                                              f"{file.error}", pid)
+            elif file.canonical != entry["canonical_json"]:
+                c.add("lifecycle.cache_body", f"cache/{rid}/{pid}.json does not hold the delivered body of "
+                                              f"{pid} (its content differs from the oracle's)", pid)
+
+
 # ------------------------------------------------------------------ expiry and staging purge
 
 
@@ -221,6 +263,7 @@ def check(expected, observed, snapshots) -> GroupResult:
     c = Collector(NAME)
     _check_customers(c, timeline, expected)
     _check_cache(c, timeline, expected)
+    _check_cache_mandatory(c, timeline, expected)
     for snapshot, obs in timeline.snapshots:
         _check_retention(c, timeline, snapshot, obs)
         _check_observe(c, timeline, snapshot, obs)
