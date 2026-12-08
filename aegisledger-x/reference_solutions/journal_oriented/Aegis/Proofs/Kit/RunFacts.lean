@@ -153,6 +153,23 @@ theorem absAt_succ (a : Abs) (hr : List (Event × Bool)) (i : Nat) (hi : i < hr.
       rw [absAt_cons_succ, absAt_cons_succ]
       simpa using ih (a.event e b).2 i hi'
 
+/-- `absRun_getElem?` with the event and its resolution given by a lookup. -/
+theorem absRun_getElem?_of {a : Abs} {hr : List (Event × Bool)} {i : Nat} {e : Event} {b : Bool}
+    (hx : hr[i]? = some (e, b)) :
+    (a.run hr).1[i]? = some ((absAt a hr i).event e b).1 := by
+  obtain ⟨hi, h2⟩ := List.getElem?_eq_some_iff.1 hx
+  have h := absRun_getElem? a hr i hi
+  rw [h2] at h
+  exact h
+
+theorem absAt_succ_of {a : Abs} {hr : List (Event × Bool)} {i : Nat} {e : Event} {b : Bool}
+    (hx : hr[i]? = some (e, b)) :
+    absAt a hr (i + 1) = ((absAt a hr i).event e b).2 := by
+  obtain ⟨hi, h2⟩ := List.getElem?_eq_some_iff.1 hx
+  have h := absAt_succ a hr i hi
+  rw [h2] at h
+  exact h
+
 theorem absAt_final (a : Abs) (hr : List (Event × Bool)) : absAt a hr hr.length = (a.run hr).2 := by
   simp [absAt]
 
