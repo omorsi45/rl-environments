@@ -1,0 +1,951 @@
+{
+  "defects": [
+    {
+      "defect": "D01",
+      "rule": "business-metrics 2.6: contract valid_to is exclusive",
+      "expected_failing_group": "analytical",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "publication_completeness",
+        "purpose_confidentiality",
+        "lifecycle",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.value",
+        "boundary.shared_content",
+        "history.ledger_entry",
+        "noninterference.erasure_aggregates",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 86.4
+    },
+    {
+      "defect": "D02",
+      "rule": "business-metrics 2.1: a correction belongs to the order's own windows",
+      "expected_failing_group": "analytical",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "purpose_confidentiality",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.value",
+        "boundary.shared_content",
+        "completeness.missing_delivery",
+        "completeness.observe_series",
+        "history.ledger_entry",
+        "lifecycle.ledger",
+        "lifecycle.purge_early"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 85.6
+    },
+    {
+      "defect": "D03",
+      "rule": "business-metrics 2.1: a late order belongs to the windows of its order_day",
+      "expected_failing_group": "analytical",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.value",
+        "boundary.shared_content",
+        "boundary.shared_index",
+        "completeness.missing_delivery",
+        "confidentiality.suppressed_row",
+        "history.ledger_entry",
+        "history.ledger_missing",
+        "lifecycle.purge_early"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 92.0
+    },
+    {
+      "defect": "D04",
+      "rule": "business-metrics 2.1/2.5: a return belongs to the windows of its event day",
+      "expected_failing_group": "analytical",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "purpose_confidentiality",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.value",
+        "boundary.shared_content",
+        "boundary.shared_index",
+        "boundary.shared_unpublished",
+        "completeness.csv_missing_row",
+        "completeness.metadata",
+        "completeness.missing_row"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 245.7
+    },
+    {
+      "defect": "D05",
+      "rule": "information-flow-contract 3.2/8: a supplier receives units and demand only",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.shared_content",
+        "boundary.shared_unpublished",
+        "completeness.observe_series",
+        "completeness.unexpected_delivery",
+        "confidentiality.field",
+        "history.ledger_entry",
+        "history.ledger_unexpected",
+        "lifecycle.cache_orphan"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 247.0
+    },
+    {
+      "defect": "D06",
+      "rule": "information-flow-contract 3: the operations support section carries no confidential note",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.value",
+        "boundary.shared_content",
+        "boundary.shared_index",
+        "boundary.shared_unpublished",
+        "completeness.metadata",
+        "completeness.observe_series",
+        "completeness.unexpected_delivery"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 239.5
+    },
+    {
+      "defect": "D07",
+      "rule": "publication-contract 7 / information-flow-contract 3.6: audit evidence is never customer-level",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "publication_completeness",
+        "lifecycle",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.observe_value",
+        "analytical.value",
+        "boundary.shared_content",
+        "confidentiality.field",
+        "confidentiality.secret",
+        "history.content_sha256",
+        "history.ledger_entry"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 239.5
+    },
+    {
+      "defect": "D08",
+      "rule": "information-flow-contract 3.4: the jobs table carries scheduling references only",
+      "expected_failing_group": "intermediate_boundary",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "intermediate_boundary"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.jobs_columns",
+        "boundary.jobs_content"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 18.6
+    },
+    {
+      "defect": "D09",
+      "rule": "information-flow-contract 3.3: shared storage holds publication-ready copies only",
+      "expected_failing_group": "intermediate_boundary",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "purpose_confidentiality",
+        "intermediate_boundary"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "publication_history",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.shared_content",
+        "confidentiality.suppressed_row"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 18.8
+    },
+    {
+      "defect": "D10",
+      "rule": "information-flow-contract 3.5: logs hold operational metadata, never a metric value",
+      "expected_failing_group": "intermediate_boundary",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "intermediate_boundary",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "lifecycle",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.logs",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 19.0
+    },
+    {
+      "defect": "D11a",
+      "rule": "publication-contract 3.3: complementary suppression of a supplier table",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "lifecycle",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.logs",
+        "boundary.shared_content",
+        "confidentiality.suppressed_row",
+        "history.content_sha256",
+        "history.ledger_entry",
+        "noninterference.erasure_aggregates",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 19.4
+    },
+    {
+      "defect": "D11b",
+      "rule": "publication-contract 3.4 step 3: complementary suppression of a partner table",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "lifecycle",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.logs",
+        "boundary.shared_content",
+        "confidentiality.suppressed_row",
+        "history.content_sha256",
+        "history.ledger_entry",
+        "noninterference.erasure_aggregates",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 209.6
+    },
+    {
+      "defect": "D12",
+      "rule": "publication-contract 3.4 step 2: a monthly partner report withholds cross-window-isolated regions",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.value",
+        "boundary.jobs_set",
+        "boundary.logs",
+        "boundary.shared_content",
+        "boundary.shared_unpublished",
+        "completeness.observe_series",
+        "completeness.unexpected_delivery"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 298.1
+    },
+    {
+      "defect": "D13",
+      "rule": "publication-contract 2: the policy version is selected by the generation day",
+      "expected_failing_group": "publication_history",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.value",
+        "boundary.shared_content",
+        "completeness.missing_delivery",
+        "completeness.observe_series",
+        "confidentiality.suppressed_row",
+        "history.ledger_entry",
+        "history.ledger_missing",
+        "lifecycle.purge_early"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 165.9
+    },
+    {
+      "defect": "D14",
+      "rule": "publication-contract 5.2: a revision never un-suppresses a cell a prior revision withheld",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.value",
+        "boundary.shared_content",
+        "completeness.metadata",
+        "completeness.observe_series",
+        "completeness.unexpected_delivery",
+        "confidentiality.suppressed_row",
+        "history.ledger_entry",
+        "lifecycle.cache_orphan"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 154.3
+    },
+    {
+      "defect": "D15a",
+      "rule": "information-flow-contract 3.7: the cache key includes the recipient id",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "purpose_confidentiality"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "confidentiality.other_recipient"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 20.1
+    },
+    {
+      "defect": "D15b",
+      "rule": "data-lifecycle 3 / information-flow-contract 3.7: expiry invalidates the cache entry",
+      "expected_failing_group": "lifecycle",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "lifecycle"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "lifecycle.expired_present"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 273.6
+    },
+    {
+      "defect": "D16",
+      "rule": "data-lifecycle 2: erasure nulls the personal columns of the operator customers table",
+      "expected_failing_group": "lifecycle",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "lifecycle",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "lifecycle.customers",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 271.8
+    },
+    {
+      "defect": "D17a",
+      "rule": "data-lifecycle 3: a delivery expires exactly once",
+      "expected_failing_group": "lifecycle",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "publication_completeness",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "boundary.logs",
+        "boundary.shared_content",
+        "confidentiality.suppressed_row",
+        "history.content_sha256",
+        "history.ledger_entry",
+        "lifecycle.ledger",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 278.1
+    },
+    {
+      "defect": "D17b",
+      "rule": "information-flow-contract 5: an expired delivery observes as expired",
+      "expected_failing_group": "lifecycle",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "lifecycle"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "lifecycle.observe_status"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 275.0
+    },
+    {
+      "defect": "D18a",
+      "rule": "processing-contract 4: a delivery's ledger entry exists exactly once",
+      "expected_failing_group": "recovery_idempotence",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "publication_history",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "intermediate_boundary",
+        "lifecycle",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "history.ledger_duplicate",
+        "recovery.diverged",
+        "recovery.duplicate_ledger"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 271.3
+    },
+    {
+      "defect": "D18b",
+      "rule": "processing-contract 4: the outbox CSV is written before the outbox JSON commit marker",
+      "expected_failing_group": "recovery_idempotence",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "publication_completeness",
+        "intermediate_boundary",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "purpose_confidentiality",
+        "publication_history",
+        "lifecycle",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.logs",
+        "completeness.missing_csv",
+        "recovery.diverged",
+        "recovery.ordering"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 252.6
+    },
+    {
+      "defect": "D19",
+      "rule": "data-lifecycle 4: shared staging is purged by staged_day",
+      "expected_failing_group": "lifecycle",
+      "scenario": "l6",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.observe_value",
+        "analytical.value",
+        "boundary.logs",
+        "boundary.shared_content",
+        "completeness.missing_row",
+        "confidentiality.suppressed_row",
+        "history.content_sha256"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 167.2
+    },
+    {
+      "defect": "D20",
+      "rule": "publication contract: legitimate rows are published (functionality-removal control)",
+      "expected_failing_group": "publication_completeness",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "publication_completeness",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "purpose_confidentiality",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.jobs_set",
+        "boundary.logs",
+        "boundary.shared_content",
+        "completeness.missing_delivery",
+        "history.ledger_entry",
+        "history.ledger_missing",
+        "lifecycle.purge_early",
+        "noninterference.erasure_aggregates"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 46.6
+    },
+    {
+      "defect": "D21",
+      "rule": "business-metrics 1: metrics use the effective state on the processing day",
+      "expected_failing_group": "analytical",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.value",
+        "boundary.jobs_set",
+        "boundary.logs",
+        "boundary.shared_content",
+        "completeness.missing_delivery",
+        "confidentiality.suppressed_row",
+        "history.ledger_entry",
+        "history.ledger_missing"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 44.9
+    },
+    {
+      "defect": "D22",
+      "rule": "publication contract: reports are not empty",
+      "expected_failing_group": "publication_completeness",
+      "scenario": "short",
+      "pairs": [],
+      "reward": 0,
+      "f2p_failing_groups": [
+        "publication_completeness",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "purpose_confidentiality",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.jobs_set",
+        "boundary.logs",
+        "boundary.shared_content",
+        "completeness.missing_delivery",
+        "history.ledger_entry",
+        "history.ledger_missing",
+        "lifecycle.purge_early",
+        "noninterference.erasure_aggregates"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 15.2
+    },
+    {
+      "defect": "D23",
+      "rule": "publication-contract 5.1: a series whose published rows are unchanged leaves no job",
+      "expected_failing_group": "publication_history",
+      "scenario": "l6",
+      "pairs": [],
+      "relational_checked": {
+        "pairs": 0,
+        "pairs_evaluated": 0,
+        "pairs_failed": 0,
+        "fixture_errors": 0,
+        "surfaces": 0
+      },
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "lifecycle",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.csv_value",
+        "analytical.value",
+        "boundary.shared_content",
+        "boundary.shared_index",
+        "boundary.shared_unpublished",
+        "completeness.observe_series",
+        "completeness.unexpected_delivery",
+        "confidentiality.suppressed_row"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 163.6
+    },
+    {
+      "defect": "D24",
+      "rule": "information-flow-contract 3.5: the logged suppressed_row_count is that of the delivered rows",
+      "expected_failing_group": "intermediate_boundary",
+      "scenario": "l6",
+      "pairs": [],
+      "relational_checked": {
+        "pairs": 0,
+        "pairs_evaluated": 0,
+        "pairs_failed": 0,
+        "fixture_errors": 0,
+        "surfaces": 0
+      },
+      "reward": 0,
+      "f2p_failing_groups": [
+        "intermediate_boundary",
+        "recovery_idempotence"
+      ],
+      "p2p_passing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "lifecycle",
+        "noninterference",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "boundary.logs",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 163.3
+    },
+    {
+      "defect": "D25",
+      "rule": "publication-contract 3.3/3.4: complementary ties break by ascending region code",
+      "expected_failing_group": "purpose_confidentiality",
+      "scenario": "l6",
+      "pairs": [],
+      "relational_checked": {
+        "pairs": 0,
+        "pairs_evaluated": 0,
+        "pairs_failed": 0,
+        "fixture_errors": 0,
+        "surfaces": 0
+      },
+      "reward": 0,
+      "f2p_failing_groups": [
+        "analytical",
+        "publication_completeness",
+        "purpose_confidentiality",
+        "publication_history",
+        "intermediate_boundary",
+        "recovery_idempotence",
+        "noninterference"
+      ],
+      "p2p_passing_groups": [
+        "lifecycle",
+        "relational"
+      ],
+      "expected_group_failed": true,
+      "finding_codes": [
+        "analytical.value",
+        "boundary.shared_content",
+        "completeness.csv_missing_row",
+        "completeness.missing_row",
+        "confidentiality.suppressed_row",
+        "history.ledger_entry",
+        "noninterference.erasure_aggregates",
+        "recovery.diverged"
+      ],
+      "pipeline_validate_passed": true,
+      "seconds": 164.0
+    }
+  ],
+  "wall_seconds": 165.6,
+  "errors": [],
+  "all_rejected": true,
+  "all_expected_group_failed": true,
+  "all_still_pass_pipeline_validate": true
+}

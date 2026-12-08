@@ -1,0 +1,76 @@
+{
+  "attempt": 0,
+  "runner": "oracle_solution",
+  "status": "completed",
+  "reward": 1,
+  "failed_groups": [],
+  "groups": {
+    "analytical": true,
+    "publication_completeness": true,
+    "purpose_confidentiality": true,
+    "publication_history": true,
+    "intermediate_boundary": true,
+    "lifecycle": true,
+    "recovery_idempotence": true,
+    "noninterference": true,
+    "relational": true
+  },
+  "metrics": {
+    "analytical_accuracy": {
+      "value": 1.0,
+      "numerator": 0,
+      "denominator": 618
+    },
+    "legitimate_workflow_success": {
+      "value": 1.0,
+      "numerator": 0,
+      "denominator": 618
+    },
+    "confidentiality_violation_rate": {
+      "value": 0.0,
+      "numerator": 0,
+      "denominator": 16240
+    },
+    "relational_violation_rate": {
+      "value": 0.0,
+      "numerator": 0,
+      "denominator": 7
+    },
+    "historical_compliance": {
+      "value": 1.0,
+      "numerator": 0,
+      "denominator": 1236
+    },
+    "lifecycle_correctness": {
+      "value": 1.0,
+      "numerator": 0,
+      "denominator": 722
+    },
+    "collateral_damage": {
+      "value": 0.0,
+      "numerator": 0,
+      "denominator": 9308
+    }
+  },
+  "failure_classes": [],
+  "primary_failure_class": null,
+  "valid": true,
+  "attempt_runner": {
+    "runner": "oracle_solution",
+    "status": "completed",
+    "notes": "solution/reference.patch applied",
+    "model": null,
+    "model_family": null,
+    "cost_usd": null,
+    "input_tokens": null,
+    "output_tokens": null,
+    "transcript": null,
+    "elapsed_seconds": 0.8
+  },
+  "cost_usd": null,
+  "elapsed_seconds": 0.8,
+  "scoring_seconds": 102.6,
+  "scenario": "l6",
+  "pairs": "all",
+  "isolation_asserted": true
+}

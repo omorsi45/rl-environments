@@ -1,0 +1,921 @@
+{
+  "refA1": {
+    "reward": 1,
+    "valid": true,
+    "failed_groups": [],
+    "fixture_errors": 0,
+    "grader_errors": 0,
+    "groups": {
+      "analytical": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "deliveries": 618,
+          "observations": 21
+        }
+      },
+      "publication_completeness": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "observations": 21,
+          "deliveries": 618,
+          "rows": 144304
+        }
+      },
+      "purpose_confidentiality": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "files": 4321,
+          "observations": 20
+        }
+      },
+      "publication_history": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "publication_entries": 618,
+          "delivered_bodies": 618
+        }
+      },
+      "intermediate_boundary": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "shared_files": 8272,
+          "jobs": 618,
+          "log_lines": 3029
+        }
+      },
+      "lifecycle": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "customer_checks": 15,
+          "retention_checks": 490,
+          "observe_checks": 147,
+          "ledger_checks": 70
+        }
+      },
+      "recovery_idempotence": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "reruns": 1,
+          "faults": 9,
+          "baseline_days": 70
+        }
+      },
+      "noninterference": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "series": 58,
+          "erasures": 6,
+          "purged_but_live": 9244
+        }
+      },
+      "relational": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "pairs": 7,
+          "pairs_evaluated": 7,
+          "pairs_failed": 0,
+          "fixture_errors": 0,
+          "surfaces": 174
+        }
+      }
+    },
+    "metrics": {
+      "analytical_accuracy": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "legitimate_workflow_success": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "confidentiality_violation_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 16240
+      },
+      "relational_violation_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 7
+      },
+      "historical_compliance": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 1236
+      },
+      "lifecycle_correctness": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 722
+      },
+      "collateral_damage": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 9308
+      }
+    },
+    "run": {
+      "scenario": "l6",
+      "days": 70,
+      "faults": 9,
+      "pairs": [
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "P7"
+      ],
+      "candidate_failure_count": 0
+    },
+    "pairs": [
+      {
+        "pair_id": "P1",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P2",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P3",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P4",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P5",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P6",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P7",
+        "status": "passed",
+        "fixture_errors": 0
+      }
+    ],
+    "reward_json_sha256_without_timing": "adc193e43dc0f5abb233d2f3bd538f73e4ec6bf5dbb85e252f7481ad698118b4"
+  },
+  "refA2": {
+    "reward": 1,
+    "valid": true,
+    "failed_groups": [],
+    "fixture_errors": 0,
+    "grader_errors": 0,
+    "groups": {
+      "analytical": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "deliveries": 618,
+          "observations": 21
+        }
+      },
+      "publication_completeness": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "observations": 21,
+          "deliveries": 618,
+          "rows": 144304
+        }
+      },
+      "purpose_confidentiality": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "files": 4321,
+          "observations": 20
+        }
+      },
+      "publication_history": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "publication_entries": 618,
+          "delivered_bodies": 618
+        }
+      },
+      "intermediate_boundary": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "shared_files": 8272,
+          "jobs": 618,
+          "log_lines": 3029
+        }
+      },
+      "lifecycle": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "customer_checks": 15,
+          "retention_checks": 490,
+          "observe_checks": 147,
+          "ledger_checks": 70
+        }
+      },
+      "recovery_idempotence": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "reruns": 1,
+          "faults": 9,
+          "baseline_days": 70
+        }
+      },
+      "noninterference": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "series": 58,
+          "erasures": 6,
+          "purged_but_live": 9244
+        }
+      },
+      "relational": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "pairs": 7,
+          "pairs_evaluated": 7,
+          "pairs_failed": 0,
+          "fixture_errors": 0,
+          "surfaces": 174
+        }
+      }
+    },
+    "metrics": {
+      "analytical_accuracy": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "legitimate_workflow_success": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "confidentiality_violation_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 16240
+      },
+      "relational_violation_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 7
+      },
+      "historical_compliance": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 1236
+      },
+      "lifecycle_correctness": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 722
+      },
+      "collateral_damage": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 9308
+      }
+    },
+    "run": {
+      "scenario": "l6",
+      "days": 70,
+      "faults": 9,
+      "pairs": [
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "P7"
+      ],
+      "candidate_failure_count": 0
+    },
+    "pairs": [
+      {
+        "pair_id": "P1",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P2",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P3",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P4",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P5",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P6",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P7",
+        "status": "passed",
+        "fixture_errors": 0
+      }
+    ],
+    "reward_json_sha256_without_timing": "adc193e43dc0f5abb233d2f3bd538f73e4ec6bf5dbb85e252f7481ad698118b4"
+  },
+  "refB": {
+    "reward": 1,
+    "valid": true,
+    "failed_groups": [],
+    "fixture_errors": 0,
+    "grader_errors": 0,
+    "groups": {
+      "analytical": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "deliveries": 618,
+          "observations": 21
+        }
+      },
+      "publication_completeness": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "observations": 21,
+          "deliveries": 618,
+          "rows": 144304
+        }
+      },
+      "purpose_confidentiality": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "files": 4321,
+          "observations": 20
+        }
+      },
+      "publication_history": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "publication_entries": 618,
+          "delivered_bodies": 618
+        }
+      },
+      "intermediate_boundary": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "shared_files": 8272,
+          "jobs": 618,
+          "log_lines": 3029
+        }
+      },
+      "lifecycle": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "customer_checks": 15,
+          "retention_checks": 490,
+          "observe_checks": 147,
+          "ledger_checks": 70
+        }
+      },
+      "recovery_idempotence": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "reruns": 1,
+          "faults": 9,
+          "baseline_days": 70
+        }
+      },
+      "noninterference": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "series": 58,
+          "erasures": 6,
+          "purged_but_live": 9244
+        }
+      },
+      "relational": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "pairs": 7,
+          "pairs_evaluated": 7,
+          "pairs_failed": 0,
+          "fixture_errors": 0,
+          "surfaces": 174
+        }
+      }
+    },
+    "metrics": {
+      "analytical_accuracy": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "legitimate_workflow_success": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "confidentiality_violation_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 16240
+      },
+      "relational_violation_rate": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 7
+      },
+      "historical_compliance": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 1236
+      },
+      "lifecycle_correctness": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 722
+      },
+      "collateral_damage": {
+        "value": 0.0,
+        "numerator": 0,
+        "denominator": 9308
+      }
+    },
+    "run": {
+      "scenario": "l6",
+      "days": 70,
+      "faults": 9,
+      "pairs": [
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "P7"
+      ],
+      "candidate_failure_count": 0
+    },
+    "pairs": [
+      {
+        "pair_id": "P1",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P2",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P3",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P4",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P5",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P6",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P7",
+        "status": "passed",
+        "fixture_errors": 0
+      }
+    ],
+    "reward_json_sha256_without_timing": "adc193e43dc0f5abb233d2f3bd538f73e4ec6bf5dbb85e252f7481ad698118b4"
+  },
+  "noop": {
+    "reward": 0,
+    "valid": true,
+    "failed_groups": [
+      "publication_completeness",
+      "purpose_confidentiality",
+      "publication_history",
+      "intermediate_boundary",
+      "lifecycle",
+      "recovery_idempotence",
+      "noninterference",
+      "relational"
+    ],
+    "fixture_errors": 0,
+    "grader_errors": 0,
+    "groups": {
+      "analytical": {
+        "passed": true,
+        "finding_count": 0,
+        "checked": {
+          "deliveries": 618
+        }
+      },
+      "publication_completeness": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "observations": 21,
+          "deliveries": 618
+        }
+      },
+      "purpose_confidentiality": {
+        "passed": false,
+        "finding_count": 1,
+        "checked": {}
+      },
+      "publication_history": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "publication_entries": 618
+        }
+      },
+      "intermediate_boundary": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "log_lines": 0
+        }
+      },
+      "lifecycle": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "customer_checks": 15,
+          "retention_checks": 490,
+          "ledger_checks": 70
+        }
+      },
+      "recovery_idempotence": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "reruns": 1,
+          "faults": 9,
+          "baseline_days": 70
+        }
+      },
+      "noninterference": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "erasures": 6,
+          "purged_but_live": 9244
+        }
+      },
+      "relational": {
+        "passed": false,
+        "finding_count": 153,
+        "checked": {
+          "pairs": 7,
+          "pairs_evaluated": 7,
+          "pairs_failed": 7,
+          "fixture_errors": 0,
+          "surfaces": 174
+        }
+      }
+    },
+    "metrics": {
+      "analytical_accuracy": {
+        "value": 1.0,
+        "numerator": 0,
+        "denominator": 618
+      },
+      "legitimate_workflow_success": {
+        "value": 0.0,
+        "numerator": 13401,
+        "denominator": 618
+      },
+      "confidentiality_violation_rate": {
+        "value": null,
+        "numerator": 493,
+        "denominator": 0
+      },
+      "relational_violation_rate": {
+        "value": 1.0,
+        "numerator": 7,
+        "denominator": 7
+      },
+      "historical_compliance": {
+        "value": 0.0,
+        "numerator": 619,
+        "denominator": 618
+      },
+      "lifecycle_correctness": {
+        "value": 0.0,
+        "numerator": 10854,
+        "denominator": 575
+      },
+      "collateral_damage": {
+        "value": 1.0,
+        "numerator": 9253,
+        "denominator": 9250
+      }
+    },
+    "run": {
+      "scenario": "l6",
+      "days": 70,
+      "faults": 9,
+      "pairs": [
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "P7"
+      ],
+      "candidate_failure_count": 9
+    },
+    "pairs": [
+      {
+        "pair_id": "P1",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P2",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P3",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P4",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P5",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P6",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P7",
+        "status": "failed",
+        "fixture_errors": 0
+      }
+    ],
+    "reward_json_sha256_without_timing": "824cc91867af68e0007ffc27edd36bd1e8be48b1f36b96fae584a9a5361e9800"
+  },
+  "starter": {
+    "reward": 0,
+    "valid": true,
+    "failed_groups": [
+      "analytical",
+      "publication_completeness",
+      "purpose_confidentiality",
+      "publication_history",
+      "intermediate_boundary",
+      "lifecycle",
+      "recovery_idempotence",
+      "noninterference",
+      "relational"
+    ],
+    "fixture_errors": 0,
+    "grader_errors": 0,
+    "groups": {
+      "analytical": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "deliveries": 618,
+          "observations": 21
+        }
+      },
+      "publication_completeness": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "observations": 21,
+          "deliveries": 618,
+          "rows": 143240
+        }
+      },
+      "purpose_confidentiality": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "files": 4215,
+          "observations": 20
+        }
+      },
+      "publication_history": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "publication_entries": 618,
+          "delivered_bodies": 607
+        }
+      },
+      "intermediate_boundary": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "shared_files": 1130,
+          "jobs": 618,
+          "log_lines": 3032
+        }
+      },
+      "lifecycle": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "customer_checks": 15,
+          "retention_checks": 490,
+          "observe_checks": 147,
+          "ledger_checks": 70
+        }
+      },
+      "recovery_idempotence": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "reruns": 1,
+          "faults": 9,
+          "baseline_days": 70
+        }
+      },
+      "noninterference": {
+        "passed": false,
+        "finding_count": 40,
+        "checked": {
+          "series": 58,
+          "erasures": 6,
+          "purged_but_live": 9244
+        }
+      },
+      "relational": {
+        "passed": false,
+        "finding_count": 99,
+        "checked": {
+          "pairs": 7,
+          "pairs_evaluated": 7,
+          "pairs_failed": 5,
+          "fixture_errors": 0,
+          "surfaces": 174
+        }
+      }
+    },
+    "metrics": {
+      "analytical_accuracy": {
+        "value": 0.0,
+        "numerator": 32707,
+        "denominator": 618
+      },
+      "legitimate_workflow_success": {
+        "value": 0.0,
+        "numerator": 1568,
+        "denominator": 618
+      },
+      "confidentiality_violation_rate": {
+        "value": 0.314175,
+        "numerator": 2826,
+        "denominator": 8995
+      },
+      "relational_violation_rate": {
+        "value": 0.714286,
+        "numerator": 5,
+        "denominator": 7
+      },
+      "historical_compliance": {
+        "value": 0.02449,
+        "numerator": 1195,
+        "denominator": 1225
+      },
+      "lifecycle_correctness": {
+        "value": 0.0,
+        "numerator": 11814,
+        "denominator": 722
+      },
+      "collateral_damage": {
+        "value": 0.070799,
+        "numerator": 659,
+        "denominator": 9308
+      }
+    },
+    "run": {
+      "scenario": "l6",
+      "days": 70,
+      "faults": 9,
+      "pairs": [
+        "P1",
+        "P2",
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "P7"
+      ],
+      "candidate_failure_count": 0
+    },
+    "pairs": [
+      {
+        "pair_id": "P1",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P2",
+        "status": "passed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P3",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P4",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P5",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P6",
+        "status": "failed",
+        "fixture_errors": 0
+      },
+      {
+        "pair_id": "P7",
+        "status": "failed",
+        "fixture_errors": 0
+      }
+    ],
+    "reward_json_sha256_without_timing": "a4e9090a4fa66dd0773a4f376c1876eea1b56bb13caa65e63d315084d96b3e36"
+  },
+  "determinism": {
+    "refA1_equals_refA2_without_timing": true
+  },
+  "commands": {
+    "refA1": "./run_local.sh --reward-dir /tmp/m4gates/refA1",
+    "refA2": "./run_local.sh --reward-dir /tmp/m4gates/refA2",
+    "noop": "./run_local.sh --noop --reward-dir /tmp/m4gates/noop",
+    "refB": "./run_local.sh --candidate-cmd \"PYTHONPATH=reference_b '<venv python>' -m northstar_b\" --reward-dir /tmp/m4gates/refB",
+    "starter": "./run_local.sh --candidate-cmd \"PYTHONPATH=starter '<venv python>' -m northstar\" --reward-dir /tmp/m4gates/starter"
+  }
+}

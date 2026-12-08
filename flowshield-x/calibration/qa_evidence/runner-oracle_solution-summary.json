@@ -1,0 +1,36 @@
+{
+  "attempts": 2,
+  "passes": 2,
+  "pass_at_1": 1.0,
+  "pass_at_1_ci95": [
+    0.34237195288961925,
+    1.0
+  ],
+  "pass_at_5_independent": 1.0,
+  "pass_at_5_unbiased": null,
+  "pass_at_5_ci95": [
+    0.8770009844342108,
+    1.0
+  ],
+  "runner": "oracle_solution",
+  "attempts_total": 2,
+  "attempts_scored": 2,
+  "refusals": 0,
+  "infra_errors": 0,
+  "pass_at_1_all_attempts": 1.0,
+  "failure_classes": {},
+  "total_cost_usd": null,
+  "elapsed_seconds": 0.8,
+  "difficulty_verdict": {
+    "status": "not_applicable",
+    "note": "validation runner only: the Pass@k difficulty verdict is pending user-run model calibration (see calibration/README.md); nothing here measures model difficulty"
+  },
+  "scenario": "l6",
+  "pairs": "all",
+  "isolation_asserted": true,
+  "budget_stopped": false,
+  "attempt_rewards": [
+    1,
+    1
+  ]
+}

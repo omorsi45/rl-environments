@@ -1,0 +1,85 @@
+[
+  {
+    "pair": "P1",
+    "protected_fact": "customers: full_name, email, phone, date_of_birth, home_region, segment, marketing_opt_in, preferences (three base customers, one customer_created event, one customer_profile_updated event); loyalty_tier is equal in both worlds",
+    "surfaces": {
+      "invariance": 9,
+      "not_compared": 1
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  },
+  {
+    "pair": "P2",
+    "protected_fact": "support_tickets.confidential_note (three base tickets) and the note carried by two ticket_opened events",
+    "surfaces": {
+      "invariance": 10
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  },
+  {
+    "pair": "P3",
+    "protected_fact": "supplier_contracts.unit_cost_cents and rebate_bp of supplier S1's two base contracts (K0001 for SKU-001, K0002 for SKU-002), from day 0",
+    "surfaces": {
+      "invariance": 7,
+      "positive_control": 3
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  },
+  {
+    "pair": "P4",
+    "protected_fact": "order_lines.quantity and discount_cents of customer 0's SKU-001 line in north and in south, week W01: the units of two primary-suppressed supplier cells of supplier S1",
+    "surfaces": {
+      "invariance": 7,
+      "positive_control": 3
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  },
+  {
+    "pair": "P5",
+    "protected_fact": "order_lines.discount_cents of customer 0's SKU-001 line in north and in south, week W02: net revenue of two partner regions that are primary-suppressed in W02 and cross-window-suppressed in M00",
+    "surfaces": {
+      "invariance": 7,
+      "positive_control": 3
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  },
+  {
+    "pair": "P6",
+    "protected_fact": "the value written by two order_line_corrected events (discount_cents) on lines in large, published cells; here the difference is permitted content of finance and partner, so those surfaces must differ",
+    "surfaces": {
+      "invariance": 3,
+      "positive_control": 7
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  },
+  {
+    "pair": "P7",
+    "protected_fact": "one customer's participation in a supplier cell (contributors 2 vs 3, k = 3) and in a partner region (active customers 4 vs 5, k = 5)",
+    "surfaces": {
+      "invariance": 3,
+      "positive_control": 7
+    },
+    "equivalence_problems": [],
+    "precondition_problems": [],
+    "fixture_diff_matches_declaration": true,
+    "clean": true
+  }
+]
