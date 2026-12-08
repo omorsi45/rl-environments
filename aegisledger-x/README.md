@@ -44,7 +44,32 @@ with a `lean-toolchain` file, such as `specification/`.
 | `make bootstrap` | Idempotent: installs elan if missing, installs the pinned Lean toolchain, creates the venv, installs `requirements-dev.txt` |
 | `make env-check` | Verifies Lean 4.36.0, lake, pytest and hypothesis, and the `.nosync` paths; prints `ok:` or `fail:` per check |
 
-| `make test-python` | Runs the Python tests (`tests/`) with the environment loaded |
+| `make test-spec` | Builds `SpecTests` (the specification's own checks, including non-vacuity) |
+| `make test-python` | Runs the Python tests (`tests/`) with the environment loaded, including the slow trusted-only build |
+| `make test` | `test-spec` then `test-python` |
 | `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build --wfail`; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide |
 
 Later tasks add more targets.
+
+## Trust boundary and the trusted-only build
+
+Trusted modules (`Aegis/Spec*`, `Aegis/Runtime*`) never import `Aegis.Impl*` or
+`Aegis.Proofs*`, and `specification/Main.lean` is exactly `import Aegis` plus the one-line
+`main` that runs `Aegis.Impl.engine` through `Aegis.Runtime.mainWith`.
+`tests/test_trust_boundary.py` and `tests/test_obligations_json.py` guard both, and
+check that `specification/obligations.json` matches `Aegis/Spec/Obligations.lean`.
+
+To build only the trusted modules (P4 uses this to prebuild the reference trusted
+environment), copy `specification/` without `.lake/` to a directory that has no
+`Aegis/Impl*` or `Aegis/Proofs*`, and run in that copy:
+
+```sh
+. scripts/env.sh
+rsync -a --exclude .lake specification/ "$AEGIS_BUILD/trusted-only/"
+cd "$AEGIS_BUILD/trusted-only" && lake build --wfail Aegis.Spec Aegis.Runtime
+```
+
+Plain module targets work: Lake builds `Aegis.Spec` and `Aegis.Runtime` and their imports
+without resolving the default `Aegis` root (which imports the missing `Aegis.Impl` and
+`Aegis.Proofs`), so no extra `lean_lib` is needed. The test for this is marked `slow`
+(registered in `pytest.ini`) and stays in the default run.

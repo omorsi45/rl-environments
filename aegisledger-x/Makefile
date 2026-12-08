@@ -1,4 +1,4 @@
-.PHONY: env-check bootstrap test-spec test-python build
+.PHONY: env-check bootstrap test-spec test-python test build
 
 # Later tasks add targets here.
 
@@ -13,6 +13,8 @@ bootstrap:
 
 test-python:
 	. scripts/env.sh && python -m pytest tests -q
+
+test: test-spec test-python
 
 # Usage: make build SOL=<solution dir>
 build:
