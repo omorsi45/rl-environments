@@ -91,6 +91,9 @@ def Event.isCrash : Event → Bool
   | _ => false
 
 def NoCrash (h : List Event) : Prop := h.all (fun e => !e.isCrash) = true
+
+instance (h : List Event) : Decidable (NoCrash h) := by
+  unfold NoCrash; infer_instance
 def crashCount (h : List Event) : Nat := (h.filter Event.isCrash).length
 
 def Admissible (a : Abs) : Entry → Prop

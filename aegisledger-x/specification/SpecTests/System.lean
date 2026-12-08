@@ -43,8 +43,6 @@ def wRec : World counterEngine := ⟨d1, none⟩
 #guard ((wRec.event (.crash (.read 0) 0 true)).2.disk 1) == [.ok (.pin 3)]
 
 -- Empty history, no-crash predicate, crash counting.
--- NoCrash has no Decidable instance in the frozen spec, so the test supplies its own.
-instance (h : List Event) : Decidable (NoCrash h) := by unfold NoCrash; infer_instance
 #guard resps counterEngine [] == []
 #guard decide (NoCrash [.restart])
 #guard !decide (NoCrash [.crash (.read 0) 0 false])
