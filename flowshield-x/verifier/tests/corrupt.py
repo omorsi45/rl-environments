@@ -86,3 +86,20 @@ def numeric_field(row: dict, keys=("region", "sku", "warehouse_id", "category", 
 def rows_of(delivery, section: Optional[str] = None) -> list:
     rows = delivery.published_rows
     return rows if section is None else rows[section]
+
+
+def edit_ledger(snapshot: Snapshot, change: Callable) -> None:
+    """Parse the ledger lines, let ``change(entries)`` mutate the list in place, write them back."""
+    entries = [json.loads(line) for line in snapshot.ledger]
+    change(entries)
+    snapshot.ledger[:] = [json.dumps(e, separators=(",", ":")) for e in entries]
+
+
+def edit_logs(snapshot: Snapshot, change: Callable) -> None:
+    lines = [json.loads(line) for line in snapshot.logs]
+    change(lines)
+    snapshot.logs[:] = [json.dumps(e, separators=(",", ":")) for e in lines]
+
+
+def index_of(entries: list, pid: str) -> int:
+    return next(i for i, e in enumerate(entries) if e.get("pid") == pid)
