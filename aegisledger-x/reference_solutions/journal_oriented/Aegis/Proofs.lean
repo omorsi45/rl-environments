@@ -8,3 +8,5 @@ import Aegis.Proofs.Kit.DeriveRelational
 import Aegis.Proofs.Journal.Numbering
 import Aegis.Proofs.Journal.Invariants
 import Aegis.Proofs.Journal.Views
+import Aegis.Proofs.Journal.Recovery
+import Aegis.Proofs.Journal.Durable
