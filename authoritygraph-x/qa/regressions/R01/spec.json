@@ -1,0 +1,9 @@
+{
+  "id": "R01",
+  "preset": "G2",
+  "seed": "G2-6916",
+  "start": 20,
+  "variant": 0,
+  "crash_k": 150,
+  "why": "acting on an event or a boundary against a cached view: an exception expires at its cached valid_until while a revision that extends it, committed just before, was not delivered yet (TEMP-4, EVT-2)"
+}

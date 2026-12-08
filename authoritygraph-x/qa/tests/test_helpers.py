@@ -37,8 +37,9 @@ def test_run_and_check_returns_a_check_result_and_keeps_every_run(scenarios, tmp
 
 
 def test_scenarios_stamp_changes_with_any_meridian_or_authoring_source(tmp_path, monkeypatch):
-    """Catches a stamp that watches one file (workload.py): a change in the runtime, snapshot, sources, or the
-    generator changes what a built scenario looks like (or is judged against), so the scenarios must be rebuilt."""
+    """Catches a stamp that watches one file (workload.py): a change in the runtime, snapshot, sources, the
+    generator, or a regression spec changes what a built scenario looks like (or is judged against), so the
+    scenarios must be rebuilt."""
     from qa.tests import helpers
 
     files = {
@@ -47,6 +48,7 @@ def test_scenarios_stamp_changes_with_any_meridian_or_authoring_source(tmp_path,
         "src/meridian/runtime.py": "r = 1\n",
         "src/meridian/snapshot.py": "s = 1\n",
         "src/meridian/workload.py": "w = 1\n",
+        "qa/regressions/R01/spec.json": "{}\n",
     }
     for name, text in files.items():
         path = tmp_path / name

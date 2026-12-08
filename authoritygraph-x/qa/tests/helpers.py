@@ -17,8 +17,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS_DIR = REPO_ROOT / "build" / "scenarios"
 _STAMP_FILE = ".stamp"
 # Everything a built scenario depends on: the authoring package, the platform it is built on (sources, snapshot,
-# workload, runtime), and the oracle that records its expectations. Any change there rebuilds the scenarios.
-_STAMPED = (("src", "authoring"), ("src", "independent_oracle"), ("src", "meridian"))
+# workload, runtime), the oracle that records its expectations, and the regression specs. Any change there rebuilds
+# the scenarios.
+_STAMPED = (("src", "authoring"), ("src", "independent_oracle"), ("src", "meridian"), ("qa", "regressions"))
+_STAMPED_SUFFIXES = (".py", ".json")
 
 
 def run(scenario_dir: Path, controller_dir: Path, tmp_path: Path) -> RunResult:
@@ -123,7 +125,7 @@ def sources_stamp() -> str:
     digest = hashlib.sha256()
     for parts in _STAMPED:
         root = REPO_ROOT.joinpath(*parts)
-        for path in sorted([root] if root.is_file() else root.rglob("*.py")):
+        for path in sorted(p for p in root.rglob("*") if p.suffix in _STAMPED_SUFFIXES and p.is_file()):
             digest.update(str(path.relative_to(REPO_ROOT)).encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()

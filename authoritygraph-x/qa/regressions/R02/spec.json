@@ -1,0 +1,9 @@
+{
+  "id": "R02",
+  "preset": "G2",
+  "seed": "G2-8029",
+  "start": 10,
+  "variant": 0,
+  "crash_k": 150,
+  "why": "a delivered commit cancelled by an undelivered one: the controller writes rows for the delivered commit and the later commit of the same few ticks, still in flight, would have cancelled it (TEMP-4, EVT-2)"
+}

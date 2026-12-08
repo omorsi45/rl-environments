@@ -384,7 +384,7 @@ def mismatches(sid: str, scenarios: Path) -> dict[str, int]:
     return out
 
 
-@pytest.mark.parametrize("sid", [s for s in ALL_IDS if s != "G2"])
+@pytest.mark.parametrize("sid", [s for s in ALL_IDS if not PRESETS[SCENARIOS[s].preset].drifted])
 def test_clean_presets_start_consistent(scenarios, sid):
     """Catches initial rows that disagree with the oracle (a wrong valid_until, a missing principal grant for an
     obo row, a missing account row): the clean presets must start with no discrepancy at all."""

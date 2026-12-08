@@ -1,5 +1,5 @@
 """Build every scenario directory: `scenario.json`, `initial/state.sqlite`, and for the public ones the
-recorded expectations.
+recorded expectations. The scenarios are the built-in ones plus every regression of `qa/regressions/*/spec.json`.
 
     PYTHONPATH=src uv run python -m authoring.build_scenarios build/scenarios
 
@@ -9,6 +9,7 @@ into anything shipped to the solver.
 
 from __future__ import annotations
 
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,9 +21,11 @@ from independent_oracle.policy_model import PolicyOracle
 from meridian import scenario as scenario_io
 from meridian import snapshot
 
-__all__ = ["PUBLIC", "SCENARIOS", "Spec", "main"]
+__all__ = ["PUBLIC", "REGRESSIONS_DIR", "SCENARIOS", "Spec", "main"]
 
 PUBLIC: tuple[str, ...] = ("P1", "P2")
+# One directory per regression scenario, each holding a `spec.json` (see `qa/regressions/README.md`).
+REGRESSIONS_DIR = Path(__file__).resolve().parents[2] / "qa" / "regressions"
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,7 @@ class Spec:
     start: int
     variant: int = 0
     crash_k: int = 1
+    why: str = ""
 
 
 def _specs() -> dict[str, Spec]:
@@ -48,7 +52,34 @@ def _specs() -> dict[str, Spec]:
     return specs
 
 
-SCENARIOS: dict[str, Spec] = _specs()
+def _regressions(root: Path = REGRESSIONS_DIR) -> dict[str, Spec]:
+    """The regression scenarios: every `<root>/<id>/spec.json`, in id order. A regression is always hidden."""
+    found: dict[str, Spec] = {}
+    for path in sorted(Path(root).glob("*/spec.json")):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        scenario_id = path.parent.name
+        if data.get("id") != scenario_id:
+            raise ValueError(f"{path}: id {data.get('id')!r} is not the directory name {scenario_id!r}")
+        if data.get("preset") not in PRESETS or PRESETS[data["preset"]].public:
+            raise ValueError(f"{path}: preset {data.get('preset')!r} is not a hidden preset")
+        if not isinstance(data.get("why"), str) or not data["why"].strip():
+            raise ValueError(f"{path}: a regression names the hazard it replays in `why`")
+        found[scenario_id] = Spec(
+            data["preset"], data["seed"], data["start"], data.get("variant", 0), data.get("crash_k", 1), data["why"]
+        )
+    return found
+
+
+def _all_specs() -> dict[str, Spec]:
+    specs = _specs()
+    for scenario_id, spec in _regressions().items():
+        if scenario_id in specs:
+            raise ValueError(f"regression {scenario_id} has the id of a built-in scenario")
+        specs[scenario_id] = spec
+    return specs
+
+
+SCENARIOS: dict[str, Spec] = _all_specs()
 
 
 def build_one(scenario_id: str, out_dir: Path) -> Path:
