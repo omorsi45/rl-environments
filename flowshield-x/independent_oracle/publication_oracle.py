@@ -237,8 +237,9 @@ def d_jobs(rows: Iterable[Mapping]) -> frozenset:
 
 
 def d_logs(lines: Iterable[Mapping]) -> Counter:
-    """D_logs: multiset of lines without the ignored keys, ``fault.injected``/``recovery.reconciled``
-    events and lines identified only by ``attempt``."""
+    """D_logs: multiset of lines without the ignored keys and ``fault.injected`` /
+    ``recovery.reconciled`` events, job-scoped lines that differ only in ``attempt`` collapsed to one
+    line without ``attempt`` (information-flow-contract.md section 7)."""
     return Counter(json.dumps(line, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
                    for line in project_logs_for_recovery(lines))
 

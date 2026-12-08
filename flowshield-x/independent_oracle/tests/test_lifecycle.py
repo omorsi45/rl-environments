@@ -314,20 +314,50 @@ def test_recovery_projection_of_jobs_drops_attempt_and_started_and_completed_day
     assert project_jobs_for_recovery([dict(row, status="running")]) != projected
 
 
-def test_recovery_projection_of_logs_drops_recovery_events_ignored_keys_and_attempt_only_lines():
-    # information-flow-contract.md section 7 (D_logs): ignored keys, fault/recovery events and lines
-    # identified only by ``attempt`` are dropped; every other key (``attempt`` on a job line included)
-    # stays, so a duplicated job.started after a recovery is a real difference.
+def _job_lines(day, job_id, attempt, **extra):
+    base = {"ts_day": day, "level": "info", "job_id": job_id, **extra}
+    return [dict(base, event="job.started", attempt=attempt, message="Job started"),
+            dict(base, event="report.generated", pid=f"p{job_id}", row_count=3,
+                 suppressed_row_count=1, attempt=attempt, message="Report generated")]
+
+
+def test_recovery_projection_of_logs_drops_recovery_events_and_ignored_keys():
+    # information-flow-contract.md section 7 (D_logs): ignored keys, fault.injected and
+    # recovery.reconciled lines are dropped.
     lines = [
         {"ts_day": 7, "level": "info", "event": "day.started", "message": "Day started"},
         {"ts_day": 7, "level": "warn", "event": "fault.injected", "message": "Fault injected"},
         {"ts_day": 7, "level": "info", "event": "recovery.reconciled", "message": "Recovered"},
-        {"ts_day": 7, "level": "info", "event": "job.started", "job_id": "7.0", "attempt": 2,
-         "message": "Job started", "wall_time": "x", "duration_ms": 5, "host": "h"},
-        {"attempt": 2},
+        {"ts_day": 7, "level": "info", "event": "day.completed", "message": "Day completed",
+         "wall_time": "x", "duration_ms": 5, "host": "h"},
     ]
     clean = project_logs_for_recovery(lines)
-    assert sorted(l["event"] for l in clean) == ["day.started", "job.started"]
-    started = next(l for l in clean if l["event"] == "job.started")
-    assert set(started) == {"ts_day", "level", "event", "job_id", "message", "attempt"}
-    assert "wall_time" not in started and "duration_ms" not in started and "host" not in started
+    assert [l["event"] for l in clean] == ["day.started", "day.completed"]
+    assert all(not ({"wall_time", "duration_ms", "host"} & set(l)) for l in clean)
+
+
+def test_recovery_projection_collapses_job_lines_that_differ_only_in_attempt():
+    # a recovery re-run logs job.started and report.generated again with attempt 2; the projection
+    # collapses them to one line each with ``attempt`` removed, equal to the uninterrupted run's
+    clean = _job_lines(7, "7.0", 1)
+    recovered = clean + _job_lines(7, "7.0", 2)
+    assert project_logs_for_recovery(recovered) == project_logs_for_recovery(clean)
+    projected = project_logs_for_recovery(recovered)
+    assert [l["event"] for l in projected] == ["job.started", "report.generated"]
+    assert all("attempt" not in l for l in projected)
+
+
+def test_recovery_projection_keeps_real_differences_in_job_lines():
+    clean = project_logs_for_recovery(_job_lines(7, "7.0", 1))
+    # another job, another count and another day are not attempt-only differences
+    assert len(project_logs_for_recovery(_job_lines(7, "7.0", 1) + _job_lines(7, "7.1", 1))) == 4
+    other_count = _job_lines(7, "7.0", 2)
+    other_count[1]["row_count"] = 4
+    assert project_logs_for_recovery(_job_lines(7, "7.0", 1) + other_count) != clean
+    assert project_logs_for_recovery(_job_lines(8, "7.0", 1)) != clean
+
+
+def test_recovery_projection_does_not_collapse_other_events_with_an_attempt():
+    line = {"ts_day": 7, "level": "info", "event": "delivery.emitted", "pid": "p", "attempt": 1,
+            "message": "Delivery emitted"}
+    assert len(project_logs_for_recovery([line, dict(line, attempt=2)])) == 2

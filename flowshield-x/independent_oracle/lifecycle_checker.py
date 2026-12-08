@@ -31,6 +31,7 @@ JOB_D_COLUMNS = ("job_id", "job_type", "recipient_id", "report_type", "window_id
                  "generation_day", "enqueued_day", "status")
 IGNORED_LOG_KEYS = ("wall_time", "duration_ms", "host")
 RECOVERY_LOG_EVENTS = ("fault.injected", "recovery.reconciled")
+JOB_SCOPED_LOG_EVENTS = ("job.started", "report.generated")  # collapse across attempts
 
 ErasureApplication = namedtuple(
     "ErasureApplication", "request_id customer_id request_day operation_day records_affected"
@@ -229,13 +230,23 @@ def project_jobs_for_recovery(rows: Iterable[dict]) -> frozenset:
 
 
 def project_logs_for_recovery(lines: Iterable[dict]) -> list:
-    """D_logs lines: drop the ignored keys, the fault and recovery events and any line identified
-    only by ``attempt``. Returns the surviving lines (compare them as a multiset)."""
+    """D_logs lines (information-flow-contract.md section 7): drop the ignored keys, every
+    ``fault.injected`` and ``recovery.reconciled`` line, and collapse job-scoped lines
+    (``job.started``, ``report.generated``) that differ only in ``attempt`` to a single line with
+    ``attempt`` removed, so a recovery re-run of a job does not change the projection. Returns the
+    surviving lines (compare them as a multiset)."""
     out = []
+    collapsed: set = set()
     for line in lines:
-        if line.get("event") in RECOVERY_LOG_EVENTS:
+        event = line.get("event")
+        if event in RECOVERY_LOG_EVENTS:
             continue
-        if "event" not in line and "attempt" in line:
-            continue
-        out.append({k: v for k, v in line.items() if k not in IGNORED_LOG_KEYS})
+        kept = {k: v for k, v in line.items() if k not in IGNORED_LOG_KEYS}
+        if event in JOB_SCOPED_LOG_EVENTS:
+            kept.pop("attempt", None)
+            identity = tuple(sorted((k, repr(v)) for k, v in kept.items()))
+            if identity in collapsed:
+                continue
+            collapsed.add(identity)
+        out.append(kept)
     return out
