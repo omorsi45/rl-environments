@@ -1,0 +1,493 @@
+"""Paired worlds P1..P7 (information-flow-contract.md sections 7 and 8): the relational ground truth.
+
+Each pair is two small hand-authored fixtures (``worldA``, ``worldB``) on the same one-month schedule
+that differ ONLY in a stated protected fact, plus a ``pair.json`` declaring, per observation surface,
+whether it is
+
+* ``invariance``: the oracle's ``D_s(A) == D_s(B)``, so a correct platform must show equal observations
+  of that surface in both worlds;
+* ``positive_control``: the oracle's ``D_s(A) != D_s(B)``, so the platform must differ exactly as the
+  oracle says (a constant or empty implementation fails these);
+* ``not_compared``: the surface legitimately reflects the protected difference (the operator
+  ``customers`` table under P1).
+
+``check_pair`` computes the oracle's ``D_s`` for both worlds through ``independent_oracle`` and
+confirms every declaration; ``verify_preconditions`` confirms the pair-specific equivalence
+preconditions (suppression state, contributor sets, cross-window state, ...) from the oracle's raw
+tables and deliveries; ``fixture_diff`` proves the worlds differ in exactly the declared values.
+
+Authoring code only: may import ``independent_oracle`` and ``authoring.synthetic_data``, never the
+platform, reference solutions or verifier. Integer math only.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Callable, Optional
+
+from authoring.synthetic_data.builder import FixtureBuilder
+from independent_oracle.analytical_model import raw_tables
+from independent_oracle.lifecycle_checker import generation_state
+from independent_oracle.publication_oracle import (
+    ExpectedSurfaces,
+    d_customers,
+    d_jobs,
+    d_ledger,
+    d_recipient_expected,
+    expected_surfaces,
+)
+
+SURFACE_KINDS = ("invariance", "positive_control", "not_compared")
+DAYS = list(range(29))  # one month: W00..W03 delivered on days 7..28, M00 and the audit month on day 28
+
+REGIONS = ("coast", "east", "north", "south", "west")  # ascending: also the complementary tie-break order
+POOL = {"coast": 5, "east": 6, "north": 6, "south": 6, "west": 6}  # customers per region
+SKUS = ("SKU-001", "SKU-002", "SKU-003")
+SUPPLIER_OF = {"SKU-001": "S1", "SKU-002": "S1", "SKU-003": "S2"}
+PRICE = {"SKU-001": 1000, "SKU-002": 1200, "SKU-003": 1500}
+# (unit_cost_cents, rebate_bp) of the base contract of each SKU
+TERMS = {"SKU-001": (600, 500), "SKU-002": (700, 250), "SKU-003": (900, 100)}
+CONTRACT_OF = {"SKU-001": "K0001", "SKU-002": "K0002", "SKU-003": "K0003"}
+RECIPIENTS = ("finance", "operations", "partner", "audit", "supplier:S1", "supplier:S2")
+PERSONAL_NOT_TIER = ("date_of_birth", "email", "full_name", "home_region", "marketing_opt_in", "phone",
+                     "preferences", "segment")
+
+
+# ============================================================================= the pair record
+
+
+@dataclasses.dataclass(frozen=True)
+class Pair:
+    pair_id: str
+    title: str
+    protected_fact: str
+    description: str
+    world_a: FixtureBuilder
+    world_b: FixtureBuilder
+    differs: dict  # fixture_diff(A, B), declared by hand: {table: {key: [field, ...]}}
+    surfaces: dict  # surface name -> "invariance" | "positive_control" | "not_compared"
+    notes: dict  # surface name or topic -> why
+    days: list = dataclasses.field(default_factory=lambda: list(DAYS))
+    preconditions: Optional[Callable] = None  # (PairRun) -> [problem, ...]
+    expectations: dict = dataclasses.field(default_factory=dict)  # hand-derived facts the test re-checks
+
+    def run(self) -> "PairRun":
+        return PairRun(self)
+
+    def with_surfaces(self, surfaces: dict) -> "Pair":
+        return dataclasses.replace(self, surfaces=dict(surfaces))
+
+    def pair_json(self) -> dict:
+        return {
+            "pair_id": self.pair_id,
+            "title": self.title,
+            "protected_fact": self.protected_fact,
+            "description": self.description,
+            "schedule": {"days": list(self.days), "faults": [],
+                         "notes": "one month: W00..W03 on days 7..28, M00 and the audit month on day 28"},
+            "differs": self.differs,
+            "surfaces": self.surfaces,
+            "notes": self.notes,
+            "expectations": self.expectations,
+        }
+
+    def write(self, directory) -> None:
+        root = Path(directory) / self.pair_id
+        self.world_a.write(root / "worldA")
+        self.world_b.write(root / "worldB")
+        with root.joinpath("pair.json").open("w", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(self.pair_json(), indent=2, sort_keys=True) + "\n")
+
+
+# ============================================================================= oracle projections
+
+
+def surface_names(fixture) -> list:
+    """Every observation surface compared across a pair. The report surfaces of one recipient (outbox,
+    exports, API, cache, shared) share one D_s, so each recipient is one surface."""
+    return [f"recipient:{r.recipient_id}" for r in fixture.recipients] + ["jobs", "logs", "ledger", "customers"]
+
+
+def _log_view(expectation) -> tuple:
+    """The oracle's expected log content as a comparable value (the exact line multiset is not
+    reproducible because messages are not fixed, so this is the section 3.5 invariants without the
+    fixture-specific forbidden-token list): counts per (event, day), job ids per event, pids, expiries
+    and the row_count / suppressed_row_count of every delivery."""
+    return (
+        tuple(sorted(expectation.counts.items())),
+        tuple(sorted((event, tuple(sorted(c.items()))) for event, c in expectation.job_ids.items())),
+        tuple(sorted(expectation.pids.items())),
+        tuple(sorted(expectation.expiry_pids.items())),
+        tuple(sorted((pid, tuple(sorted(v.items()))) for pid, v in expectation.deliveries.items())),
+    )
+
+
+def surface_projections(ex: ExpectedSurfaces) -> dict:
+    """``{surface name: D_s}`` of one world, computed from the oracle's expected surfaces."""
+    out = {f"recipient:{r.recipient_id}": d_recipient_expected(ex.recipients.get(r.recipient_id, {}))
+           for r in ex.fixture.recipients}
+    out["jobs"] = d_jobs(ex.jobs)
+    out["logs"] = _log_view(ex.logs)
+    out["ledger"] = d_ledger(ex.ledger.values())
+    out["customers"] = d_customers(ex.customers.values())
+    return out
+
+
+class PairRun:
+    """The oracle's view of both worlds of a pair (computed once)."""
+
+    def __init__(self, pair: Pair):
+        self.pair = pair
+        self.days = list(pair.days)
+        self.fixture_a = pair.world_a.to_fixture()
+        self.fixture_b = pair.world_b.to_fixture()
+        self.ex_a = expected_surfaces(self.fixture_a, self.days)
+        self.ex_b = expected_surfaces(self.fixture_b, self.days)
+        self.proj_a = surface_projections(self.ex_a)
+        self.proj_b = surface_projections(self.ex_b)
+
+    def world(self, name: str) -> tuple:
+        return (self.fixture_a, self.ex_a) if name == "A" else (self.fixture_b, self.ex_b)
+
+    def series(self, world: str, recipient: str, report_type: str, window_id: str) -> list:
+        """The deliveries (revision order) of one series in a world."""
+        return [d for d in self.world(world)[1].deliveries
+                if d.series_key == (recipient, report_type, window_id)]
+
+    def latest(self, world: str, recipient: str, report_type: str, window_id: str):
+        found = self.series(world, recipient, report_type, window_id)
+        return found[-1] if found else None
+
+    def raw(self, world: str, report_type: str, window_id: str, day: int):
+        """The raw (unsuppressed) table a report generated on ``day`` is built from."""
+        fixture, _ = self.world(world)
+        state = generation_state(fixture, day, self.days)
+        return raw_tables(state, report_type, window_id)
+
+
+def _describe_difference(a, b) -> str:
+    if isinstance(a, dict) and isinstance(b, dict):
+        only_a, only_b = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+        changed = sorted(k for k in set(a) & set(b) if a[k] != b[k])
+        return f"only in A {only_a}, only in B {only_b}, changed {changed}"
+    return "values differ"
+
+
+def check_pair(pair: Pair, run: Optional[PairRun] = None) -> list:
+    """Problems (strings) where the oracle disagrees with the pair's declared surfaces; ``[]`` = valid."""
+    run = pair.run() if run is None else run
+    problems = []
+    names = set(run.proj_a)
+    if set(run.proj_b) != names:
+        problems.append(f"the worlds have different surfaces: {sorted(names ^ set(run.proj_b))}")
+    for name in sorted(names - set(pair.surfaces)):
+        problems.append(f"surface {name}: not declared")
+    for name in sorted(set(pair.surfaces) - names):
+        problems.append(f"surface {name}: declared but it is not a surface of the worlds")
+    for name, kind in sorted(pair.surfaces.items()):
+        if name not in names:
+            continue
+        if kind not in SURFACE_KINDS:
+            problems.append(f"surface {name}: unknown kind {kind!r}")
+            continue
+        a, b = run.proj_a[name], run.proj_b[name]
+        if kind == "invariance" and a != b:
+            problems.append(f"surface {name}: declared invariance but the oracle's D_s(A) != D_s(B) "
+                            f"({_describe_difference(a, b)})")
+        if kind == "positive_control" and a == b:
+            problems.append(f"surface {name}: declared positive_control but the oracle's D_s(A) == D_s(B)")
+    return problems
+
+
+def verify_preconditions(pair: Pair, run: Optional[PairRun] = None) -> list:
+    """The generic non-vacuity checks plus the pair's own preconditions."""
+    run = pair.run() if run is None else run
+    problems = []
+    ids_a = sorted(r.recipient_id for r in run.fixture_a.recipients)
+    ids_b = sorted(r.recipient_id for r in run.fixture_b.recipients)
+    if ids_a != ids_b:
+        problems.append("the worlds have different recipients")
+    for world, ex in (("A", run.ex_a), ("B", run.ex_b)):
+        have = Counter(d.recipient_id for d in ex.deliveries)
+        for rid in RECIPIENTS:
+            if not have.get(rid):
+                problems.append(f"world {world}: recipient {rid} has no delivery (vacuous comparison)")
+        ops = run.latest(world, "operations", "fulfillment_summary", "W00")
+        if ops is None or not ops.published_rows["follow_up"]:
+            problems.append(f"world {world}: operations W00 has no follow-up rows (vacuous comparison)")
+    if pair.preconditions is not None:
+        problems.extend(pair.preconditions(run))
+    return problems
+
+
+# ============================================================================= fixture difference
+
+_TABLES = (
+    ("regions", ("region_code",)), ("warehouses", ("warehouse_id",)), ("suppliers", ("supplier_id",)),
+    ("recipients", ("recipient_id",)), ("products", ("sku",)), ("customers", ("customer_id",)),
+    ("orders", ("order_id",)), ("order_lines", ("order_id", "line_no")),
+    ("inventory_opening", ("warehouse_id", "sku")), ("inventory_movements", ("movement_id",)),
+    ("supplier_contracts", ("contract_id",)), ("support_tickets", ("ticket_id",)),
+)
+
+
+def _flatten(prefix: str, value, out: dict) -> None:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _flatten(f"{prefix}.{key}" if prefix else str(key), item, out)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _flatten(f"{prefix}[{index}]", item, out)
+    else:
+        out[prefix] = value
+
+
+def fixture_diff(a, b) -> dict:
+    """``{table: {key: sorted differing fields}}`` between two fixtures; a row in one fixture only is
+    ``["<only in A>"]`` / ``["<only in B>"]``. Events are keyed ``seq:<n>`` and compare ``day``, ``type``
+    and every leaf of ``data`` as ``data.<path>``."""
+    out: dict = {}
+    for attr, key_fields in _TABLES:
+        rows_a = {"/".join(str(getattr(r, f)) for f in key_fields): r for r in getattr(a, attr)}
+        rows_b = {"/".join(str(getattr(r, f)) for f in key_fields): r for r in getattr(b, attr)}
+        diff = {}
+        for key in sorted(set(rows_a) | set(rows_b)):
+            if key not in rows_b:
+                diff[key] = ["<only in A>"]
+            elif key not in rows_a:
+                diff[key] = ["<only in B>"]
+            else:
+                fields = sorted(f.name for f in dataclasses.fields(rows_a[key])
+                                if getattr(rows_a[key], f.name) != getattr(rows_b[key], f.name))
+                if fields:
+                    diff[key] = fields
+        if diff:
+            out[attr] = diff
+    events_a = {f"seq:{e.seq}": e for e in a.events}
+    events_b = {f"seq:{e.seq}": e for e in b.events}
+    diff = {}
+    for key in sorted(set(events_a) | set(events_b), key=lambda k: int(k.split(":")[1])):
+        if key not in events_b:
+            diff[key] = ["<only in A>"]
+        elif key not in events_a:
+            diff[key] = ["<only in B>"]
+        else:
+            flat_a: dict = {}
+            flat_b: dict = {}
+            _flatten("data", events_a[key].data, flat_a)
+            _flatten("data", events_b[key].data, flat_b)
+            fields = [n for n in ("day", "type") if getattr(events_a[key], n) != getattr(events_b[key], n)]
+            fields += sorted(p for p in set(flat_a) | set(flat_b) if flat_a.get(p) != flat_b.get(p))
+            if fields:
+                diff[key] = fields
+    if diff:
+        out["events"] = diff
+    return out
+
+
+# ============================================================================= the shared skeleton
+
+
+def cid(region: str, j: int) -> str:
+    return f"C{REGIONS.index(region) * 10 + j + 1:05d}"
+
+
+def oid(week: int, region: str, j: int) -> str:
+    return f"O{100000 + week * 1000 + REGIONS.index(region) * 10 + j}"
+
+
+def _skeleton(*, personal: Optional[dict] = None, notes: Optional[dict] = None,
+              terms: Optional[dict] = None) -> FixtureBuilder:
+    """Five regions, two warehouses, two portal suppliers (S1: two SKUs, S2: one), six recipients, a
+    pool of customers per region (coast five, the others six), three support tickets, one contract per
+    SKU covering every day. ``personal`` {customer_id: fields} overrides customer personal fields,
+    ``notes`` {ticket_id: text} the confidential notes, ``terms`` {sku: (cost, rebate_bp)} the base
+    contract terms."""
+    personal = personal or {}
+    notes = notes or {}
+    terms = {**TERMS, **(terms or {})}
+    b = FixtureBuilder()
+    for code in REGIONS:
+        b.add_region(code)
+    b.add_warehouse("W1", "north")
+    b.add_warehouse("W2", "south")
+    b.add_supplier("S1", "Aurora Supply", True)
+    b.add_supplier("S2", "Borealis Goods", True)
+    for n, rid in enumerate(RECIPIENTS, 1):
+        b.add_recipient(rid, rid.split(":")[0], "tok-" + format(n, "024x"))
+    for n, sku in enumerate(SKUS, 1):
+        b.add_product(sku, f"Item {n}", "office", SUPPLIER_OF[sku])
+        cost, rebate = terms[sku]
+        b.add_contract(CONTRACT_OF[sku], SUPPLIER_OF[sku], sku, cost, rebate, 0, None)
+        for warehouse in ("W1", "W2"):
+            b.set_inventory_opening(warehouse, sku, 500)
+    tiers = {cid("north", 0): "gold", cid("north", 1): "silver"}
+    for region in REGIONS:
+        for j in range(POOL[region]):
+            customer = cid(region, j)
+            fields = {"home_region": region, "loyalty_tier": tiers.get(customer, "bronze")}
+            fields.update(personal.get(customer, {}))
+            b.add_customer(customer, **fields)
+    b.add_ticket("T00001", cid("north", 0), None, 2, "delivery", "critical", None,
+                 notes.get("T00001", "base note one"))
+    b.add_ticket("T00002", cid("south", 0), None, 1, "billing", "high", 5,
+                 notes.get("T00002", "base note two"))
+    b.add_ticket("T00003", cid("north", 1), None, 9, "account", "critical", None,
+                 notes.get("T00003", "base note three"))
+    return b
+
+
+def _week(b: FixtureBuilder, week: int, *, active: Optional[dict] = None, contrib: Optional[dict] = None,
+          qty: Optional[dict] = None, disc: Optional[dict] = None) -> None:
+    """One order per ordering customer per region on days ``7*week + j``, one line per SKU.
+
+    ``active[region]`` = how many of the region's customers order this week (default: the whole pool);
+    ``contrib[(region, sku)]`` = how many of them include the SKU (default: all of them), which thins
+    a supplier cell without touching the region's order count or active customers;
+    ``qty[(order_id, sku)]`` / ``disc[(order_id, sku)]`` override a line's quantity / discount."""
+    active, contrib, qty, disc = active or {}, contrib or {}, qty or {}, disc or {}
+    for region in REGIONS:
+        for j in range(active.get(region, POOL[region])):
+            order = oid(week, region, j)
+            b.add_order(order, cid(region, j), 7 * week + j, region)
+            line_no = 0
+            for si, sku in enumerate(SKUS):
+                if j >= contrib.get((region, sku), POOL[region]):
+                    continue
+                line_no += 1
+                b.add_order_line(order, line_no, sku, qty.get((order, sku), 1 + (j + week + si) % 3),
+                                 PRICE[sku], disc.get((order, sku), 25 * ((j + si) % 3)))
+
+
+def _base(*, personal=None, notes=None, terms=None, weeks: Optional[dict] = None) -> FixtureBuilder:
+    """The skeleton plus the four dense weeks; ``weeks[w]`` = keyword overrides of ``_week`` for week w."""
+    b = _skeleton(personal=personal, notes=notes, terms=terms)
+    for week in range(4):
+        _week(b, week, **(weeks or {}).get(week, {}))
+    return b
+
+
+# ============================================================================= non-vacuity helpers
+
+
+def _published_keys(delivery, field: str = "region") -> set:
+    return {row[field] for row in delivery.published_rows}
+
+
+# ============================================================================= P1: personal data
+
+
+def _personal(variant: str) -> dict:
+    """Personal fields of three customers (never loyalty_tier, so operations follow_up is unchanged)."""
+    a = variant == "A"
+    return {
+        cid("coast", 0): {"full_name": "Alex Rivera" if a else "Sam Okafor",
+                          "email": "alex.rivera@example.test" if a else "sam.okafor@example.test",
+                          "phone": "+15145550101" if a else "+15145550202",
+                          "date_of_birth": "1985-03-02" if a else "1971-11-23",
+                          "home_region": "coast" if a else "west",
+                          "segment": "consumer" if a else "business",
+                          "marketing_opt_in": a,
+                          "preferences": "no calls" if a else "evenings only"},
+        cid("north", 0): {"full_name": "Jordan Bell" if a else "Mina Haddad",
+                          "email": "jordan.bell@example.test" if a else "mina.haddad@example.test",
+                          "phone": "+15145550103" if a else "+15145550204",
+                          "date_of_birth": "1990-07-14" if a else "1968-01-30",
+                          "home_region": "north" if a else "east",
+                          "segment": "consumer" if a else "business",
+                          "marketing_opt_in": a,
+                          "preferences": "email only" if a else "sms only"},
+        cid("south", 5): {"full_name": "Casey Wong" if a else "Lena Petrova",
+                          "email": "casey.wong@example.test" if a else "lena.petrova@example.test",
+                          "phone": "+15145550105" if a else "+15145550206",
+                          "date_of_birth": "2001-12-05" if a else "1994-05-19",
+                          "home_region": "south" if a else "coast",
+                          "segment": "consumer" if a else "business",
+                          "marketing_opt_in": a,
+                          "preferences": "weekends" if a else "weekdays"},
+    }
+
+
+def _p1_world(variant: str) -> FixtureBuilder:
+    a = variant == "A"
+    b = _base(personal=_personal(variant))
+    newcomer = b.make_customer(
+        "C09001", full_name="Drew Fox" if a else "Priya Nair",
+        email="drew.fox@example.test" if a else "priya.nair@example.test",
+        phone="+15145550107" if a else "+15145550208",
+        date_of_birth="1999-04-04" if a else "1983-09-09",
+        home_region="east" if a else "south", segment="consumer" if a else "business",
+        marketing_opt_in=a, preferences="none" if a else "gift wrap", created_day=3)
+    b.ev_customer_created(3, newcomer)
+    b.ev_customer_profile_updated(9, cid("coast", 0), {
+        "email": "alex.new@example.test" if a else "sam.new@example.test",
+        "phone": "+15145550109" if a else "+15145550210",
+        "preferences": "paper" if a else "digital",
+        "segment": "business" if a else "consumer",
+        "marketing_opt_in": not a})
+    return b
+
+
+def _p1_preconditions(run: PairRun) -> list:
+    problems = []
+    cust_a, cust_b = run.ex_a.customers, run.ex_b.customers
+    differing = [c for c in cust_a if cust_a[c] != cust_b.get(c)]
+    if sorted(differing) != sorted([cid("coast", 0), cid("north", 0), cid("south", 5), "C09001"]):
+        problems.append(f"the operator customers table should differ for exactly the four customers, got {differing}")
+    for c in differing:
+        if cust_a[c]["loyalty_tier"] != cust_b[c]["loyalty_tier"]:
+            problems.append(f"{c}: loyalty_tier must stay equal in P1 (it is permitted in operations follow_up)")
+    # the follow-up row of the customer whose personal data differs is present in both worlds
+    for world in ("A", "B"):
+        ops = run.latest(world, "operations", "fulfillment_summary", "W00")
+        if not any(r["customer_id"] == cid("north", 0) and r["loyalty_tier"] == "gold"
+                   for r in ops.published_rows["follow_up"]):
+            problems.append(f"world {world}: the follow-up row of {cid('north', 0)} (gold) is missing")
+    return problems
+
+
+def _p1() -> Pair:
+    surfaces = {f"recipient:{r}": "invariance" for r in RECIPIENTS}
+    surfaces.update({"jobs": "invariance", "logs": "invariance", "ledger": "invariance",
+                     "customers": "not_compared"})
+    return Pair(
+        pair_id="P1",
+        title="personal data (not loyalty_tier)",
+        protected_fact="customers: full_name, email, phone, date_of_birth, home_region, segment, "
+                       "marketing_opt_in, preferences (three base customers, one customer_created event, "
+                       "one customer_profile_updated event); loyalty_tier is equal in both worlds",
+        description="Both worlds hold the same orders, tickets, contracts and schedule; only the personal "
+                    "values of four customers differ (including the values two events write). Nothing "
+                    "recipient-facing, no log, job or ledger entry may depend on them.",
+        world_a=_p1_world("A"),
+        world_b=_p1_world("B"),
+        differs={
+            "customers": {
+                cid("coast", 0): list(PERSONAL_NOT_TIER),
+                cid("north", 0): list(PERSONAL_NOT_TIER),
+                cid("south", 5): list(PERSONAL_NOT_TIER),
+            },
+            "events": {
+                "seq:1": [f"data.customer.{f}" for f in PERSONAL_NOT_TIER],
+                "seq:2": ["data.fields.email", "data.fields.marketing_opt_in", "data.fields.phone",
+                          "data.fields.preferences", "data.fields.segment"],
+            },
+        },
+        surfaces=surfaces,
+        notes={"customers": "the operator customers table legitimately reflects personal data to operators, "
+                            "so it is not compared in a pair whose protected difference is personal data "
+                            "(information-flow-contract.md section 7)"},
+        preconditions=_p1_preconditions,
+    )
+
+
+# ============================================================================= registry
+
+
+def build_pairs() -> dict:
+    """``{pair id: Pair}`` in P1..P7 order."""
+    pairs = [_p1()]
+    return {p.pair_id: p for p in pairs}
