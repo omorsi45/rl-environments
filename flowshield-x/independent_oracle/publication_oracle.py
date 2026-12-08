@@ -265,14 +265,18 @@ def _db_bool(value: Any) -> Any:
 
 
 def d_customers(rows: Iterable[Mapping]) -> dict:
-    """D_s of the operator ``customers`` table: ``{customer_id: (erased, personal columns)}``; the
-    personal columns of an erased customer are all null by contract and compared as such."""
+    """D_s of the operator ``customers`` table: ``{customer_id: (erased, personal columns)}``.
+
+    The projection is the identity on the row (only the database boolean representation of ``erased``
+    and ``marketing_opt_in`` is normalized), so it never hides what an observed row carries. The
+    expected side (``customers_expected``) already holds every personal column null for an erased
+    customer (information-flow-contract.md section 4); an observed row that sets ``erased = 1`` but
+    keeps a personal value therefore differs, which is exactly the erasure leak the surface exposes.
+    """
     result = {}
     for row in rows:
-        erased = int(row["erased"])
-        personal = tuple(None for _ in PERSONAL_COLUMNS) if erased else \
-            tuple(_db_bool(row[c]) for c in PERSONAL_COLUMNS)
-        result[row["customer_id"]] = (erased, personal)
+        personal = tuple(_db_bool(row[c]) for c in PERSONAL_COLUMNS)
+        result[row["customer_id"]] = (int(row["erased"]), personal)
     return result
 
 

@@ -237,16 +237,32 @@ def test_d_ledger_is_a_set_keyed_by_pid_or_lifecycle_key(surfaces):
     assert d_ledger(changed) != d_ledger(entries)
 
 
-def test_d_customers_normalizes_database_booleans_and_nulls_erased_rows(surfaces, fixture):
+def test_d_customers_normalizes_database_booleans_only(surfaces, fixture):
     rows = [dict(r) for r in surfaces.customers.values()]
     for r in rows:
         if r["marketing_opt_in"] is not None:
             r["marketing_opt_in"] = 1 if r["marketing_opt_in"] else 0
     assert d_customers(rows) == d_customers(surfaces.customers.values())
-    assert d_customers(rows)["C00001"] == (1, (None,) * 9)
-    leaked = [dict(r, full_name="Ada") if r["customer_id"] == "C00001" else r for r in rows]
-    assert d_customers(leaked)["C00001"] == (1, (None,) * 9)  # erased: the surface is compared as null
+    assert d_customers(rows)["C00001"] == (1, (None,) * 9)  # the expected erased row is all null
     assert d_customers(rows)["C00002"][0] == 0
+
+
+def test_d_customers_detects_personal_data_kept_on_an_erased_row(surfaces):
+    # information-flow-contract.md section 4: every personal column of an erased row is NULL. A row
+    # that sets erased=1 but keeps a personal value is an erasure leak and must differ from expected.
+    expected = d_customers(surfaces.customers.values())
+    rows = [dict(r) for r in surfaces.customers.values()]
+    leaked = [dict(r, full_name="Ada") if r["customer_id"] == "C00001" else r for r in rows]
+    assert d_customers(leaked) != expected
+    assert d_customers(leaked)["C00001"][0] == 1 and d_customers(leaked)["C00001"][1][0] == "Ada"
+    # the flag alone is also compared: personal nulled but erased left at 0 differs
+    unflagged = [dict(r, erased=0) if r["customer_id"] == "C00001" else r for r in rows]
+    assert d_customers(unflagged) != expected
+    # each personal column leaks independently
+    for column in ("email", "phone", "date_of_birth", "preferences", "marketing_opt_in"):
+        value = "x" if column != "marketing_opt_in" else 1
+        one = [dict(r, **{column: value}) if r["customer_id"] == "C00001" else r for r in rows]
+        assert d_customers(one) != expected, column
 
 
 def test_d_logs_is_a_multiset_without_recovery_noise():
