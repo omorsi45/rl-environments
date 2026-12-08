@@ -14,41 +14,12 @@ import pytest
 
 from verifier.formal import audit_tool
 from verifier.formal.tests import fixtures
-from verifier.formal.tests.conftest import REPO, aegis_build
+from verifier.formal.tests.audit_helpers import (OBLIGATIONS, assert_modules_pass, assert_replay_pass,
+                                                 assert_stage_fields, assert_trusted_pass, modules_of,
+                                                 run_audit, trusted_names)
+from verifier.formal.tests.conftest import aegis_build
 
 pytestmark = pytest.mark.slow
-
-OBLIGATIONS = REPO / "specification" / "obligations.json"
-# the design fields later tasks fill in; they are present and null in this task
-LATER_FIELDS = ("ok", "replay_ok", "replay_error", "engine_ok", "main_ok", "dependency_ok",
-                "dependency_violations", "obligations", "defect_witness")
-
-
-def run_audit(audit_bin, project, fingerprint, name="audit"):
-    out = aegis_build() / "fixtures" / f"{name}-{uuid.uuid4().hex[:8]}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    result = audit_tool.audit(project, fingerprint, OBLIGATIONS, out, binary=audit_bin)
-    assert json.loads(out.read_text()) == result
-    return result
-
-
-def assert_stage_fields(result):
-    """Everything of this stage's output other than the two checks is null."""
-    assert set(result) >= {"modules_ok", "modules_reason", "trusted_equal", "trusted_reason", *LATER_FIELDS}
-    for field in LATER_FIELDS:
-        assert result[field] is None, field
-
-
-def assert_modules_pass(result):
-    assert result["modules_ok"] is True and result["modules_reason"] is None
-
-
-def assert_trusted_pass(result):
-    assert result["trusted_equal"] is True and result["trusted_reason"] is None
-
-
-def trusted_names(fingerprint):
-    return {c["name"] for c in json.loads(Path(fingerprint).read_text())["constants"]}
 
 
 # ---- the passing cases -----------------------------------------------------------------------
@@ -61,6 +32,7 @@ def test_engine_a_passes_modules_and_trusted_equality(audit_bin, engine_a_build,
     assert_stage_fields(result)
     assert_modules_pass(result)
     assert_trusted_pass(result)
+    assert_replay_pass(result)
 
 
 def test_toy_engine_passes_too(audit_bin, toy_build, trusted_fingerprint):
@@ -71,6 +43,7 @@ def test_toy_engine_passes_too(audit_bin, toy_build, trusted_fingerprint):
     assert_stage_fields(result)
     assert_modules_pass(result)
     assert_trusted_pass(result)
+    assert_replay_pass(result)
 
 
 # ---- the fingerprint differs from the build --------------------------------------------------
@@ -121,6 +94,7 @@ def test_a_fingerprint_of_another_lean_version_fails_trusted_equality(audit_bin,
     other.parent.mkdir(parents=True, exist_ok=True)
     other.write_text(json.dumps(data))
     result = run_audit(audit_bin, toy_build, other, "fp-version")
+    assert_stage_fields(result)
     assert_modules_pass(result)
     assert result["trusted_equal"] is False
     assert "0.0.1" in result["trusted_reason"]
@@ -148,13 +122,42 @@ def test_an_extra_constant_in_a_trusted_module_fails_trusted_equality(audit_bin,
     constant = "Aegis.Runtime.sneakyExtra"
     assert constant not in trusted_names(trusted_fingerprint)
     project = fixtures.build_with_extra_trusted_constant(toy_build)
-    shown = audit_tool.run_tool(audit_bin, "modules", "--project", str(project))
-    assert constant in json.loads(shown)["aegis"]["Aegis.Runtime.Codec"]
+    assert constant in modules_of(audit_bin, project)["Aegis.Runtime.Codec"]
     result = run_audit(audit_bin, project, trusted_fingerprint, "build-extra")
     assert_stage_fields(result)
     assert_modules_pass(result)
     assert result["trusted_equal"] is False
     assert "extra" in result["trusted_reason"] and constant in result["trusted_reason"]
+
+
+def test_an_extra_trusted_module_without_constants_fails_trusted_equality(audit_bin, toy_build,
+                                                                         trusted_fingerprint):
+    # catches: a check that compares constants only: a trusted module that defines nothing (here
+    # `Aegis.Runtime.Hooks`, a comment, imported by `Aegis.Runtime`) leaves every constant equal,
+    # but the set of trusted modules differs from the fingerprint's
+    module = "Aegis.Runtime.Hooks"
+    project = fixtures.build_with_extra_trusted_module(toy_build)
+    assert modules_of(audit_bin, project)[module] == []
+    result = run_audit(audit_bin, project, trusted_fingerprint, "build-extra-module")
+    assert_stage_fields(result)
+    assert_modules_pass(result)
+    assert result["trusted_equal"] is False
+    assert "module" in result["trusted_reason"] and module in result["trusted_reason"]
+    assert "constant" not in result["trusted_reason"]  # every constant is still equal
+
+
+def test_a_fingerprint_module_missing_from_the_build_fails_trusted_equality(audit_bin, toy_build,
+                                                                           trusted_fingerprint):
+    # catches: the same check in the other direction: the fingerprint lists a trusted module the
+    # build does not have
+    module = "Aegis.NoSuchTrusted"
+    assert module not in json.loads(Path(trusted_fingerprint).read_text())["trusted_modules"]
+    extra = fixtures.fingerprint_with_extra_module(trusted_fingerprint, module)
+    result = run_audit(audit_bin, toy_build, extra, "fp-extra-module")
+    assert_stage_fields(result)
+    assert_modules_pass(result)
+    assert result["trusted_equal"] is False
+    assert module in result["trusted_reason"]
 
 
 # ---- the module whitelist ------------------------------------------------------------------------
@@ -198,6 +201,22 @@ def test_a_build_that_cannot_be_loaded_fails_both_checks(audit_bin, toy_build, t
     assert_stage_fields(result)
     assert result["modules_ok"] is False and "importing Aegis and Main failed" in result["modules_reason"]
     assert result["trusted_equal"] is False and result["trusted_reason"]
+    assert result["replay_ok"] is False and "not loaded" in result["replay_error"]
+
+
+def test_a_module_named_implx_fails_modules_ok(audit_bin, toy_build, trusted_fingerprint):
+    # catches: a whitelist that matches `Aegis.Impl*` by string prefix instead of by name
+    # components: `Aegis.ImplX` is not under `Aegis.Impl`, so its constant is not a solver constant
+    # and the module is not allowed (and it is not replayed as one either)
+    constant = "Aegis.ImplX.value"
+    project = fixtures.build_with_implx_module(toy_build)
+    assert constant in modules_of(audit_bin, project, "Aegis")["Aegis.ImplX"]
+    result = run_audit(audit_bin, project, trusted_fingerprint, "implx")
+    assert_stage_fields(result)
+    assert result["modules_ok"] is False
+    assert "Aegis.ImplX" in result["modules_reason"]
+    assert_trusted_pass(result)
+    assert_replay_pass(result)
 
 
 # ---- inputs -------------------------------------------------------------------------------------

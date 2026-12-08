@@ -11,11 +11,12 @@ Commands:
 * `fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH [--sysroot DIR]`
 * `show [--sysroot DIR] --import MODULE NAME...` (unit-test helper: serialize named constants of a
   toolchain module)
-* `modules --project DIR [--sysroot DIR]` (unit-test helper: which imported `Aegis.*` module defines
-  which constants, by the environment header)
+* `modules --project DIR [--roots A,B] [--sysroot DIR]` (unit-test helper: which imported `Aegis.*`
+  module defines which constants, by the environment header; the roots default to `Aegis.Spec,Aegis.Runtime`)
 * `selftest` (serializer self-test: pairs of constants differing in one field)
 * `audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]` (loads the
-  built `Aegis` and `Main`, checks the module whitelist and the trusted equality, writes `audit.json`)
+  built `Aegis` and `Main`, checks the module whitelist, the trusted equality and the kernel replay
+  of the solver constants, writes `audit.json`)
 
 The sysroot is required: `--sysroot DIR` or else the `LEAN_SYSROOT` environment variable. There is
 no `lean --print-prefix` fallback.
@@ -26,7 +27,7 @@ open Lean AegisAudit
 def usage : String :=
   "usage: aegis-audit fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH [--sysroot DIR]\n" ++
   "       aegis-audit show [--sysroot DIR] --import MODULE NAME...\n" ++
-  "       aegis-audit modules --project DIR [--sysroot DIR]\n" ++
+  "       aegis-audit modules --project DIR [--roots A,B] [--sysroot DIR]\n" ++
   "       aegis-audit selftest\n" ++
   "       aegis-audit audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]\n" ++
   "the sysroot is required: --sysroot DIR or the LEAN_SYSROOT environment variable"
@@ -77,6 +78,7 @@ def runFingerprint (args : List String) : IO UInt32 := do
     ("spec_hash", Json.str specHash),
     ("toolchain", Json.str toolchain),
     ("lean_version", Json.str Lean.versionString),
+    ("trusted_modules", Json.arr ((trustedModuleNames env).map Json.str)),
     ("constants", Json.arr constants)]
   IO.FS.writeFile out (json.compress ++ "\n")
   return 0
@@ -111,12 +113,12 @@ def runShow (args : List String) : IO UInt32 := do
   IO.println (Json.mkObj rows).compress
   return 0
 
-/-- `modules --project DIR [--sysroot DIR]`: imports `Aegis.Spec` and `Aegis.Runtime` like
-`fingerprint` and prints `{"aegis": {module: [names]}, "others": N}`: the constants of every imported
+/-- `modules --project DIR [--roots A,B] [--sysroot DIR]`: imports the root modules (default
+`Aegis.Spec` and `Aegis.Runtime`, like `fingerprint`) and prints `{"aegis": {module: [names]}, "others": N}`: the constants of every imported
 module under the root `Aegis`, and the number of other (toolchain) modules. A test helper: it lets a
 test check the fingerprint against the module structure instead of against name prefixes. -/
 def runModules (args : List String) : IO UInt32 := do
-  let opts ← match parseOptions ["--project", "--sysroot"] args with
+  let opts ← match parseOptions ["--project", "--roots", "--sysroot"] args with
     | .ok o => pure o
     | .error e =>
       IO.eprintln s!"aegis-audit: {e}\n{usage}"
@@ -125,7 +127,10 @@ def runModules (args : List String) : IO UInt32 := do
     | IO.eprintln s!"aegis-audit: missing option --project\n{usage}"; return 2
   let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
   setSearchPath sysroot (some (System.FilePath.mk project))
-  let env ← importEnv [`Aegis.Spec, `Aegis.Runtime]
+  let roots := match (opts.find? (·.1 == "--roots")).map (·.2) with
+    | some r => (r.splitOn ",").map String.toName
+    | none => [`Aegis.Spec, `Aegis.Runtime]
+  let env ← importEnv roots
   let hdr := env.header
   unless hdr.moduleNames.size == hdr.moduleData.size do
     throw (IO.userError "environment header is inconsistent")

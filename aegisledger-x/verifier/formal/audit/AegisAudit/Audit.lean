@@ -1,6 +1,7 @@
 import Lean
 import AegisAudit.Serialize
 import AegisAudit.Env
+import AegisAudit.Replay
 
 /-!
 The `audit` command: loading a built submission environment, the module whitelist and the trusted
@@ -9,7 +10,7 @@ equality check (design section 4 steps 1-3 and 9).
 Toolchain API used (Lean v4.36.0): `Lean.importModules` (through `AegisAudit.importEnv`),
 `Environment.header` with `EnvironmentHeader.moduleNames` / `moduleData`, `ModuleData.constants`,
 `Lean.Json.parse`, `Json.getObjVal?`, `Json.getObjValAs?`, `Json.getArr?`,
-`Json.mkObj`, `Std.HashMap`.
+`Json.mkObj`, `Std.HashMap`; the replay stage is in `AegisAudit.Replay`.
 -/
 
 open Lean
@@ -27,8 +28,7 @@ def isCoreModule (m : Name) : Bool :=
 /-- The modules a graded environment may contain besides the toolchain: the trusted modules, the
 solver modules (`Aegis.Impl*`, `Aegis.Proofs*`), the root `Aegis` and `Main`. -/
 def isAegisAllowedModule (m : Name) : Bool :=
-  isTrustedModule m || moduleUnder `Aegis.Impl m || moduleUnder `Aegis.Proofs m
-    || m == `Aegis || m == `Main
+  isTrustedModule m || isSolverModule m
 
 /-- At most `cap` names, then a count of the rest. -/
 def listNames (xs : Array String) (cap : Nat := 8) : String :=
@@ -49,6 +49,12 @@ def trustedRows (env : Environment) : IO (Array (String × String)) := do
       throw (IO.userError s!"duplicate constant name {sorted[i]!.1} in the trusted modules")
   return sorted
 
+/-- The names of the trusted modules (`Aegis.Spec*`, `Aegis.Runtime*`) among the modules of the
+environment, sorted. A trusted module that defines no constant is invisible to the constant rows,
+so the fingerprint records this list too. -/
+def trustedModuleNames (env : Environment) : Array String :=
+  (env.header.moduleNames.filter isTrustedModule).map nameStr |>.qsort (· < ·)
+
 /-- The module whitelist (design section 4 step 2): `none` when every module of the environment is
 a toolchain module (`Init`, `Std`, `Lean` prefixes) or an allowed Aegis module, else the reason.
 
@@ -60,10 +66,11 @@ def checkModules (env : Environment) : Option String :=
   if bad.isEmpty then none
   else some s!"constants come from module(s) that are not allowed: {listNames (bad.map nameStr)}"
 
-/-- A trusted fingerprint file: `{spec_hash, toolchain, lean_version, constants: [{name, serialized}]}`.
+/-- A trusted fingerprint file: `{spec_hash, toolchain, lean_version, trusted_modules: [name], constants: [{name, serialized}]}`.
 Only the fields the audit uses are read. -/
 structure Fingerprint where
   leanVersion : String
+  modules : Array String
   constants : Array (String × String)
 
 def readFingerprint (path : String) : IO Fingerprint := do
@@ -75,6 +82,9 @@ def readFingerprint (path : String) : IO Fingerprint := do
   let leanVersion ← match json.getObjValAs? String "lean_version" with
     | .ok v => pure v
     | .error e => fail e
+  let modules ← match json.getObjValAs? (Array String) "trusted_modules" with
+    | .ok v => pure v
+    | .error e => fail e
   let arr ← match json.getObjVal? "constants" >>= Json.getArr? with
     | .ok a => pure a
     | .error e => fail e
@@ -83,12 +93,14 @@ def readFingerprint (path : String) : IO Fingerprint := do
     match item.getObjValAs? String "name", item.getObjValAs? String "serialized" with
     | .ok n, .ok s => rows := rows.push (n, s)
     | _, _ => fail "a constant entry has no string `name` and `serialized`"
-  return { leanVersion, constants := rows }
+  return { leanVersion, modules, constants := rows }
 
 /-- Trusted equality (design section 4 step 3): every fingerprint entry exists in the environment's
-trusted modules with an identical serialization, and the trusted modules define no other constant.
-`none` when equal, else a reason that names the constants. -/
-def checkTrusted (built : Array (String × String)) (fp : Fingerprint) : IO (Option String) := do
+trusted modules with an identical serialization, the trusted modules define no other constant, and
+the set of trusted modules is the fingerprint's. `none` when equal, else a reason that names the
+constants and modules. -/
+def checkTrusted (built : Array (String × String)) (builtModules : Array String) (fp : Fingerprint) :
+    IO (Option String) := do
   if fp.leanVersion != Lean.versionString then
     return some s!"the fingerprint is for Lean {fp.leanVersion}, the tool is {Lean.versionString}"
   let mut want : Std.HashMap String String := {}
@@ -105,6 +117,8 @@ def checkTrusted (built : Array (String × String)) (fp : Fingerprint) : IO (Opt
     | none => none
   let extra := built.filterMap fun (n, _) => if want.contains n then none else some n
   let missing := fp.constants.filterMap fun (n, _) => if got.contains n then none else some n
+  let extraModules := builtModules.filter fun m => !fp.modules.contains m
+  let missingModules := fp.modules.filter fun m => !builtModules.contains m
   let mut parts : Array String := #[]
   unless altered.isEmpty do
     parts := parts.push s!"trusted constant(s) altered: {listNames altered}"
@@ -112,6 +126,10 @@ def checkTrusted (built : Array (String × String)) (fp : Fingerprint) : IO (Opt
     parts := parts.push s!"trusted constant(s) missing from the build: {listNames missing}"
   unless extra.isEmpty do
     parts := parts.push s!"extra constant(s) in a trusted module: {listNames extra}"
+  unless extraModules.isEmpty do
+    parts := parts.push s!"extra trusted module(s) in the build: {listNames extraModules}"
+  unless missingModules.isEmpty do
+    parts := parts.push s!"trusted module(s) missing from the build: {listNames missingModules}"
   if parts.isEmpty then return none
   return some ("; ".intercalate parts.toList)
 
@@ -120,17 +138,26 @@ def reasonJson : Option String → Json
   | some r => Json.str r
   | none => Json.null
 
-/-- `audit.json` of this stage. The fields of later stages are `null`; `ok` is `null` until every
-check exists. A failed check has a `…_reason` string. -/
-def auditJson (modulesReason trustedReason : Option String) : Json :=
+/-- `audit.json` of this stage. The fields of later stages are `null`. `ok` is `false` as soon as a
+check of this stage failed and `null` otherwise: it becomes a real `true` only when every check of
+the design exists. A failed check has a `…_reason` (the replay: `replay_error`). -/
+def auditJson (modulesReason trustedReason : Option String) (replay : Option ReplayResult)
+    (replayNote : Option String) : Json :=
+  let replayError : Option String := match replay with
+    | some r => r.error
+    | none => replayNote
+  let replayOk := replayError.isNone
+  let failed := modulesReason.isSome || trustedReason.isSome || !replayOk
   Json.mkObj [
-    ("ok", Json.null),
+    ("ok", if failed then Json.bool false else Json.null),
     ("modules_ok", Json.bool modulesReason.isNone),
     ("modules_reason", reasonJson modulesReason),
     ("trusted_equal", Json.bool trustedReason.isNone),
     ("trusted_reason", reasonJson trustedReason),
-    ("replay_ok", Json.null),
-    ("replay_error", Json.null),
+    ("replay_ok", Json.bool replayOk),
+    ("replay_error", reasonJson replayError),
+    ("replay_checked", match replay with | some r => Json.num r.checked | none => Json.null),
+    ("replay_skipped", match replay with | some r => Json.num r.skipped | none => Json.null),
     ("engine_ok", Json.null),
     ("main_ok", Json.null),
     ("dependency_ok", Json.null),
@@ -157,11 +184,15 @@ def runAudit (sysroot : System.FilePath) (project fingerprint obligations out : 
   let json ← match env? with
     | .error msg =>
       let why := s!"importing Aegis and Main failed: {msg}"
-      pure (auditJson (some why) (some "the environment was not loaded"))
+      pure (auditJson (some why) (some "the environment was not loaded") none
+        (some "the environment was not loaded"))
     | .ok env =>
       let modulesReason := checkModules env
-      let trustedReason ← checkTrusted (← trustedRows env) fp
-      pure (auditJson modulesReason trustedReason)
+      let trustedReason ← checkTrusted (← trustedRows env) (trustedModuleNames env) fp
+      -- the base of the replay: the trusted modules of this same build only
+      let base ← importEnv [`Aegis.Spec, `Aegis.Runtime]
+      let replay ← replaySolver env base
+      pure (auditJson modulesReason trustedReason (some replay) none)
   IO.FS.writeFile out (json.compress ++ "\n")
 
 end AegisAudit

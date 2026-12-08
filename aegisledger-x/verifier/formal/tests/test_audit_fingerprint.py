@@ -104,7 +104,7 @@ def test_fingerprint_shape_and_contents(fingerprints):
     # catches: a missing header field, unsorted constants, or a fingerprint missing the system
     # theorem statement or the runtime entry point
     data = json.loads(fingerprints[0].read_text())
-    assert set(data) == {"spec_hash", "toolchain", "lean_version", "constants"}
+    assert set(data) == {"spec_hash", "toolchain", "lean_version", "trusted_modules", "constants"}
     assert data["spec_hash"] == audit_tool.spec_hash(SPEC)
     assert data["toolchain"] == _toolchain()
     assert _toolchain().endswith(":v" + data["lean_version"])
@@ -133,6 +133,9 @@ def test_fingerprint_covers_exactly_the_trusted_modules(audit_bin, trusted_build
     expected = sorted(n for names in modules["aegis"].values() for n in names)
     data = json.loads(fingerprints[0].read_text())
     assert [c["name"] for c in data["constants"]] == expected
+    # the sorted module names are recorded too, including modules without constants
+    assert data["trusted_modules"] == sorted(modules["aegis"])
+    assert "Aegis.Spec" in data["trusted_modules"] and "Aegis.Runtime.Cli" in data["trusted_modules"]
     # a core constant is defined by a toolchain module and so is absent
     assert "Nat.add_comm" not in expected
 

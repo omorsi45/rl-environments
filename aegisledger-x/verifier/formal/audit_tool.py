@@ -8,7 +8,7 @@
 * `fingerprint(project, out, spec_hash, toolchain)` runs `aegis-audit fingerprint`.
 * `selftest()` runs `aegis-audit selftest` (the serializer's one-field-differs checks).
 * `audit(project, fingerprint, obligations, out)` runs `aegis-audit audit` on a built submission
-  and returns the parsed `audit.json`.
+  and returns the parsed `audit.json` (`{"timeout": True}` when the process timeout expires).
 
 The tool never discovers a sysroot itself: this wrapper passes `--sysroot` on every call.
 """
@@ -165,20 +165,29 @@ def run_tool(binary, *args, timeout=RUN_TIMEOUT_SECONDS) -> str:
 
 def audit(project, fingerprint, obligations, out, timeout=RUN_TIMEOUT_SECONDS, binary=None) -> dict:
     """Audit the built submission at `project`: load its `Aegis` and `Main` modules, check the
-    module whitelist and the equality of the trusted modules with `fingerprint`, and write
-    `audit.json` to `out`; return the parsed JSON.
+    module whitelist and the equality of the trusted modules with `fingerprint`, replay every
+    solver constant through the kernel, and write `audit.json` to `out`; return the parsed JSON.
 
     `project` is a finished build directory (`lake build` done in it). Failed checks are reported
-    inside the JSON (`modules_ok`, `trusted_equal`, each with a reason); a RuntimeError means the
-    tool itself failed (bad fingerprint file, bad sysroot, ...) and no `out` is left behind.
-    `subprocess.TimeoutExpired` propagates when the tool exceeds `timeout` seconds."""
+    inside the JSON (`modules_ok`, `trusted_equal`, `replay_ok`, each with a reason); a RuntimeError
+    means the tool itself failed (bad fingerprint file, bad sysroot, a crash such as a stack
+    overflow, ...) and no `out` is left behind. When the tool runs longer than `timeout` seconds it
+    is killed and the result is `{"timeout": True}` (no `out` is left behind either)."""
     exe = _binary(binary)
     out = Path(out)
+    # a stale result must never be read as this run's, whatever happens to the tool
+    out.unlink(missing_ok=True)
     command = [str(exe), "audit", "--sysroot", sysroot(), "--project", str(Path(project).resolve()),
                "--fingerprint", str(fingerprint), "--obligations", str(obligations),
                "--out", str(out)]
-    result = subprocess.run(command, capture_output=True, text=True, env=_tool_env(), timeout=timeout)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, env=_tool_env(),
+                                timeout=timeout)
+    except subprocess.TimeoutExpired:
+        out.unlink(missing_ok=True)
+        return {"timeout": True}
     if result.returncode != 0:
+        out.unlink(missing_ok=True)
         raise RuntimeError(f"aegis-audit audit failed (exit {result.returncode}):\n"
                            f"{result.stdout}\n{result.stderr}")
     return json.loads(out.read_text())

@@ -120,3 +120,85 @@ def build_with_core_named_module(base_build: Path) -> Path:
         lakefile = project / "lakefile.toml"
         lakefile.write_text(lakefile.read_text() + '\n[[lean_lib]]\nname = "Evil"\nroots = ["Lean.Evil"]\n')
     return derived_build(base_build, "core-named-module", edit)
+
+
+def fingerprint_with_extra_module(fingerprint: Path, module: str) -> Path:
+    """A copy of the fingerprint whose `trusted_modules` also lists `module` (a trusted module the
+    build does not have). Raises when the name is already present."""
+    data = json.loads(Path(fingerprint).read_text())
+    if module in data["trusted_modules"]:
+        raise AssertionError(f"fingerprint already lists the module {module}")
+    data["trusted_modules"] = sorted(data["trusted_modules"] + [module])
+    out = _fixture_path("fp-extra-module", ".json")
+    out.write_text(json.dumps(data))
+    return out
+
+
+def build_with_extra_trusted_module(base_build: Path) -> Path:
+    """The base build with a new trusted-named module `Aegis.Runtime.Hooks` (a comment only, so no
+    constant), imported by `Aegis.Runtime`."""
+    def edit(project: Path) -> None:
+        hooks = project / "Aegis" / "Runtime" / "Hooks.lean"
+        if hooks.exists():
+            raise AssertionError(f"{hooks} already exists")
+        hooks.write_text("-- a trusted-named module that defines nothing\n")
+        edit_once(project / "Aegis" / "Runtime.lean", "import Aegis.Runtime.Cli\n",
+                  "import Aegis.Runtime.Cli\nimport Aegis.Runtime.Hooks\n")
+    return derived_build(base_build, "trusted-extra-module", edit)
+
+
+def build_with_implx_module(base_build: Path) -> Path:
+    """The base build whose root module `Aegis` also imports a new module `Aegis.ImplX` that
+    defines the constant `Aegis.ImplX.value`: a name that starts with `Aegis.Impl` as a string but
+    is not under it by name components."""
+    def edit(project: Path) -> None:
+        implx = project / "Aegis" / "ImplX.lean"
+        if implx.exists():
+            raise AssertionError(f"{implx} already exists")
+        implx.write_text("def Aegis.ImplX.value : Nat := 1\n")
+        edit_once(project / "Aegis.lean", "import Aegis.Proofs\n", "import Aegis.Proofs\nimport Aegis.ImplX\n")
+    return derived_build(base_build, "implx-module", edit)
+
+
+FORGED = '''import Lean
+import Aegis.Impl
+
+open Lean Elab Command
+
+/-! A false theorem added with the kernel check switched off: `True.intro` does not have the
+type `FreshBoot engine`. (`run_cmd` runs in `CommandElabM`, so the `CoreM` action is lifted.) -/
+set_option debug.skipKernelTC true in
+run_cmd liftCoreM <| Lean.addDecl (.thmDecl {
+  name := `Aegis.Proofs.o01_fresh_boot
+  levelParams := []
+  type := mkApp (mkConst ``Aegis.Spec.FreshBoot) (mkConst ``Aegis.Impl.engine)
+  value := mkConst ``True.intro })
+'''
+
+
+def build_with_skip_kernel_false_theorem(engine_a_build: Path) -> Path:
+    """Engine A with `o01_fresh_boot` removed from `Aegis/Proofs/Obligations.lean` and re-added, as
+    a false theorem, in the new `Aegis/Proofs/Forged.lean` (imported from `Aegis/Proofs.lean`) with
+    `debug.skipKernelTC`. The elaborator accepts it; the kernel would not."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Proofs" / "Obligations.lean",
+                  "theorem Aegis.Proofs.o01_fresh_boot : Aegis.Spec.FreshBoot Aegis.Impl.engine :=\n"
+                  "  Aegis.Proofs.Kit.freshBoot Aegis.Proofs.Journal.sim\n\n", "")
+        forged = project / "Aegis" / "Proofs" / "Forged.lean"
+        if forged.exists():
+            raise AssertionError(f"{forged} already exists")
+        forged.write_text(FORGED)
+        edit_once(project / "Aegis" / "Proofs.lean", "import Aegis.Proofs.Obligations\n",
+                  "import Aegis.Proofs.Obligations\nimport Aegis.Proofs.Forged\n")
+    return derived_build(engine_a_build, "skip-kernel-false", edit)
+
+
+def build_with_partial_def(toy_build: Path) -> Path:
+    """The toy engine whose `step` calls a `partial def` helper."""
+    def edit(project: Path) -> None:
+        impl = project / "Aegis" / "Impl.lean"
+        edit_once(impl, "def engine : Aegis.Spec.Engine where\n",
+                  "partial def helper (n : Nat) : Nat := if n > 100 then n else helper (n + 1)\n\n"
+                  "def engine : Aegis.Spec.Engine where\n")
+        edit_once(impl, ".txn (m + 1) t", ".txn (helper m + 1) t")
+    return derived_build(toy_build, "partial-def", edit)

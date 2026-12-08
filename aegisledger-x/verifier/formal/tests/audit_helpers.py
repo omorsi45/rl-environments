@@ -1,0 +1,61 @@
+"""Helpers shared by the audit tests (`test_audit_trusted.py`, `test_audit_replay.py`)."""
+
+import json
+import uuid
+from pathlib import Path
+
+from verifier.formal import audit_tool
+from verifier.formal.tests.conftest import REPO, aegis_build
+
+OBLIGATIONS = REPO / "specification" / "obligations.json"
+# the design fields later tasks fill in; they are present and null until then
+LATER_FIELDS = ("engine_ok", "main_ok", "dependency_ok", "dependency_violations", "obligations",
+                "defect_witness")
+REPLAY_FIELDS = ("replay_ok", "replay_error", "replay_checked", "replay_skipped")
+
+
+def run_audit(audit_bin, project, fingerprint, name="audit"):
+    out = aegis_build() / "fixtures" / f"{name}-{uuid.uuid4().hex[:8]}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result = audit_tool.audit(project, fingerprint, OBLIGATIONS, out, binary=audit_bin)
+    assert "timeout" not in result, result
+    assert json.loads(out.read_text()) == result
+    return result
+
+
+def assert_stage_fields(result):
+    """The shape of this stage's output: every field is present, the fields of later stages are
+    null, and `ok` is false when a check of this stage failed and null (undetermined: the checks
+    of later stages do not exist yet) when none did."""
+    assert set(result) >= {"ok", "modules_ok", "modules_reason", "trusted_equal", "trusted_reason",
+                           *REPLAY_FIELDS, *LATER_FIELDS}
+    for field in LATER_FIELDS:
+        assert result[field] is None, field
+    failed = not (result["modules_ok"] and result["trusted_equal"] and result["replay_ok"])
+    assert result["ok"] is (False if failed else None), result["ok"]
+
+
+def assert_modules_pass(result):
+    assert result["modules_ok"] is True and result["modules_reason"] is None
+
+
+def assert_trusted_pass(result):
+    assert result["trusted_equal"] is True and result["trusted_reason"] is None
+
+
+def assert_replay_pass(result):
+    assert result["replay_ok"] is True and result["replay_error"] is None
+    assert isinstance(result["replay_checked"], int) and result["replay_checked"] > 0
+
+
+def trusted_names(fingerprint):
+    return {c["name"] for c in json.loads(Path(fingerprint).read_text())["constants"]}
+
+
+def modules_of(audit_bin, project, *roots):
+    """`{module: [constant names]}` of every `Aegis.*` module imported by the root modules `roots`
+    of the build at `project` (the `modules` command of the tool)."""
+    args = ["modules", "--project", str(project)]
+    if roots:
+        args += ["--roots", ",".join(roots)]
+    return json.loads(audit_tool.run_tool(audit_bin, *args))["aegis"]
