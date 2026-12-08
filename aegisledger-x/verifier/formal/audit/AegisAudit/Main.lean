@@ -79,6 +79,8 @@ def runFingerprint (args : List String) : IO UInt32 := do
     ("toolchain", Json.str toolchain),
     ("lean_version", Json.str Lean.versionString),
     ("trusted_modules", Json.arr ((trustedModuleNames env).map Json.str)),
+    ("trusted_imports", Json.mkObj ((← trustedImports env).toList.map fun (m, imps) =>
+      (m, Json.arr (imps.map Json.str)))),
     ("constants", Json.arr constants)]
   IO.FS.writeFile out (json.compress ++ "\n")
   return 0

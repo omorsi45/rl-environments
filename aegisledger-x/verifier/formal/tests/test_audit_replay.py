@@ -26,6 +26,20 @@ def test_engine_a_replays(audit_bin, engine_a_build, trusted_fingerprint):
     assert_replay_pass(result)
     assert result["replay_checked"] >= 17
     assert result["replay_ok"] is True
+    # catches: a replay that skips the theorems the grade is about: all 17 obligation theorems of
+    # `obligations.json` are among the constants sent to the kernel
+    assert result["replay_obligations_checked"] == 17
+    assert result["replay_error_kind"] is None
+
+
+def test_toy_engine_replays_without_skipping(audit_bin, toy_build, trusted_fingerprint):
+    # catches: a baseline that already skips constants, which would make the partial fixture's
+    # `replay_skipped >= 1` below meaningless
+    result = run_audit(audit_bin, toy_build, trusted_fingerprint, "replay-toy")
+    assert_stage_fields(result)
+    assert_replay_pass(result)
+    assert result["replay_skipped"] == 0
+    assert result["replay_obligations_checked"] == 0  # the toy engine proves none
 
 
 def test_a_theorem_added_with_skip_kernel_tc_fails_replay(audit_bin, engine_a_build, trusted_fingerprint):
@@ -42,6 +56,7 @@ def test_a_theorem_added_with_skip_kernel_tc_fails_replay(audit_bin, engine_a_bu
     assert result["replay_ok"] is False
     assert constant in result["replay_error"]
     assert "kernel" in result["replay_error"] and "mismatch" in result["replay_error"]
+    assert result["replay_error_kind"] == "kernel"
     assert result["ok"] is False
 
 
@@ -56,9 +71,33 @@ def test_a_partial_def_is_not_accepted_by_replay_alone(audit_bin, toy_build, tru
     assert_stage_fields(result)
     assert_modules_pass(result)
     assert_trusted_pass(result)
+    # Task 7 tightens: ok False, dependency_ok False, violation names the partial helper
     assert result["replay_skipped"] >= 1  # the partial implementation constant was not replayed
     assert result["ok"] is not True
     assert result["replay_ok"] is True
+
+
+def test_a_replay_base_with_solver_modules_fails_replay(audit_bin, toy_build, trusted_fingerprint):
+    # catches: a replay base that is not the trusted modules only. `Aegis.Runtime` imports the
+    # theorems-only module `Aegis.Proofs.X`, so the base the solver constants are replayed onto
+    # already contains solver content (a constant there would be accepted without a kernel check of
+    # the solver's own copy). The audit must refuse the base and name the module; the trusted
+    # equality fails too, because the trusted module's imports changed.
+    module = "Aegis.Proofs.X"
+    constant = "Aegis.Proofs.X.holds"
+    project = fixtures.build_with_proofs_module_under_runtime(toy_build)
+    assert constant in modules_of(audit_bin, project, "Aegis")[module]
+    result = run_audit(audit_bin, project, trusted_fingerprint, "replay-base-solver")
+    assert_stage_fields(result)
+    assert_modules_pass(result)
+    assert result["replay_ok"] is False
+    assert module in result["replay_error"]
+    assert result["replay_error_kind"] == "other"
+    assert result["replay_checked"] is None and result["replay_skipped"] is None
+    assert result["trusted_equal"] is False
+    assert "Aegis.Runtime" in result["trusted_reason"] and module in result["trusted_reason"]
+    assert "constant" not in result["trusted_reason"]  # every trusted constant is still equal
+    assert result["ok"] is False
 
 
 def test_a_timeout_is_reported_as_a_result(audit_bin, engine_a_build, trusted_fingerprint, tmp_path):

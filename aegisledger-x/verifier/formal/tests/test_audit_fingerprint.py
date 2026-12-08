@@ -104,7 +104,8 @@ def test_fingerprint_shape_and_contents(fingerprints):
     # catches: a missing header field, unsorted constants, or a fingerprint missing the system
     # theorem statement or the runtime entry point
     data = json.loads(fingerprints[0].read_text())
-    assert set(data) == {"spec_hash", "toolchain", "lean_version", "trusted_modules", "constants"}
+    assert set(data) == {"spec_hash", "toolchain", "lean_version", "trusted_modules", "trusted_imports",
+                         "constants"}
     assert data["spec_hash"] == audit_tool.spec_hash(SPEC)
     assert data["toolchain"] == _toolchain()
     assert _toolchain().endswith(":v" + data["lean_version"])
@@ -136,6 +137,13 @@ def test_fingerprint_covers_exactly_the_trusted_modules(audit_bin, trusted_build
     # the sorted module names are recorded too, including modules without constants
     assert data["trusted_modules"] == sorted(modules["aegis"])
     assert "Aegis.Spec" in data["trusted_modules"] and "Aegis.Runtime.Cli" in data["trusted_modules"]
+    # the direct imports of every trusted module are recorded, sorted: every trusted module has an
+    # entry, and `Aegis.Runtime` imports its submodules
+    assert sorted(data["trusted_imports"]) == data["trusted_modules"]
+    assert all(imports == sorted(imports) for imports in data["trusted_imports"].values())
+    assert "Aegis.Runtime.Cli" in data["trusted_imports"]["Aegis.Runtime"]
+    assert not any(m.startswith("Aegis.Proofs") or m.startswith("Aegis.Impl")
+                   for imports in data["trusted_imports"].values() for m in imports)
     # a core constant is defined by a toolchain module and so is absent
     assert "Nat.add_comm" not in expected
 

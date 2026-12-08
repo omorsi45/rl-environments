@@ -11,7 +11,8 @@ OBLIGATIONS = REPO / "specification" / "obligations.json"
 # the design fields later tasks fill in; they are present and null until then
 LATER_FIELDS = ("engine_ok", "main_ok", "dependency_ok", "dependency_violations", "obligations",
                 "defect_witness")
-REPLAY_FIELDS = ("replay_ok", "replay_error", "replay_checked", "replay_skipped")
+REPLAY_FIELDS = ("replay_ok", "replay_error", "replay_error_kind", "replay_checked", "replay_skipped",
+                 "replay_obligations_checked")
 
 
 def run_audit(audit_bin, project, fingerprint, name="audit"):
@@ -33,6 +34,9 @@ def assert_stage_fields(result):
         assert result[field] is None, field
     failed = not (result["modules_ok"] and result["trusted_equal"] and result["replay_ok"])
     assert result["ok"] is (False if failed else None), result["ok"]
+    # the kind of a replay error is present exactly when there is an error
+    assert (result["replay_error_kind"] is None) == result["replay_ok"], result["replay_error_kind"]
+    assert result["replay_error_kind"] in (None, "kernel", "deep_recursion", "other")
 
 
 def assert_modules_pass(result):

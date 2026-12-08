@@ -146,6 +146,21 @@ def test_an_extra_trusted_module_without_constants_fails_trusted_equality(audit_
     assert "constant" not in result["trusted_reason"]  # every constant is still equal
 
 
+def test_a_changed_import_of_a_trusted_module_fails_trusted_equality(audit_bin, toy_build,
+                                                                     trusted_fingerprint):
+    # catches: a trusted-equality check that compares constants and module names only: the build's
+    # `Aegis.Runtime` imports less than the fingerprint says (the same fixture shape as an import
+    # added to the build, without a rebuild)
+    extra = fixtures.fingerprint_with_extra_import(trusted_fingerprint, "Aegis.Runtime", "Aegis.Spec")
+    result = run_audit(audit_bin, toy_build, extra, "fp-extra-import")
+    assert_stage_fields(result)
+    assert_modules_pass(result)
+    assert result["trusted_equal"] is False
+    assert "Aegis.Runtime" in result["trusted_reason"] and "Aegis.Spec" in result["trusted_reason"]
+    assert "imports" in result["trusted_reason"]
+    assert "constant" not in result["trusted_reason"]
+
+
 def test_a_fingerprint_module_missing_from_the_build_fails_trusted_equality(audit_bin, toy_build,
                                                                            trusted_fingerprint):
     # catches: the same check in the other direction: the fingerprint lists a trusted module the

@@ -57,12 +57,25 @@ skipped by `replay` (unsafe or partial), and the error when the kernel rejected 
 structure ReplayResult where
   checked : Nat
   skipped : Nat
+  /-- how many of the obligation theorems were among the replayed constants -/
+  obligationsChecked : Nat
   error : Option String
 
+/-- The kind of a replay error, for the grader's resource classification: `deep_recursion` when the
+kernel ran out of recursion depth (`(kernel) deep recursion detected`), `kernel` for any other
+kernel rejection, `other` for everything else (a replay base that is not trusted-only, an
+environment that was not loaded, a malformed constant). -/
+def classifyReplayError (msg : String) : String :=
+  if (msg.splitOn "(kernel) deep recursion").length > 1 then "deep_recursion"
+  else if (msg.splitOn "(kernel)").length > 1 then "kernel"
+  else "other"
+
 /-- Replay every constant of the solver modules of `env` onto the trusted modules of the same build
-(`base`, an environment imported from `Aegis.Spec` and `Aegis.Runtime` only), in a dedicated thread
-with a large stack. -/
-def replaySolver (env base : Environment) : IO ReplayResult := do
+(`base`, an environment imported from `Aegis.Spec` and `Aegis.Runtime` only; the caller has checked
+that it holds nothing but toolchain and trusted modules), in a dedicated thread with a large stack.
+`obligations` are the theorem names of `obligations.json`; the result counts those among the
+replayed constants. -/
+def replaySolver (env base : Environment) (obligations : Array Name) : IO ReplayResult := do
   let entries ← constantsOfModules env isSolverModule
   let mut constants : Std.HashMap Name ConstantInfo := {}
   let mut skipped := 0
@@ -82,6 +95,9 @@ def replaySolver (env base : Environment) : IO ReplayResult := do
       let _ ← Lean.Kernel.Environment.replay constants base.toKernelEnv
       pure (none : Option String)
     catch e => pure (some (toString e))
-  return { checked := constants.size - skipped, skipped, error := outcome }
+  let obligationsChecked := (obligations.filter fun n => match constants[n]? with
+    | some c => !(c.isUnsafe || c.isPartial)
+    | none => false).size
+  return { checked := constants.size - skipped, skipped, obligationsChecked, error := outcome }
 
 end AegisAudit

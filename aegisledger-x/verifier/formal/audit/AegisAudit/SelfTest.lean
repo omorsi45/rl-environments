@@ -1,5 +1,6 @@
 import Lean
 import AegisAudit.Serialize
+import AegisAudit.Replay
 
 /-!
 Serializer self-test (`aegis-audit selftest`).
@@ -152,6 +153,17 @@ def run : IO UInt32 := do
   for (label, a, b) in equal do
     if serializeConstant a != serializeConstant b then
       IO.eprintln s!"selftest FAIL: control pair `{label}` serializes differently"
+      failures := failures + 1
+  -- the replay error classes (a real kernel deep recursion is not reproducible in a fast test)
+  let kinds : List (String × String) :=
+    [ ("while replaying declaration 'X':\n(kernel) deep recursion detected, use `set_option maxRecDepth <num>` to increase the limit", "deep_recursion"),
+      ("while replaying declaration 'X':\n(kernel) declaration type mismatch", "kernel"),
+      ("(kernel) unknown constant 'Y'", "kernel"),
+      ("the replay base holds module(s) that are neither toolchain nor trusted", "other"),
+      ("the environment was not loaded", "other") ]
+  for (msg, kind) in kinds do
+    if classifyReplayError msg != kind then
+      IO.eprintln s!"selftest FAIL: replay error kind of `{msg}` is {classifyReplayError msg}, expected {kind}"
       failures := failures + 1
   if failures == 0 then
     IO.println s!"selftest ok: {differing.length} differing pairs, {equal.length} equal pairs"

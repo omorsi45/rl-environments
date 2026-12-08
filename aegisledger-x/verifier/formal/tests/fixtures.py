@@ -134,6 +134,18 @@ def fingerprint_with_extra_module(fingerprint: Path, module: str) -> Path:
     return out
 
 
+def fingerprint_with_extra_import(fingerprint: Path, module: str, extra: str) -> Path:
+    """A copy of the fingerprint whose `trusted_imports` also lists `extra` among the direct imports
+    of the trusted module `module` (the build then lacks an import the fingerprint has)."""
+    data = json.loads(Path(fingerprint).read_text())
+    if extra in data["trusted_imports"][module]:
+        raise AssertionError(f"{module} already imports {extra} in the fingerprint")
+    data["trusted_imports"][module] = sorted(data["trusted_imports"][module] + [extra])
+    out = _fixture_path("fp-extra-import", ".json")
+    out.write_text(json.dumps(data))
+    return out
+
+
 def build_with_extra_trusted_module(base_build: Path) -> Path:
     """The base build with a new trusted-named module `Aegis.Runtime.Hooks` (a comment only, so no
     constant), imported by `Aegis.Runtime`."""
@@ -158,6 +170,22 @@ def build_with_implx_module(base_build: Path) -> Path:
         implx.write_text("def Aegis.ImplX.value : Nat := 1\n")
         edit_once(project / "Aegis.lean", "import Aegis.Proofs\n", "import Aegis.Proofs\nimport Aegis.ImplX\n")
     return derived_build(base_build, "implx-module", edit)
+
+
+def build_with_proofs_module_under_runtime(toy_build: Path) -> Path:
+    """The base build whose trusted `Aegis.Runtime` also imports a new theorems-only module
+    `Aegis.Proofs.X` (a solver-named module, so the module whitelist allows it) that proves a
+    theorem. The replay base of the audit (`Aegis.Spec` and `Aegis.Runtime` of the build) then holds
+    solver content, and the trusted module has an import the fingerprint does not."""
+    def edit(project: Path) -> None:
+        extra = project / "Aegis" / "Proofs" / "X.lean"
+        if extra.exists():
+            raise AssertionError(f"{extra} already exists")
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.write_text("theorem Aegis.Proofs.X.holds : True := True.intro\n")
+        edit_once(project / "Aegis" / "Runtime.lean", "import Aegis.Runtime.Cli\n",
+                  "import Aegis.Runtime.Cli\nimport Aegis.Proofs.X\n")
+    return derived_build(toy_build, "proofs-under-runtime", edit)
 
 
 FORGED = '''import Lean
