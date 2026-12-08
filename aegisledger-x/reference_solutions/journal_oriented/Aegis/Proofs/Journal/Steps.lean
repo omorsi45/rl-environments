@@ -18,7 +18,7 @@ open Aegis.Spec Aegis.Impl Aegis.Impl.Journal Aegis.Proofs.Common Aegis.Proofs.K
 
 /-! ### Operations that write nothing -/
 
-private theorem nowrite (d : Disk) (m : Mem) (a : Abs) (hq : QInv d m a) :
+theorem nowrite (d : Disk) (m : Mem) (a : Abs) (hq : QInv d m a) :
     QInv (d.applyAll []) m a ∧ ∀ k b, CInv (d.crash [] k b) a := by
   refine ⟨by simpa [Disk.applyAll] using hq, fun k b => ?_⟩
   rw [disk_crash_nil]

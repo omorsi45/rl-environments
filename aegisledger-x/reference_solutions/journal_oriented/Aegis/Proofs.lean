@@ -11,3 +11,4 @@ import Aegis.Proofs.Journal.Views
 import Aegis.Proofs.Journal.Recovery
 import Aegis.Proofs.Journal.Durable
 import Aegis.Proofs.Journal.Steps
+import Aegis.Proofs.Journal.Compaction
