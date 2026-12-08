@@ -60,9 +60,9 @@ theorem recover_ok (d : Disk) (a : Abs) (h : CInv d a) :
     · rw [hd1, List.append_nil, stripBad_map_ok, slotEntries_map_ok]
     · rw [hd1, stripBad_map_ok_bad, slotEntries_map_ok]
   obtain ⟨es0, hs0, hdec⟩ := base_readback hb
-  have hrec : Journal.recover d =
+  have hrec : Aegis.Impl.Journal.recover d =
       some (⟨b, j0.filter (keepEntry b.h)⟩, [.replace 1 (j0.filter (keepEntry b.h))]) := by
-    simp only [Journal.recover, hs0, hdec, hstrip]
+    simp only [Aegis.Impl.Journal.recover, hs0, hdec, hstrip]
   have hq : QInv (d.applyAll [.replace 1 (j0.filter (keepEntry b.h))])
       ⟨b, j0.filter (keepEntry b.h)⟩ a := by
     have e0 : (d.applyAll [.replace 1 (j0.filter (keepEntry b.h))]) 0 = d 0 :=

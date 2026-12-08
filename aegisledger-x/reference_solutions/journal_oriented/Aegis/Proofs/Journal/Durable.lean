@@ -82,7 +82,7 @@ theorem faithful (d : Disk) (m : Mem) (a : Abs) (h : QInv d m a) : Faithful d a 
 theorem bound (d : Disk) (m : Mem) (a : Abs) (t : Txn) (_h : QInv d m a) :
     (Aegis.Impl.engine.step d m (.commit t)).2.1.all Write.isAppend = true ∧
       writeWeight (Aegis.Impl.engine.step d m (.commit t)).2.1 ≤ t.writes.length + 3 := by
-  simp only [Aegis.Impl.engine, Journal.step]
+  simp only [Aegis.Impl.engine, Aegis.Impl.Journal.step]
   split
   · simp [writeWeight]
   · split
