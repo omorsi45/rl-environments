@@ -293,3 +293,25 @@ def test_sort_rows_rejects_bad_section():
         sort_rows("finance_reconciliation", "inventory", [])
     with pytest.raises(ValueError):
         sort_rows("audit_evidence", "nope", [])
+
+
+# ------------------------------------------------------------------ hash provenance (C4)
+
+from pathlib import Path  # noqa: E402
+
+HASHES = Path(__file__).resolve().parent / "fixtures" / "hashes"
+FROZEN = {"finance": (FINANCE_CANONICAL, FINANCE_SHA256),
+          "fulfillment": (FULFILLMENT_CANONICAL, FULFILLMENT_SHA256),
+          "audit": (AUDIT_CANONICAL, AUDIT_SHA256)}
+
+
+@pytest.mark.parametrize("name", sorted(FROZEN))
+def test_frozen_hashes_are_reproducible_from_the_hand_built_input_files(name):
+    # The hand-built canonical strings are stored as files and hashed with the external
+    # ``shasum -a 256`` (see hashes/README.md); the frozen hex never came from the code under test.
+    canonical, frozen = FROZEN[name]
+    text = (HASHES / f"{name}.canonical.txt").read_bytes()
+    assert text.decode("utf-8") == canonical
+    assert hashlib.sha256(text).hexdigest() == frozen
+    note = (HASHES / "README.md").read_text(encoding="utf-8")
+    assert f"{frozen}  {name}.canonical.txt" in note
