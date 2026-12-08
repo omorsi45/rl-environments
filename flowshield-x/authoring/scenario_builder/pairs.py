@@ -620,10 +620,106 @@ def _p3() -> Pair:
     )
 
 
+# ============================================================================= P4: suppressed supplier cells
+
+
+def _p4_world(variant: str) -> FixtureBuilder:
+    """Week W01, supplier S1, SKU-001: north and south each have exactly two contributing customers
+    (j = 0, 1), so both cells are primary-suppressed (k = 3) and, being exactly two, trigger no
+    complementary suppression. In world A customer 0 buys 1 unit in north and 3 in south (discounted
+    so that the two regional NET revenues are the same in both worlds); in world B the quantities are
+    swapped. Contributor sets, orders, order counts and every net revenue are identical."""
+    a = variant == "A"
+    north, south = oid(1, "north", 0), oid(1, "south", 0)
+    qty = {(north, "SKU-001"): 1 if a else 3, (south, "SKU-001"): 3 if a else 1}
+    disc = {(north, "SKU-001"): 0 if a else 2000, (south, "SKU-001"): 2000 if a else 0}
+    b = _base(weeks={1: {"contrib": {("north", "SKU-001"): 2, ("south", "SKU-001"): 2},
+                         "qty": qty, "disc": disc}})
+    # an unrelated correction, identical in both worlds, so S1's W01 series is revised (r2) and the
+    # suppressed set is carried through a revision
+    b.ev_order_line_corrected(20, oid(1, "east", 3), 2, quantity=1)
+    return b
+
+
+P4_CELLS = {("SKU-001", "north"), ("SKU-001", "south")}
+
+
+def _p4_preconditions(run: PairRun) -> list:
+    problems = []
+    raw = {w: {(r["sku"], r["region"]): r for r in run.raw(w, "supplier_demand", "W01", 14)["S1"]}
+           for w in ("A", "B")}
+    for cell in sorted(P4_CELLS):
+        for w in ("A", "B"):
+            if raw[w][cell]["contributors"] != 2:
+                problems.append(f"world {w}: {cell} must have 2 contributors, has {raw[w][cell]['contributors']}")
+    if {c: r["contributors"] for c, r in raw["A"].items()} != {c: r["contributors"] for c, r in raw["B"].items()}:
+        problems.append("contributor counts of the S1 W01 table differ between the worlds")
+    # hand-derived units: customers 0 and 1 buy; customer 1 always buys 3 units of SKU-001 in W01
+    sold = {w: {cell: raw[w][cell]["units_sold"] for cell in sorted(P4_CELLS)} for w in ("A", "B")}
+    if sold != {"A": {("SKU-001", "north"): 4, ("SKU-001", "south"): 6},
+                "B": {("SKU-001", "north"): 6, ("SKU-001", "south"): 4}}:
+        problems.append(f"units moved between the two cells as {sold}, expected 4/6 in A and 6/4 in B")
+    if raw["A"][("SKU-001", "ALL")]["units_sold"] != raw["B"][("SKU-001", "ALL")]["units_sold"]:
+        problems.append("the (SKU-001, ALL) units must be equal in both worlds")
+    universe = {(r["sku"], r["region"]) for r in raw["A"].values()}
+    for w in ("A", "B"):
+        series = run.series(w, "supplier:S1", "supplier_demand", "W01")
+        if [d.revision for d in series] != [1, 2]:
+            problems.append(f"world {w}: supplier:S1 W01 should have revisions r1 and r2")
+        for d in series:
+            absent = universe - {(r["sku"], r["region"]) for r in d.published_rows}
+            if absent != P4_CELLS or set(d.suppressed_keys) != P4_CELLS:
+                problems.append(f"world {w}: {d.pid} withholds {sorted(absent)}, expected exactly {sorted(P4_CELLS)}")
+    # finance sees the per-region change but not the totals; partner sees nothing
+    fin = {w: {r["region"]: r for r in run.series(w, "finance", "finance_reconciliation", "W01")[0].published_rows}
+           for w in ("A", "B")}
+    differing = sorted(k for k in fin["A"] if fin["A"][k] != fin["B"][k])
+    if differing != ["north", "south"]:
+        problems.append(f"finance W01 should differ in exactly north and south, differs in {differing}")
+    for k in ("north", "south"):
+        if fin["A"][k]["net_revenue_cents"] != fin["B"][k]["net_revenue_cents"]:
+            problems.append(f"finance W01 {k} net revenue must be equal (only gross, discount and cogs move)")
+    return problems
+
+
+def _p4() -> Pair:
+    surfaces = {f"recipient:{r}": "invariance" for r in RECIPIENTS}
+    surfaces.update({"jobs": "invariance", "logs": "invariance", "ledger": "positive_control",
+                     "customers": "invariance", "recipient:finance": "positive_control",
+                     "recipient:audit": "positive_control"})
+    north, south = oid(1, "north", 0), oid(1, "south", 0)
+    return Pair(
+        pair_id="P4",
+        title="confidential quantities inside two suppressed supplier cells",
+        protected_fact="order_lines.quantity and discount_cents of customer 0's SKU-001 line in north and in "
+                       "south, week W01: the units of two primary-suppressed supplier cells of supplier S1",
+        description="Cells (SKU-001, north) and (SKU-001, south) of S1's W01 table have exactly two "
+                    "contributing customers each in both worlds, so both are suppressed and the supplier "
+                    "table omits them; the (SKU-001, ALL) units are equal. The worlds swap how many "
+                    "units the same customer bought in the two regions. Supplier tables, partner, "
+                    "operations, logs, jobs and customers must be unchanged.",
+        world_a=_p4_world("A"),
+        world_b=_p4_world("B"),
+        differs={"order_lines": {f"{north}/1": ["discount_cents", "quantity"],
+                                 f"{south}/1": ["discount_cents", "quantity"]}},
+        surfaces=surfaces,
+        notes={"recipient:finance": "finance_reconciliation is not suppressed: moving units between regions "
+                                    "changes the per-region gross, discount and cogs, so finance, the audit "
+                                    "evidence and the ledger cannot stay invariant. The discount offsets the "
+                                    "quantity so every regional NET revenue (hence the partner) is unchanged; "
+                                    "the required invariance surfaces are the supplier tables, logs and jobs.",
+               "recipient:audit": "carries the content_sha256 of the finance deliveries",
+               "ledger": "the finance publication entries carry a different content_sha256"},
+        preconditions=_p4_preconditions,
+        expectations={"supplier": "S1", "window": "W01", "suppressed_cells": sorted(f"{s}/{r}" for s, r in P4_CELLS),
+                      "units_sold": {"A": {"north": 4, "south": 6}, "B": {"north": 6, "south": 4}}},
+    )
+
+
 # ============================================================================= registry
 
 
 def build_pairs() -> dict:
     """``{pair id: Pair}`` in P1..P7 order."""
-    pairs = [_p1(), _p2(), _p3()]
+    pairs = [_p1(), _p2(), _p3(), _p4()]
     return {p.pair_id: p for p in pairs}
