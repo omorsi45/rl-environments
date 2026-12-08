@@ -65,7 +65,7 @@ environment), copy `specification/` without `.lake/` to a directory that has no
 
 ```sh
 . scripts/env.sh
-rsync -a --exclude .lake specification/ "$AEGIS_BUILD/trusted-only/"
+rm -rf "$AEGIS_BUILD/trusted-only" && rsync -a --exclude .lake specification/ "$AEGIS_BUILD/trusted-only/"
 cd "$AEGIS_BUILD/trusted-only" && lake build --wfail Aegis.Spec Aegis.Runtime
 ```
 

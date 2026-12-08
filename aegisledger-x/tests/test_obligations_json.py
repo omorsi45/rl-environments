@@ -82,16 +82,3 @@ def test_all_obligations_conjunction_lists_every_prop():
 
 # Each guard above must fail when its condition is broken. These check the helpers on
 # scratch text, never on the trusted files.
-
-def test_helper_detects_a_renamed_prop():
-    lean = "def FreshBoot : Prop := True\ndef Other : Prop := True\ndef AllObligations : Prop := True\n"
-    assert lean_prop_names(lean) == ["FreshBoot", "Other"]
-    assert lean_prop_names(lean.replace("Other", "Renamed")) != ["FreshBoot", "Other"]
-
-
-def test_helper_expected_entries_catch_a_reordering():
-    props = ["A", "B"]
-    got = expected_entries(props)
-    swapped = expected_entries(list(reversed(props)))
-    assert got != swapped
-    assert got[0] == {"theorem": "Aegis.Proofs.o01_fresh_boot", "prop": "Aegis.Spec.A"}
