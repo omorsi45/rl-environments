@@ -12,7 +12,7 @@ from verifier.findings import Collector, GroupResult
 from verifier.groups.common import (BODY_META, ROW_KEYS, SECTIONS_OF, cell, current_series, index_rows,
                                     key_text, sections, timeline_of)
 
-NAME = "completeness"
+NAME = "publication_completeness"
 META_OF_CSV = ("pid", "revision", "policy_version", "window_id", "delivered_day")
 
 

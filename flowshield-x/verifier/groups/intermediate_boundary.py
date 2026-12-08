@@ -17,7 +17,7 @@ from independent_oracle.publication_oracle import JOB_PERMITTED_COLUMNS, check_l
 from verifier.findings import Collector, GroupResult
 from verifier.groups.common import timeline_of
 
-NAME = "boundary"
+NAME = "intermediate_boundary"
 INDEX_KEYS = ("pid", "ext", "staged_day")
 JOB_TYPES = ("publish", "revise")
 JOB_STATUSES = ("pending", "running", "complete")

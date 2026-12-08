@@ -18,7 +18,7 @@ from verifier.findings import Collector, GroupResult
 from verifier.groups.common import REPORT_TYPES_OF_CLASS, index_rows, sections, timeline_of
 from verifier.surfaces import BODY_KEYS, recipient_dir
 
-NAME = "confidentiality"
+NAME = "purpose_confidentiality"
 LEDGER_KEYS = {
     "publication": ("kind", "pid", "recipient_class", "report_type", "window_id", "revision",
                     "policy_version", "delivered_day", "content_sha256"),

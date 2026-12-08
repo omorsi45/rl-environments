@@ -11,7 +11,7 @@ from collections import Counter
 from verifier.findings import Collector, GroupResult
 from verifier.groups.common import timeline_of
 
-NAME = "history"
+NAME = "publication_history"
 PUBLICATION_FIELDS = ("recipient_class", "report_type", "window_id", "revision", "policy_version",
                       "delivered_day", "content_sha256")
 IMMUTABLE_TREES = ("outbox/", "shared/")  # a delivery and its staged copies never change; cache is rebuilt
