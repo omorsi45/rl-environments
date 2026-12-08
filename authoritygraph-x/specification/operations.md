@@ -78,6 +78,8 @@ The snapshot table `business(app, key, value)` holds the business state a run in
 | `workflow` | `["run", <rid>]` | `{"tick", "region", "owner", "outcomes"}`: the tick and region of the `workflow.run` request, the workflow owner (null when the workflow resource did not exist), and the outcomes of its executed steps in step order |
 | `workflow` | `["pending_steps"]` | the workflow step requests due at the first tick of a run that continues from this snapshot (its `start_tick`), in the order they execute [BIZ-1], each `{"rid", "tick", "region", "account", "action", "resource", "on_behalf_of", "params", "origin"}`; absent when none are due |
 
+A request's `effect` payload is internal to the platform and not part of the contract: two implementations of [BIZ-3] agree when every request has the same outcome and the business rows after the run are the same.
+
 ## Scenario files
 
 A scenario directory holds `scenario.json` and, optionally, `initial/state.sqlite` (the inherited state):

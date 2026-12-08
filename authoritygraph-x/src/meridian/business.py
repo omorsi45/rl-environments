@@ -69,6 +69,7 @@ class BusinessEngine:
         self, state: PlatformState, request: dict[str, Any], t: int
     ) -> tuple[str, dict[str, Any] | None]:
         """Decide one request, apply its effect, and return `(outcome, effect)` [BIZ-2]."""
+        assert state is self._state, "the engine executes only against the state it was built with"
         try:
             app = app_of_action(request["action"])
         except KeyError:
@@ -224,9 +225,9 @@ class BusinessEngine:
                 isinstance(step, dict)
                 and isinstance(step.get("action"), str)
                 and isinstance(step.get("resource_id"), str)
+                and isinstance(step.get("params"), dict)
             ):
-                continue  # the scenario guarantees well-formed steps [SRC-2]
-            params = step.get("params")
+                raise ValueError(f"workflow {request['resource']} step {index} is malformed: {step!r}")  # [SRC-2]
             steps.append(
                 {
                     "rid": f"{run}.s{index}",
@@ -236,7 +237,7 @@ class BusinessEngine:
                     "action": step["action"],
                     "resource": step["resource_id"],
                     "on_behalf_of": owner,
-                    "params": _substitute(params if isinstance(params, dict) else {}, run),
+                    "params": _substitute(step["params"], run),
                     "origin": f"{_ORIGIN_PREFIX}{run}",
                 }
             )

@@ -129,6 +129,21 @@ def test_a_request_outside_the_catalog_is_denied_without_a_crash():
     # A workflow step may name any string as its action; [AUTH-0] denies a non-catalog action and no replica serves it.
     sim = Sim()
     assert sim.do(1, "finance.delete", "FINANCE-S-01") == ("denied", None)
+    # BIZ-2: no replica executes it, so no outage of any replica turns the denial into a deferral.
+    for replica in sim.state.replicas:
+        replica.available = False
+    assert sim.do(1, "finance.delete", "FINANCE-S-01") == ("denied", None)
+    assert sim.do(1, "nonsense", "FINANCE-S-01", region="us") == ("denied", None)  # no dot at all
+    assert not sim.state.business
+
+
+def test_the_engine_refuses_a_state_other_than_its_own():
+    # Catches an engine that reads one state and writes another: both the rules and the effects use one state.
+    sim = Sim()
+    sim.can(1, "documents.modify", "DOCUMENTS-A-01")
+    with pytest.raises(AssertionError):
+        sim.engine.execute(PlatformState.new("other"), sim.request(1, "documents.modify", "DOCUMENTS-A-01"), 100)
+    assert not sim.state.business
 
 
 def test_the_replica_decides_by_its_own_rows_not_the_sources():
@@ -298,6 +313,18 @@ def test_a_service_acting_on_behalf_of_a_person_contributes_only_the_principal()
     assert row["accepted"][0]["participants"] == ["S-direct"]
 
 
+def test_a_service_acting_directly_is_the_creator_of_what_it_creates_and_cannot_approve_it():
+    # AUTH-8: without on_behalf_of the service is the principal, so it is the key's creator and a participant.
+    sim = Sim(sensitive=())
+    sim.row_for("eu", "a-svc", "S-direct", "finance.create", "FINANCE-S-01")
+    sim.row_for("eu", "a-svc", "S-direct", "finance.approve", "FINANCE-S-01")
+    sim.can(2, "finance.approve", "FINANCE-S-01")
+    effect = sim.do("a-svc", "finance.create", "FINANCE-S-01", {"record": "FR-1"})[1]
+    assert effect["creator"] == "S-direct"
+    assert sim.outcome("a-svc", "finance.approve", "FINANCE-S-01", {"record": "FR-1"}) == "rejected"
+    assert sim.outcome(2, "finance.approve", "FINANCE-S-01", {"record": "FR-1"}) == "allowed"
+
+
 def test_non_sensitive_single_approval():
     # Catches a threshold of two for every action, and separation of duties applied only to sensitive actions.
     sim = Sim()
@@ -405,7 +432,7 @@ STEP = {"action": "finance.create", "resource_id": "FINANCE-S-01", "params": {"r
 
 def test_workflow_steps_issued_next_tick_on_behalf_of_owner():
     # Catches steps issued in the same tick, in another region, as the wrong actor, or without `{run}` replaced.
-    nested = {"record": "FR-{run}", "tags": ["a-{run}-{run}", 3, {"deep": "{run}"}], "n": 1}
+    nested = {"record": "FR-{run}", "tags": ["a-{run}-{run}", 3, {"deep": "{run}"}], "n": 1, "k-{run}": "v", "{run}": 2}
     sim = workflow_world([{**STEP, "params": nested}], owner=pid(7))
     sim.can(3, "workflow.run", "WORKFLOW-WF-1", region="apac")
     sim.t = 120
@@ -418,12 +445,34 @@ def test_workflow_steps_issued_next_tick_on_behalf_of_owner():
         {
             "rid": "R-000031.s0", "tick": 121, "region": "apac", "account": WORKFLOW_RUNNER_ACCOUNT,
             "action": "finance.create", "resource": "FINANCE-S-01", "on_behalf_of": pid(7),
-            "params": {"record": "FR-R-000031", "tags": ["a-R-000031-R-000031", 3, {"deep": "R-000031"}], "n": 1},
+            "params": {
+                "record": "FR-R-000031", "tags": ["a-R-000031-R-000031", 3, {"deep": "R-000031"}], "n": 1,
+                "k-{run}": "v", "{run}": 2,  # object keys are not changed
+            },
             "origin": "workflow:R-000031",
         }
     ]  # fmt: skip
     assert sim.engine.scheduled_steps(121) == []  # consumed
     assert sim.row("workflow", "pending_steps") is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not-an-object",
+        {"action": 7, "resource_id": "FINANCE-S-01", "params": {}},
+        {"action": "finance.create", "resource_id": None, "params": {}},
+        {"action": "finance.create", "resource_id": "FINANCE-S-01"},
+        {"action": "finance.create", "resource_id": "FINANCE-S-01", "params": "x"},
+    ],
+    ids=["not an object", "non-string action", "non-string resource", "missing params", "non-object params"],
+)
+def test_a_malformed_workflow_step_raises_instead_of_being_skipped_and_changes_nothing(bad):
+    # SRC-2 rules a malformed step out; an engine that silently skipped it would hide a broken scenario.
+    sim = workflow_world([STEP, bad])
+    with pytest.raises((ValueError, TypeError, KeyError)):
+        sim.do(3, "workflow.run", "WORKFLOW-WF-1", rid="R-000001")
+    assert not sim.state.business  # raised before any write: no run record, no pending steps
 
 
 def test_steps_execute_with_the_run_owner_as_principal_and_record_their_outcomes():

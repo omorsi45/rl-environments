@@ -115,6 +115,7 @@ def test_the_request_count_per_tick_has_the_given_mean(rate):
 
 def test_actors_are_accounts_of_active_persons_acting_in_their_home_region():
     # Catches the workflow runner or a service acting directly, inactive people acting, and a wrong region.
+    # An account that is disabled still acts (its request is realistic denied-request noise).
     extra = [
         (50, "hr", "P-0003", {"status": "terminated", "department_id": "D-OPS", "home_region": "us",
                               "kind": "employee", "display_name": "N3"}),
@@ -131,12 +132,23 @@ def test_actors_are_accounts_of_active_persons_acting_in_their_home_region():
     for r in requests:
         account = store.get("accounts", r["account"], r["tick"])
         person = store.get("hr", account["subject_id"], r["tick"])
-        assert account["status"] == "enabled" and person["status"] == "active"
+        assert person["status"] == "active"
         assert r["region"] == person["home_region"]
     assert not [r for r in requests if r["account"] == "a-p3" and r["tick"] >= 50]  # terminated at 50
     assert not [r for r in requests if r["account"] == "a-p4" and r["tick"] >= 60]  # on leave
-    assert not [r for r in requests if r["account"] == "a-p5" and r["tick"] >= 80]  # account disabled
     assert [r for r in requests if r["account"] == "a-p3" and r["tick"] < 50]  # but active before
+
+
+def test_accounts_of_active_persons_that_are_disabled_still_make_requests():
+    # Catches a generator whose workload is all from enabled accounts: no denied-request noise from them.
+    extra = [(80, "accounts", "a-p5", {"subject_id": "P-0005", "status": "disabled"})]
+    versions = world(extra=extra)
+    requests = gen(versions, rate=6.0)
+    assert [r for r in requests if r["account"] == "a-p5" and r["tick"] < 80]
+    assert [r for r in requests if r["account"] == "a-p5" and r["tick"] >= 80]
+    store = SourceStore()
+    store.load_versions(versions)
+    assert all(store.get("accounts", r["account"], r["tick"]) is not None for r in requests)
 
 
 def test_actors_and_resources_follow_the_world_as_it_changes():
@@ -200,6 +212,19 @@ def test_focus_requests_without_a_rid_continue_the_numbering():
     plain = gen()
     requests = gen(focus=focus)
     assert requests[-1]["rid"] == f"R-{len(plain) + 1:06d}"
+
+
+def test_a_focus_request_without_a_rid_is_numbered_after_the_highest_rid_so_far():
+    # Catches numbering by count: after an explicit focus rid above the count, the next one must not repeat or go back.
+    base = {"tick": 5, "region": "eu", "account": "a-p1", "action": "documents.read",
+            "resource": "DOCUMENTS-R-01", "on_behalf_of": None, "params": {}}  # fmt: skip
+    plain = gen()
+    requests = gen(focus=[{**base, "rid": "R-900001"}, dict(base), dict(base)])
+    assert [r["rid"] for r in requests[len(plain) :]] == ["R-900001", "R-900002", "R-900003"]
+    gap = gen(focus=[{**base, "rid": f"R-{len(plain) + 5:06d}"}, dict(base)])  # a gap, then the next number
+    assert gap[-1]["rid"] == f"R-{len(plain) + 6:06d}"
+    other = gen(focus=[{**base, "rid": "FOCUS-A"}, dict(base)])  # a rid of another shape does not count
+    assert other[-1]["rid"] == f"R-{len(plain) + 1:06d}"
 
 
 def test_a_focus_rid_that_collides_is_refused():

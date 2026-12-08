@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import random
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,7 @@ _ACTION_WEIGHTS: dict[str, tuple[int, ...]] = {
 }
 
 _SUPPLIERS = 4
+_RID = re.compile(r"R-\d+")
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,7 @@ class _World:
             for version in versions
             if version["source"] in ("hr", "accounts", "resources")
             for tick in (version["committed_at"], version["effective_at"])
+            if tick is not None
         }
         self.actors: list[_Actor] = []
         self.resources: dict[str, list[str]] = {}
@@ -74,7 +77,7 @@ class _World:
         self.actors = []
         for account, record in store.current("accounts", t).items():
             person = people.get(record.get("subject_id"))
-            if record.get("status") != "enabled" or account == WORKFLOW_RUNNER_ACCOUNT:
+            if account == WORKFLOW_RUNNER_ACCOUNT:
                 continue
             if person is None or person.get("status") != "active":
                 continue
@@ -98,13 +101,14 @@ def generate(
 
     `world_versions` are the stored versions of the world, in commit order. Each tick draws a count of
     requests with mean `rate` (the integer part of `rate`, plus one with probability its fraction). An actor is
-    an enabled account of an active person (the workflow runner never acts directly) at that tick, and the
-    request's region is the person's `home_region`. The app is drawn from the actor's department apps, with
+    an account of an active person at that tick, enabled or not (a disabled account's requests are denied
+    noise; the workflow runner never acts directly), and the request's region is the person's `home_region`.
+    The app is drawn from the actor's department apps, with
     15% of requests drawn from every app; the action and the resource follow, among the resources that exist.
     Finance reviews and approvals name a record an earlier request of this workload creates, on the resource
     it was created on; supplier approvals name a supplier an earlier order created on the same resource.
-    Request ids are `R-######` in order. `focus` requests are appended unchanged (a missing `rid` continues
-    the numbering); a duplicate request id raises ValueError.
+    Request ids are `R-######` in order. `focus` requests are appended unchanged (a missing `rid` is numbered
+    after the highest `R-<digits>` id so far); a duplicate request id raises ValueError.
     """
     world = _World(world_versions)
     requests: list[dict[str, Any]] = []
@@ -123,12 +127,17 @@ def generate(
     seen = {request["rid"] for request in requests}
     for item in focus or []:
         item = copy.deepcopy(item)
-        item.setdefault("rid", f"R-{len(seen) + 1:06d}")
+        item.setdefault("rid", f"R-{_highest(seen) + 1:06d}")
         if item["rid"] in seen:
             raise ValueError(f"focus request id {item['rid']} is already in the workload")
         seen.add(item["rid"])
         requests.append(item)
     return requests
+
+
+def _highest(rids: set[str]) -> int:
+    """The highest number among the ids of the form `R-<digits>`; 0 when there is none."""
+    return max((int(rid[2:]) for rid in rids if _RID.fullmatch(rid)), default=0)
 
 
 def _draw(
