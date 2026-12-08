@@ -59,4 +59,12 @@ def wRec : World counterEngine := ⟨d1, none⟩
 #guard_msgs in
 #print axioms Aegis.Spec.World.run_append
 
+/-- info: 'Aegis.Spec.Abs.run_append' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Aegis.Spec.Abs.run_append
+
+-- Write weights: payload length plus one for txn entries, plus one per replace.
+#guard writeWeight [.append 0 (.txn 1 ⟨1, [(1, 1), (2, 2)]⟩), .replace 1 [.pin 0, .horizon 0]] == 6
+#guard (Write.append 0 (.pin 0)).isAppend && !(Write.replace 0 []).isAppend
+
 end SpecTests.System
