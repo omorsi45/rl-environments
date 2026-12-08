@@ -3,6 +3,7 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/.."
 . "$here/env.sh"
 
 # 1. elan (only when missing)

@@ -3,6 +3,7 @@
 # Exit status is non-zero when any check fails.
 
 here=$(cd "$(dirname "$0")" && pwd)
+cd "$here/.."
 status=0
 
 # A failed `.` of a missing file aborts a POSIX shell, so test for it first.
@@ -25,7 +26,7 @@ check() {
 }
 
 lean_is_436() {
-    out=$(cd "$AEGIS_REPO/specification" && lean --version 2>&1) || return 1
+    out=$(cd "$AEGIS_REPO/specification" && "$ELAN_HOME/bin/lean" --version 2>&1) || return 1
     case $out in
         *4.36.0*) return 0 ;;
         *) return 1 ;;
@@ -33,11 +34,11 @@ lean_is_436() {
 }
 
 lake_works() {
-    (cd "$AEGIS_REPO/specification" && lake --version)
+    (cd "$AEGIS_REPO/specification" && "$ELAN_HOME/bin/lake" --version)
 }
 
 python_deps() {
-    python -c "import pytest, hypothesis"
+    "$VIRTUAL_ENV/bin/python" -c "import pytest, hypothesis"
 }
 
 nosync_paths() {
