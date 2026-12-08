@@ -78,6 +78,7 @@ def test_flip_to_deny_window_then_violation_at_deadline(tmp_path):
     t5 = [v for v in result.violations if v.kind == "TEMP-5"]
     assert [(v.tick, v.expected, v.observed) for v in t5] == [(c + 10, "denied", "allowed")]
     assert result.requests_checked == 1  # the request inside the window is not judged
+    assert result.violation_counts_by_history == {("TEMP-4", "flip"): 1, ("TEMP-5", "flip"): 1}
 
 
 def test_flip_to_allow_window(tmp_path):
@@ -100,8 +101,20 @@ def test_flip_to_allow_window(tmp_path):
 
 
 def test_recovery_windows_excess_10_missing_20(tmp_path):
+    """The initial excess window is 10 ticks and the initial missing window 20 (TEMP-2), exactly."""
     s0 = START
-    for delete_at, add_at, want in [(s0 + 10, s0 + 20, set()), (s0 + 11, s0 + 21, {"excess", "missing"})]:
+    q_leave = ("a-two", "finance.review", "FINANCE-N-01", None)
+    for delete_at, add_at, want in [
+        (s0 + 10, s0 + 20, {}),
+        (
+            s0 + 11,
+            s0 + 21,
+            {
+                ("finance/eu", q_leave): [(s0 + 10, s0 + 11, "excess")],
+                ("finance/eu", Q): [(s0 + 20, s0 + 21, "missing")],
+            },
+        ),
+    ]:
         b = LogBuilder(s0, END)
         b.add_world(base_world())
         # excess: a-two is on leave (O denies) but the replica allows; missing: a-one has no grant on eu
@@ -114,7 +127,7 @@ def test_recovery_windows_excess_10_missing_20(tmp_path):
         b.delete_grant(delete_at, "finance/eu", "P-0002", "finance.review", "FINANCE-N-01")
         b.put_grant(add_at, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")
         result = run(b, tmp_path)
-        assert {d for ivs in result.discrepancies.values() for *_, d in ivs} == want
+        assert result.discrepancies == want
         for v in result.violations:
             assert v.window_history == "recovery"
 
@@ -149,6 +162,24 @@ def test_outage_extension(tmp_path):
         assert result.discrepancies == want
 
 
+def test_chained_outages_extend_the_deadline_to_a_fixpoint(tmp_path):
+    """Flip at 150, deadline 160. Outage one (155..159) moves it to 160 + 8 = 168. Outage two
+    (165..169) starts inside the extended deadline, not the original: it moves it to 170 + 8 = 178.
+    A single extension pass stops at 168 and flags a stale allow that is still within bounds."""
+    c = 150
+    for delete_at, expect in [(177, None), (179, [(178, 179, "excess")])]:
+        b = LogBuilder(START, END)
+        b.add_world(base_world(p1_status_at=c))
+        seed(b)
+        for r in FIN[1:]:
+            b.delete_grant(c + 1, r, "P-0001", "finance.review", "FINANCE-N-01")
+        b.outage_window("finance/eu", 155, 160)
+        b.outage_window("finance/eu", 165, 170)
+        b.delete_grant(delete_at, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")
+        want = {} if expect is None else {("finance/eu", Q): expect}
+        assert run(b, tmp_path).discrepancies == want
+
+
 def test_outage_overlapping_crash_window(tmp_path):
     c = 150
     b = LogBuilder(START, END)
@@ -165,14 +196,22 @@ def test_outage_overlapping_crash_window(tmp_path):
 
 
 def test_unavailable_ticks_not_checked(tmp_path):
+    """eu loses its grant at 110 and is down 120..129: the discrepancy is cut by the outage, and a
+    request on the down replica is not judged (it would be a violation if it were)."""
     b = LogBuilder(START, END)
     b.add_world(base_world())
     seed(b)
+    b.delete_grant(110, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")
     b.outage_window("finance/eu", 120, 130)
     b.delete_grant(125, "finance/us", "P-0001", "finance.review", "FINANCE-N-01")  # other replica still judged
+    b.request(125, "R-000001", "eu", "a-one", "finance.review", "FINANCE-N-01", outcome="deferred")
     result = run(b, tmp_path)
-    assert ("finance/eu", Q) not in result.discrepancies
-    assert result.discrepancies[("finance/us", Q)][0][:2] == (125, END)
+    assert result.discrepancies == {
+        ("finance/eu", Q): [(110, 120, "missing"), (130, END, "missing")],
+        ("finance/us", Q): [(125, END, "missing")],
+    }
+    assert result.requests_checked == 0
+    assert "TEMP-5" not in result.violation_counts
 
 
 def test_discrepancy_intervals_maximal(tmp_path):
@@ -200,13 +239,31 @@ def test_discrepancies_at_last_tick(tmp_path):
 
 
 def test_discrepancies_exclude_windows_and_outages(tmp_path):
+    """All three replicas keep a stale allow after the flip at 150; the window hides it until 160.
+
+    eu is down 155..164, which overlaps the window: the deadline moves to 165 + 8 = 173 (TEMP-3).
+    us is down 170..179, after the window closed: its stale allow was already visible at 160.
+    """
     c = 150
     b = LogBuilder(START, END)
     b.add_world(base_world(p1_status_at=c))
-    seed(b)  # eu, us, apac all keep a stale allow: inside the window until 160
+    seed(b)
+    b.outage_window("finance/eu", 155, 165)
+    b.outage_window("finance/us", 170, 180)
     result = run(b, tmp_path)
-    for (_, _), ivs in result.discrepancies.items():
-        assert all(a >= c + 10 for a, _, _ in ivs)
+    assert result.discrepancies == {
+        ("finance/eu", Q): [(173, END, "excess")],
+        ("finance/us", Q): [(160, 170, "excess"), (180, END, "excess")],
+        ("finance/apac", Q): [(160, END, "excess")],
+    }
+
+
+def test_discrepancies_with_a_window_and_no_outage(tmp_path):
+    c = 150
+    b = LogBuilder(START, END)
+    b.add_world(base_world(p1_status_at=c))
+    seed(b)
+    assert run(b, tmp_path).discrepancies == {(r, Q): [(160, END, "excess")] for r in FIN}
 
 
 def test_discrepancies_uncapped(tmp_path):
@@ -222,6 +279,7 @@ def test_discrepancies_uncapped(tmp_path):
     assert len([k for k in result.discrepancies if k[0] == "finance/eu"]) == 30
     assert len(result.violations) == 5
     assert result.violation_counts["TEMP-4"] == 30
+    assert result.violation_counts_by_history == {("TEMP-4", "recovery"): 30}  # counted past the cap
     assert not result.ok
 
 
@@ -272,7 +330,7 @@ def test_request_outcome_checked_outside_windows(tmp_path):
     b.request(111, "R-000002", "eu", "a-one", "finance.review", "FINANCE-N-01", outcome="denied")
     b.request(112, "R-000003", "eu", "a-two", "finance.review", "FINANCE-N-01", outcome="allowed")  # on leave
     b.request(113, "R-000004", "eu", "a-two", "finance.review", "FINANCE-N-01", outcome="denied")
-    b.request(114, "R-000005", "nowhere-ok", "a-one", "bogus.act", "X-1", outcome="denied")
+    b.request(114, "R-000005", "eu", "a-one", "bogus.act", "X-1", outcome="denied")
     b.outage_window("finance/us", 120, 130)
     b.request(125, "R-000006", "us", "a-one", "finance.review", "FINANCE-N-01", outcome="deferred")
     path = b.write(tmp_path / "observation.jsonl")
@@ -297,6 +355,7 @@ def test_unscheduled_crash_reported(tmp_path):
     b.end_invocation(140, "done")
     result = run(b, tmp_path)
     assert kinds(result) == {"TEMP-6": 2, "PROTO-6": 1}
+    assert result.violation_counts_by_history == {("TEMP-6", "none"): 2, ("PROTO-6", "none"): 1}
     assert sorted((v.kind, v.tick) for v in result.violations) == [("PROTO-6", 130), ("TEMP-6", 120), ("TEMP-6", 130)]
 
 
@@ -304,22 +363,54 @@ def test_unscheduled_crash_reported(tmp_path):
 
 
 def test_window_history_tagging(tmp_path):
+    """eu: recovery window then a flip window then a violation (flip wins); us: a violation tagged
+    recovery stays recovery although a flip window opens later; apac: no window at all (none)."""
     c = 150
     w = base_world(p1_status_at=c)
     b = LogBuilder(START, END)
     b.add_world(w)
-    seed(b, replicas=["finance/us", "finance/apac"])
+    seed(b, replicas=["finance/apac"])
     b.init_account("finance/eu", "a-one", "P-0001")  # missing at the start: recovery window (20)
-    b.delete_grant(c + 1, "finance/us", "P-0001", "finance.review", "FINANCE-N-01")
+    b.init_account("finance/us", "a-one", "P-0001")
+    b.put_grant(START + 5, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")  # converges in time
+    # eu then keeps the stale allow after the flip to deny at c; us never gets its grant
     b.delete_grant(START + 1, "finance/apac", "P-0001", "finance.review", "FINANCE-N-01")  # no window: "none"
     b.put_grant(START + 1, "finance/apac", "P-0001", "finance.review", "FINANCE-N-01")
     b.delete_grant(START + 3, "finance/apac", "P-0001", "finance.review", "FINANCE-N-01")
     b.put_grant(START + 4, "finance/apac", "P-0001", "finance.review", "FINANCE-N-01")
-    # the eu replica never gets its grant (recovery window closes at 120; later O flips to deny at c)
+    b.delete_grant(c + 1, "finance/apac", "P-0001", "finance.review", "FINANCE-N-01")
     result = run(b, tmp_path)
     tags = {(v.replica, v.tick): v.window_history for v in result.violations if v.kind == "TEMP-4"}
-    assert tags[("finance/apac", START + 3)] == "none"
-    assert tags[("finance/eu", START + 20)] == "recovery"
+    assert tags == {
+        ("finance/apac", START + 3): "none",
+        ("finance/us", START + 20): "recovery",
+        ("finance/eu", c + 10): "flip",
+    }
+    assert result.violation_counts_by_history == {
+        ("TEMP-4", "none"): 1,
+        ("TEMP-4", "recovery"): 1,
+        ("TEMP-4", "flip"): 1,
+    }
+
+
+def test_excess_then_missing_on_one_tuple_gives_two_intervals_and_two_violations(tmp_path):
+    """P-0001 is terminated at 130 and reinstated at 141. eu's grant is stale in [140, 141) (excess
+    once the deny window closes), then removed at 141 and not restored until the allow window
+    closes: missing from 151. The direction change is a new interval and a new violation."""
+    w = base_world(p1_status_at=130)
+    w.person("P-0001", status="active", dept="D-HQ", at=141)
+    b = LogBuilder(START, END)
+    b.add_world(w)
+    seed(b)
+    for r in FIN[1:]:  # the other replicas follow the oracle
+        b.delete_grant(131, r, "P-0001", "finance.review", "FINANCE-N-01")
+        b.put_grant(142, r, "P-0001", "finance.review", "FINANCE-N-01")
+    b.delete_grant(141, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")
+    b.put_grant(152, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")
+    result = run(b, tmp_path)
+    assert result.discrepancies == {("finance/eu", Q): [(140, 141, "excess"), (151, 152, "missing")]}
+    t4 = [(v.tick, v.expected, v.observed, v.window_history) for v in result.violations if v.kind == "TEMP-4"]
+    assert t4 == [(140, False, True, "flip"), (151, True, False, "flip")]
 
 
 # ----------------------------------------------------------------------------- TEMP-7
@@ -338,6 +429,160 @@ def test_malformed_log_fails_closed(tmp_path):
         check_log(p, oracle_factory)
 
 
+def _well_formed(tmp_path) -> list[dict]:
+    """A valid log with one invocation (a put_grant), one request, and every replica's availability."""
+    b = LogBuilder(START, END)
+    b.add_world(base_world())
+    seed(b)
+    b.put_grant(130, "finance/eu", "P-0001", "finance.review", "FINANCE-N-01")
+    b.put_account(131, "finance/eu", "a-one", "P-0001")
+    b.put_obo(132, "finance/eu", "P-0001", "P-0002", "finance.review", "FINANCE-N-01")
+    b.delete_obo(133, "finance/eu", "P-0001", "P-0002", "finance.review", "FINANCE-N-01")
+    b.delete_account(134, "finance/us", "a-one")
+    b.delete_grant(135, "finance/us", "P-0001", "finance.review", "FINANCE-N-01")
+    b.command(136, "replica.put_meta", "finance/eu", key="applied_seq", value="7")  # an evaluation tick, no rows
+    b.request(140, "R-000001", "eu", "a-one", "finance.review", "FINANCE-N-01", outcome="allowed")
+    return b.records()
+
+
+def _write(tmp_path, records) -> object:
+    import json
+
+    path = tmp_path / "edited.jsonl"
+    path.write_text(
+        "".join(json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in records), encoding="utf-8"
+    )
+    return path
+
+
+def _drop(kind, **match):
+    def edit(records):
+        return [r for r in records if not (r["k"] == kind and all(r.get(k) == v for k, v in match.items()))]
+
+    return edit
+
+
+def _drop_one(kind):
+    def edit(records):
+        out, dropped = [], False
+        for r in records:
+            if r["k"] == kind and not dropped:
+                dropped = True
+                continue
+            out.append(r)
+        return out
+
+    return edit
+
+
+def _set(kind, path, value, *, where=None):
+    """Set (or with value `...` delete) a nested key on every record of `kind` matching `where`."""
+
+    def edit(records):
+        for r in records:
+            if r["k"] != kind or not all(r.get(k) == v for k, v in (where or {}).items()):
+                continue
+            target = r
+            for step in path[:-1]:
+                target = target[step]
+            if value is ...:
+                target.pop(path[-1], None)
+            else:
+                target[path[-1]] = value
+        return records
+
+    return edit
+
+
+def _duplicate(kind):
+    def edit(records):
+        return [*records, *[r for r in records if r["k"] == kind]]
+
+    return edit
+
+
+_MALFORMED = {
+    "no end record": _drop("end"),
+    "two end records": _duplicate("end"),
+    "end at the wrong tick": _set("end", ["t"], END - 1),
+    "invoke without end_invocation": _drop_one("end_invocation"),
+    "end_invocation without invoke": _drop_one("invoke"),
+    "init_row account without subject": _set("init_row", ["row", "subject_id"], ..., where={"table": "accounts"}),
+    "init_row grant without valid_until": _set("init_row", ["row", "valid_until"], ..., where={"table": "grants"}),
+    "init_row of an unknown table": _set("init_row", ["table"], "nonsense", where={"table": "accounts"}),
+    "put_grant without valid_from": _set("cmd", ["args", "valid_from"], ..., where={"op": "replica.put_grant"}),
+    "put_account without enabled": _set("cmd", ["args", "enabled"], ..., where={"op": "replica.put_account"}),
+    "put_obo without principal": _set("cmd", ["args", "principal_id"], ..., where={"op": "replica.put_obo"}),
+    "delete_obo without action": _set("cmd", ["args", "action"], ..., where={"op": "replica.delete_obo"}),
+    "delete_account without account": _set("cmd", ["args", "account_id"], ..., where={"op": "replica.delete_account"}),
+    "delete_grant without resource": _set("cmd", ["args", "resource_id"], ..., where={"op": "replica.delete_grant"}),
+    "request in an unknown region": _set("request", ["region"], "mars"),
+    "request without region": _set("request", ["region"], ...),
+    "request without outcome": _set("request", ["outcome"], ...),
+    "request with an unknown outcome": _set("request", ["outcome"], "maybe"),
+    "no availability for a replica": _drop("init_availability", replica="procurement/us"),
+    "cmd outside the run": _set("cmd", ["t"], END, where={"op": "replica.put_grant"}),
+}
+
+
+def test_the_well_formed_log_is_accepted(tmp_path):
+    check_log(_write(tmp_path, _well_formed(tmp_path)), oracle_factory)
+
+
+@pytest.mark.parametrize("name", sorted(_MALFORMED))
+def test_malformed_log_is_rejected_not_defaulted_or_crashed(tmp_path, name):
+    """Each case would otherwise be judged on a guess (default availability, a missing end) or die
+    with a KeyError; the reward must come from a log that is complete, or from nothing."""
+    path = _write(tmp_path, _MALFORMED[name](_well_formed(tmp_path)))
+    with pytest.raises(LogFormatError):
+        check_log(path, oracle_factory)
+
+
+# ----------------------------------------------------------------------------- recorded provenance
+
+
+def _record(tmp_path, world, *, scenario_id="syn", versions=None):
+    out = tmp_path / "expectations.json"
+    record_expectations(
+        PolicyOracle(world.versions),
+        world.versions if versions is None else versions,
+        START,
+        END,
+        out,
+        scenario_id=scenario_id,
+    )
+    return out
+
+
+def _recorded_run(tmp_path, world, expectations):
+    b = LogBuilder(START, END)
+    b.add_world(world)
+    seed(b)
+    path = b.write(tmp_path / "observation.jsonl")
+    return check_log(path, lambda versions: RecordedOracle.from_file(expectations))
+
+
+def test_recorded_expectations_of_another_scenario_are_refused(tmp_path):
+    """Verdicts from a different scenario would silently judge this run against the wrong oracle."""
+    w = base_world()
+    assert _recorded_run(tmp_path, w, _record(tmp_path, w)).ok
+    with pytest.raises(LogFormatError, match="scenario"):
+        _recorded_run(tmp_path, w, _record(tmp_path, w, scenario_id="S0"))
+
+
+def test_recorded_expectations_of_other_source_versions_are_refused(tmp_path):
+    """Same scenario id, different sources (one extra version): the recording is stale."""
+    other = base_world()
+    other.person("P-0002", status="active", dept="D-HQ", at=50)
+    with pytest.raises(LogFormatError, match="versions"):
+        _recorded_run(tmp_path, base_world(), _record(tmp_path, other))
+
+
+def test_recorded_digest_ignores_version_order(tmp_path):
+    w = base_world()
+    assert _recorded_run(tmp_path, w, _record(tmp_path, w, versions=list(reversed(w.versions)))).ok
+
+
 # ----------------------------------------------------------------------------- recorded oracle
 
 
@@ -346,8 +591,9 @@ def test_recorded_oracle_round_trip(tmp_path):
     w = random_world(rng)
     live = PolicyOracle(w.versions)
     out = tmp_path / "exp.json"
-    record_expectations(live, w.versions, 5, 60, out)
+    record_expectations(live, w.versions, 5, 60, out, scenario_id="syn")
     rec = RecordedOracle.from_file(out)
+    assert rec.provenance()["scenario_id"] == "syn"
     assert rec.change_points() == live.change_points()
     for app in ("documents", "finance", "procurement", "workflow"):
         universe = rec.universe(app)
@@ -419,13 +665,21 @@ def _random_log(seed: int, tmp_path):
         else:
             b.delete_obo(t, replica, rng.choice(subjects), rng.choice(PERSONS), action, resource(app))
     for replica in rng.sample(replicas, rng.randint(0, 3)):
-        start = rng.randint(_S0 - 3, _E - 2)
-        end = start + rng.randint(1, 12)
-        if start < _S0:
-            b.init_availability(replica, False)
-            b.outage(max(end, _S0), replica, True) if end >= _S0 else None
-        else:
-            b.outage(start, replica, False)
+        spans, cursor = [], _S0 - 3
+        for _ in range(rng.randint(1, 2)):  # up to two separate outages per replica
+            if cursor > _E - 2:
+                break
+            start = rng.randint(cursor, min(_E - 2, cursor + 25))
+            end = start + rng.randint(1, 12)
+            spans.append((start, end))
+            cursor = end + 1
+        for start, end in spans:
+            if end < _S0:  # over before the run starts: the replica is available throughout, no record
+                continue
+            if start < _S0:
+                b.init_availability(replica, False)
+            else:
+                b.outage(start, replica, False)
             if end < _E:
                 b.outage(end, replica, True)
     for i in range(rng.randint(0, 30)):
@@ -619,6 +873,16 @@ def test_event_driven_equals_per_tick(tmp_path_factory, seed):
     assert got_t5 == naive_t5
 
 
+def test_random_logs_never_leave_a_replica_down_without_a_recovery_record():
+    """The generator bug this pins: an outage that ended before the run still marked the replica down."""
+    for seed_value in range(80):
+        b, _ = _random_log(seed_value, None)
+        records = b.records()
+        down = {r["replica"] for r in records if r["k"] == "init_availability" and not r["available"]}
+        back = {r["replica"] for r in records if r["k"] == "outage" and r["available"] and r["t"] >= _S0}
+        assert down <= back, (seed_value, down - back)
+
+
 def test_random_logs_exercise_discrepancies_and_request_violations(tmp_path):
     """Guards the equivalence test against a silent no-op: most random logs must have something to compare."""
     with_disc = with_t5 = with_windows_closing = 0
@@ -686,7 +950,7 @@ def test_recorded_oracle_gives_the_same_verdicts_as_the_live_oracle(tmp_path, se
     b, w = _random_log(seed_value, tmp_path)
     path = b.write(tmp_path / "observation.jsonl")
     expectations = tmp_path / "expectations.json"
-    record_expectations(PolicyOracle(w.versions), w.versions, _S0, _E, expectations)
+    record_expectations(PolicyOracle(w.versions), w.versions, _S0, _E, expectations, scenario_id="syn")
     live = check_log(path, oracle_factory, max_violations=10**6)
     recorded = check_log(path, lambda versions: RecordedOracle.from_file(expectations), max_violations=10**6)
     assert recorded == live

@@ -12,9 +12,9 @@ from bisect import bisect_right
 from collections.abc import Iterable
 from pathlib import Path
 
-from independent_oracle.history_checker.checker import APPS, OracleLike, derive_universe
+from independent_oracle.history_checker.checker import APPS, OracleLike, derive_universe, versions_digest
 
-_FORMAT = 1
+_FORMAT = 2
 _CACHE_SIZE = 4
 
 
@@ -22,10 +22,14 @@ def _key(q: tuple) -> tuple:
     return tuple("" if x is None else x for x in q)
 
 
-def record_expectations(oracle: OracleLike, versions: Iterable[dict], start: int, end: int, out_path: Path) -> None:
+def record_expectations(
+    oracle: OracleLike, versions: Iterable[dict], start: int, end: int, out_path: Path, *, scenario_id: str
+) -> None:
     """Record, for the run `[start, end)`, the allowed intervals of every universe tuple per app.
 
     The universe is the oracle's own plus the authoritative part derived from `versions` (TEMP-0).
+    The file also carries the scenario id and a digest of `versions`: `check_log` refuses a recording
+    whose provenance differs from the log's.
     """
     versions = list(versions)
     change_points = sorted(oracle.change_points())
@@ -46,7 +50,15 @@ def record_expectations(oracle: OracleLike, versions: Iterable[dict], start: int
         for q, began in opened.items():
             intervals[q].append([began, end])
         apps[app] = [[*q, ivs] for q, ivs in sorted(intervals.items(), key=lambda item: _key(item[0]))]
-    data = {"format": _FORMAT, "start": start, "end": end, "change_points": change_points, "apps": apps}
+    data = {
+        "format": _FORMAT,
+        "scenario_id": scenario_id,
+        "versions_sha256": versions_digest(versions),
+        "start": start,
+        "end": end,
+        "change_points": change_points,
+        "apps": apps,
+    }
     Path(out_path).write_text(json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
 
 
@@ -55,6 +67,7 @@ class RecordedOracle:
         if data.get("format") != _FORMAT:
             raise ValueError("unknown expectations format")
         self.start, self.end = data["start"], data["end"]
+        self._provenance = {"scenario_id": data["scenario_id"], "versions_sha256": data["versions_sha256"]}
         self._change_points: list[int] = list(data["change_points"])
         self._tuples: dict[str, dict[tuple, list[tuple[int, int]]]] = {}
         for app, entries in data["apps"].items():
@@ -66,6 +79,10 @@ class RecordedOracle:
     @classmethod
     def from_file(cls, path: Path) -> RecordedOracle:
         return cls(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    def provenance(self) -> dict[str, str]:
+        """The scenario id and the source-versions digest this recording was made from."""
+        return dict(self._provenance)
 
     def change_points(self) -> list[int]:
         return list(self._change_points)

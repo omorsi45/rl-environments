@@ -16,6 +16,7 @@ request's own tuple (TEMP-5).
 
 from __future__ import annotations
 
+import hashlib
 import heapq
 import json
 import math
@@ -57,6 +58,24 @@ _ROW_OPS = frozenset(
 )
 
 
+_ROW_FIELDS: dict[str, tuple[str, ...]] = {
+    "accounts": ("account_id", "subject_id", "enabled"),
+    "grants": ("subject_id", "action", "resource_id", "valid_from", "valid_until"),
+    "obo": ("actor_id", "principal_id", "action", "resource_id", "valid_from", "valid_until"),
+    "meta": (),
+}
+_OP_FIELDS: dict[str, tuple[str, ...]] = {
+    "replica.put_account": _ROW_FIELDS["accounts"],
+    "replica.delete_account": ("account_id",),
+    "replica.put_grant": _ROW_FIELDS["grants"],
+    "replica.delete_grant": ("subject_id", "action", "resource_id"),
+    "replica.put_obo": _ROW_FIELDS["obo"],
+    "replica.delete_obo": ("actor_id", "principal_id", "action", "resource_id"),
+}
+_REQUEST_FIELDS = ("t", "rid", "region", "account", "action", "resource", "on_behalf_of", "outcome")
+_OUTCOMES = frozenset({"allowed", "denied", "rejected", "deferred"})
+
+
 class LogFormatError(ValueError):
     """The observation log is malformed; nothing is judged from it."""
 
@@ -67,6 +86,15 @@ class OracleLike(Protocol):
     def change_points(self) -> list[int]: ...
 
     def allowed_set(self, t: int, app: str, tuples: Iterable[tuple]) -> set[tuple]: ...
+
+
+def versions_digest(versions: Iterable[dict]) -> str:
+    """sha256 over the canonical stored versions, independent of their order."""
+    lines = sorted(
+        json.dumps({name: v[name] for name in _VERSION_FIELDS}, sort_keys=True, separators=(",", ":"))
+        for v in versions
+    )
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 class BusinessLike(Protocol):
@@ -100,6 +128,7 @@ class CheckResult:
     ok: bool
     violations: list[Violation]
     violation_counts: dict[str, int]
+    violation_counts_by_history: dict[tuple[str, str], int]
     discrepancies: dict[tuple[str, tuple], list[tuple[int, int, str]]]
     requests_checked: int
 
@@ -122,6 +151,15 @@ class _Log:
     crashes: list[dict]
 
 
+def _need(obj: object, fields: tuple[str, ...], what: str, line: int) -> dict:
+    if not isinstance(obj, dict):
+        raise LogFormatError(f"line {line}: {what} is not an object")
+    missing = [f for f in fields if f not in obj]
+    if missing:
+        raise LogFormatError(f"line {line}: {what} lacks {', '.join(missing)}")
+    return obj
+
+
 def _read_log(path: Path) -> _Log:
     header: dict | None = None
     versions: list[dict] = []
@@ -133,6 +171,9 @@ def _read_log(path: Path) -> _Log:
     requests: dict[int, list[dict]] = defaultdict(list)
     crashes: list[dict] = []
     pending_ticks: list[tuple[int, str]] = []
+    invoked: set[int] = set()
+    ended: set[int] = set()
+    end_ticks: list[int] = []
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
             line = line.strip()
@@ -147,38 +188,74 @@ def _read_log(path: Path) -> _Log:
             kind = rec["k"]
             try:
                 if kind == "header":
+                    if header is not None:
+                        raise LogFormatError(f"line {n}: a second header")
                     header = {"scenario_id": rec["scenario_id"], "start": rec["start_tick"], "end": rec["end_tick"]}
                 elif kind in ("init_version", "commit"):
                     versions.append({name: rec[name] for name in _VERSION_FIELDS})
                 elif kind == "init_row":
                     replica = _replica(rec["replica"], n)
-                    init_rows.append((replica, rec["table"], rec["row"]))
+                    table = rec["table"]
+                    if table not in _ROW_FIELDS:
+                        raise LogFormatError(f"line {n}: unknown replica table {table!r}")
+                    _need(rec["row"], _ROW_FIELDS[table], f"{table} row", n)
+                    init_rows.append((replica, table, rec["row"]))
                 elif kind == "init_availability":
-                    init_avail[_replica(rec["replica"], n)] = bool(rec["available"])
+                    replica = _replica(rec["replica"], n)
+                    if replica in init_avail or not isinstance(rec["available"], bool):
+                        raise LogFormatError(f"line {n}: a repeated or non-boolean availability for {replica}")
+                    init_avail[replica] = rec["available"]
                 elif kind == "init_business":
                     init_business.append({"app": rec["app"], "key": rec["key"], "value": rec["value"]})
                 elif kind == "outage":
-                    outages.append((rec["t"], _replica(rec["replica"], n), bool(rec["available"])))
+                    if not isinstance(rec["available"], bool):
+                        raise LogFormatError(f"line {n}: a non-boolean availability")
+                    outages.append((rec["t"], _replica(rec["replica"], n), rec["available"]))
+                    pending_ticks.append((rec["t"], kind))
+                elif kind == "invoke":
+                    if rec["invocation"] in invoked:
+                        raise LogFormatError(f"line {n}: invocation {rec['invocation']!r} invoked twice")
+                    invoked.add(rec["invocation"])
                     pending_ticks.append((rec["t"], kind))
                 elif kind == "cmd":
                     if rec["ok"] is True and rec["chg"] is not None and rec["op"] in _ROW_OPS:
                         _replica(rec["replica"], n)
+                        _need(rec["args"], _OP_FIELDS.get(rec["op"], ()), f"{rec['op']} arguments", n)
                         cmds[rec["t"]].append(rec)
                         pending_ticks.append((rec["t"], kind))
                 elif kind == "request":
+                    _need(rec, _REQUEST_FIELDS, "request", n)
+                    if rec["region"] not in REGIONS:
+                        raise LogFormatError(f"line {n}: unknown region {rec['region']!r}")
+                    if rec["outcome"] not in _OUTCOMES:
+                        raise LogFormatError(f"line {n}: unknown outcome {rec['outcome']!r}")
                     requests[rec["t"]].append(rec)
                     pending_ticks.append((rec["t"], kind))
                 elif kind == "end_invocation":
+                    if rec["invocation"] in ended:
+                        raise LogFormatError(f"line {n}: invocation {rec['invocation']!r} ended twice")
+                    ended.add(rec["invocation"])
                     pending_ticks.append((rec["t"], kind))
                     if rec["status"] == "crash":
                         crashes.append(rec)
+                elif kind == "end":
+                    end_ticks.append(rec["t"])
             except (KeyError, TypeError) as exc:
                 raise LogFormatError(f"line {n}: bad {kind} record ({exc!r})") from exc
     if header is None:
         raise LogFormatError("no header record")
     start, end = header["start"], header["end"]
+    if not isinstance(start, int) or not isinstance(end, int) or isinstance(start, bool) or isinstance(end, bool):
+        raise LogFormatError("the header's start_tick and end_tick are not integers")
+    if end_ticks != [end]:
+        raise LogFormatError(f"the log must hold exactly one end record, at tick {end}; found {end_ticks!r}")
+    if invoked != ended:
+        raise LogFormatError(f"invocations without a matching end or invoke record: {sorted(invoked ^ ended)!r}")
+    missing = [r for r in REPLICAS if r not in init_avail]
+    if missing:
+        raise LogFormatError(f"no init_availability record for {', '.join(missing)}")
     for t, kind in pending_ticks:
-        if not isinstance(t, int) or not start <= t < end:
+        if not isinstance(t, int) or isinstance(t, bool) or not start <= t < end:
             raise LogFormatError(f"a {kind} record at tick {t!r} lies outside the run [{start}, {end})")
     return _Log(
         header["scenario_id"], start, end, versions, init_rows, init_avail, init_business, outages, cmds, requests, crashes
@@ -397,7 +474,7 @@ class _Checker:
     # ------------------------------------------------------------------ availability (TIME-1)
 
     def _build_availability(self) -> None:
-        up = {r: self.log.init_avail.get(r, True) for r in REPLICAS}
+        up = {r: self.log.init_avail[r] for r in REPLICAS}
         began = {r: _LONG_AGO for r in REPLICAS}
         self.runs: dict[str, list[tuple[float, float]]] = {r: [] for r in REPLICAS}
         self.outage_ticks: set[int] = set()
@@ -619,13 +696,16 @@ class _Checker:
             key=lambda v: (v.tick, _KIND_RANK[v.kind], v.replica or "", _tuple_key(v.tuple)),
         )
         counts: dict[str, int] = {}
+        by_history: dict[tuple[str, str], int] = {}
         for v in ordered:
             counts[v.kind] = counts.get(v.kind, 0) + 1
+            by_history[(v.kind, v.window_history)] = by_history.get((v.kind, v.window_history), 0) + 1
         discrepancies = {key: sorted(ivs) for key, ivs in self.discrepancies.items()}
         return CheckResult(
             ok=not ordered,
             violations=ordered[: self.max_violations],
             violation_counts=counts,
+            violation_counts_by_history=by_history,
             discrepancies=discrepancies,
             requests_checked=self.requests_checked,
         )
@@ -644,5 +724,14 @@ def check_log(
     """
     log = _read_log(Path(obs_path))
     oracle = oracle_factory(list(log.versions))
+    provenance = getattr(oracle, "provenance", None)
+    if callable(provenance):  # recorded expectations must belong to this very run
+        given = provenance()
+        if given.get("scenario_id") != log.scenario_id:
+            raise LogFormatError(
+                f"recorded expectations are for scenario {given.get('scenario_id')!r}, the log is of {log.scenario_id!r}"
+            )
+        if given.get("versions_sha256") != versions_digest(log.versions):
+            raise LogFormatError("recorded expectations were made from other source versions than the log's")
     business = None if business_factory is None else business_factory(list(log.versions), list(log.init_business))
     return _Checker(log, oracle, business, max_violations).run()

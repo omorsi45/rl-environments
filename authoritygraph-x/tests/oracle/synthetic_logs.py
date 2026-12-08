@@ -10,6 +10,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+REPLICAS = tuple(
+    f"{app}/{region}"
+    for app in ("documents", "finance", "procurement", "workflow")
+    for region in ("apac", "eu", "us")
+)
 _RANK = {"commit": 0, "outage": 1, "invoke": 2, "cmd": 2, "end_invocation": 2, "request": 3}
 _VERSION_FIELDS = ("source", "record_id", "record_version", "committed_at", "effective_at", "deleted", "body")
 
@@ -31,6 +36,7 @@ class LogBuilder:
         self._next_invocation = 1
         self._n: dict[int, int] = {}
         self._ended: set[int] = set()
+        self._availability: dict[str, bool] = {}
 
     # ------------------------------------------------------------------ internals
 
@@ -111,7 +117,7 @@ class LogBuilder:
         )
 
     def init_availability(self, replica: str, available: bool) -> None:
-        self._head.append({"k": "init_availability", "replica": replica, "available": available})
+        self._availability[replica] = available
 
     def init_business(self, app: str, key: list, value) -> None:
         self._head.append({"k": "init_business", "app": app, "key": key, "value": value})
@@ -234,6 +240,10 @@ class LogBuilder:
             }
         ]
         out += self._head
+        for replica in REPLICAS:  # the platform writes one record per replica; available unless said otherwise
+            out.append(
+                {"k": "init_availability", "replica": replica, "available": self._availability.get(replica, True)}
+            )
         tick_recs = list(self._ticks)
         for t in sorted(set(self._invocation) - self._ended):  # invocations that simply finish
             self._count += 1
