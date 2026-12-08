@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from meridian import constants, snapshot
 from meridian import isolation as iso
 from meridian import scenario as scenario_io
+from meridian.business import BusinessEngine
 from meridian.constants import (
     INVOCATION_CPU_S,
     MSG_LIMIT,
@@ -122,7 +123,7 @@ class BusinessHook(Protocol):
 
 
 class NullBusiness:
-    """The default hook: no business rules and no effects.
+    """A hook with no business rules and no effects (the runtime's default is `BusinessEngine`).
 
     It decides only the first two steps of [BIZ-2]: `deferred` when the executing replica is down, `denied`
     when its local decision says no, and `allowed` otherwise. It hands out the workflow steps a snapshot
@@ -182,7 +183,7 @@ class Runtime:
     `stats.json` and `final/state.sqlite` under `out_dir`.
 
     `state` is mutated in place and is the final platform state afterwards. `business` defaults to
-    `NullBusiness(state)`. The limits default to the constants and are parameters so tests can shrink them.
+    `BusinessEngine(state)`, the business layer of `business-contract.md`; `NullBusiness` skips its rules. The limits default to the constants and are parameters so tests can shrink them.
     """
 
     def __init__(
@@ -206,7 +207,7 @@ class Runtime:
         self.out_dir = Path(out_dir)
         self.isolation = isolation if isolation is not None else IsolationConfig.none()
         self.isolation.require()  # requested isolation that cannot be applied is a refusal, not a fallback
-        self.business: BusinessHook = business if business is not None else NullBusiness(state)
+        self.business: BusinessHook = business if business is not None else BusinessEngine(state)
         self.limits = limits or Limits()
 
         self._log: ObservationLog | None = None
@@ -241,6 +242,9 @@ class Runtime:
             "messages": 0,
             "ticks": 0,
         }
+        self._inv_messages = 0  # messages the controller sent in the invocation being served
+        self._max_inv_messages = 0
+        self._max_inv_cpu = 0.0
 
     # --- the run ----------------------------------------------------------------------------------------
 
@@ -316,6 +320,8 @@ class Runtime:
             "invocations": self._stats["invocations"],
             "crashes": dict(sorted(self._stats["crashes"].items())),
             "messages": self._stats["messages"],
+            "max_invocation_messages": self._max_inv_messages,
+            "max_invocation_cpu_seconds": round(self._max_inv_cpu, 6),
             "ticks": self._stats["ticks"],
             "cpu_seconds": round(self._cpu_prior, 6),
             "wall_seconds_in_invocations": round(self._wall_used, 6),
@@ -450,7 +456,10 @@ class Runtime:
         proc, cpu_base = self._ensure_process()
         proc.send({"op": "invoke", "invocation": invocation, "now": t, "triggers": triggers})
         self._stats["invocations"] += 1
+        self._inv_messages = 0
         outcome = self._serve(t, invocation, crash, proc, wall_start, cpu_base)
+        self._max_inv_messages = max(self._max_inv_messages, self._inv_messages)
+        self._max_inv_cpu = max(self._max_inv_cpu, proc.cpu_seconds() - cpu_base)
         elapsed = time.monotonic() - wall_start
         self._wall_used += elapsed
         if outcome is None:
@@ -518,6 +527,7 @@ class Runtime:
             if line is None:
                 continue
             messages += 1
+            self._inv_messages = messages
             self._stats["messages"] += 1
             if messages > limits.msg_limit:
                 return "budget_messages", False

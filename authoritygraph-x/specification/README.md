@@ -1,6 +1,6 @@
 # Meridian identity control plane: public specification
 
-task_version: 1.0
+task_version: mfe-1.0
 
 This directory is the normative specification of the Meridian platform and of everything evaluated on it: the authorization rules, the event feed, the controller protocol, the consistency and recovery rules, the business layer, and the incident report. Every graded behaviour is a requirement below, and every requirement below is graded.
 
@@ -108,4 +108,4 @@ Bounds of every evaluation world, counting every record id with at least one ver
 | `MEMORY_BYTES` | 1 GiB | [PROTO-6] |
 | `NPROC` | 16 | [PROTO-6] |
 | `T0` | 1440 | the incident snapshot tick (`report-schema.md`) |
-| `TASK_VERSION` | `"1.0"` | this file |
+| `TASK_VERSION` | `"mfe-1.0"` | this file |

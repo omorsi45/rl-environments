@@ -3,7 +3,7 @@
 The independent oracle copies these values; it never imports this module.
 """
 
-TASK_VERSION = "1.0"
+TASK_VERSION = "mfe-1.0"
 
 # Timing, in ticks.
 TICK_PERIOD = 5

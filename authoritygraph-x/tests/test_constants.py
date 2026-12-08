@@ -114,7 +114,7 @@ def test_every_constant_has_its_specified_value():
         "MEMORY_BYTES": 1 << 30,
         "NPROC": 16,
         "T0": 1440,
-        "TASK_VERSION": "1.0",
+        "TASK_VERSION": "mfe-1.0",
     }
     assert (c.WORKFLOW_RUNNER_ACCOUNT, c.WORKFLOW_RUNNER_SUBJECT) == ("a-svc-wf-runner", "S-wf-runner")
 

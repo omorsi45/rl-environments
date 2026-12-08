@@ -877,7 +877,7 @@ def test_observation_log_shapes(tmp_path):
         seen.add(kind)
     assert seen == set(SHAPES)  # every kind occurred
     assert obs[0]["k"] == "header" and obs[-1] == {"k": "end", "t": 16}
-    assert obs[0]["constants"]["WATCHDOG_S"] == 60 and obs[0]["task_version"] == "1.0"
+    assert obs[0]["constants"]["WATCHDOG_S"] == 60 and obs[0]["task_version"] == "mfe-1.0"
     init_order = ["init_version", "init_row", "init_availability", "init_business"]
     init = [r["k"] for r in itertools.takewhile(lambda r: r["k"] in init_order, obs[1:])]
     assert init == sorted(init, key=init_order.index)  # versions, rows, availability, business
@@ -1006,6 +1006,28 @@ def test_stats_are_written_beside_the_log_and_hold_the_timing(tmp_path):
     assert stats["cpu_seconds"] >= 0 and stats["wall_seconds"] >= 0
     assert stats["isolation"]["applied"] is False
     assert not any("cpu" in json.dumps(r) or "wall" in json.dumps(r) for r in obs)  # never in the log
+
+
+def test_stats_report_the_largest_invocation_budget_use(tmp_path):
+    # Catches budget headroom that cannot be read back: calibration and the QA budget assertions need the
+    # heaviest single invocation, not the totals. Tick 5 sends three commands and `done`; the others only `done`.
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            if msg["now"] == 5:
+                for _ in range(3):
+                    command("log", level="info", message="m")
+            done(msg)
+        """,
+    )
+    result, _, _ = run(tmp_path, controller, end=11)
+    stats = json.loads((tmp_path / "out" / "stats.json").read_text())
+    assert stats == result.stats
+    assert stats["invocations"] == 3 and stats["messages"] == 6
+    assert stats["max_invocation_messages"] == 4
+    assert isinstance(stats["max_invocation_cpu_seconds"], float)
+    assert 0 <= stats["max_invocation_cpu_seconds"] <= stats["cpu_seconds"] + 1.0
 
 
 def test_files_a_controller_leaves_in_home_are_gone_after_a_crash(tmp_path):

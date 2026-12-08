@@ -196,7 +196,7 @@ def test_report_schema_category_tables_cover_all_thirteen_in_order():
 
 
 def test_readme_holds_the_task_version():
-    assert re.search(r"^task_version: 1\.0$", (SPEC / "README.md").read_text(encoding="utf-8"), re.MULTILINE)
+    assert re.search(r"^task_version: mfe-1\.0$", (SPEC / "README.md").read_text(encoding="utf-8"), re.MULTILINE)
 
 
 def test_no_em_dashes_in_the_specification():
