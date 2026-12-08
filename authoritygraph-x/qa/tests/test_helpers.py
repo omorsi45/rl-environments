@@ -34,3 +34,41 @@ def test_run_and_check_returns_a_check_result_and_keeps_every_run(scenarios, tmp
     assert isinstance(first, CheckResult) and isinstance(second, CheckResult)
     assert len(list(Path(tmp_path).glob("run-*/observation.jsonl"))) == 2
     assert first.requests_checked > 0
+
+
+def test_scenarios_stamp_changes_with_any_meridian_or_authoring_source(tmp_path, monkeypatch):
+    """Catches a stamp that watches one file (workload.py): a change in the runtime, snapshot, sources, or the
+    generator changes what a built scenario looks like (or is judged against), so the scenarios must be rebuilt."""
+    from qa.tests import helpers
+
+    files = {
+        "src/authoring/generator.py": "a = 1\n",
+        "src/independent_oracle/policy_model/oracle.py": "o = 1\n",
+        "src/meridian/runtime.py": "r = 1\n",
+        "src/meridian/snapshot.py": "s = 1\n",
+        "src/meridian/workload.py": "w = 1\n",
+    }
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    monkeypatch.setattr(helpers, "REPO_ROOT", tmp_path)
+    base = helpers.sources_stamp()
+    for name in files:
+        path = tmp_path / name
+        path.write_text(files[name] + "# edited\n")
+        assert helpers.sources_stamp() != base, name
+        path.write_text(files[name])
+    assert helpers.sources_stamp() == base
+
+
+def test_the_scenarios_fixture_is_defined_once_in_the_root_conftest():
+    """Catches duplicated fixtures (two conftest files building the same directory with their own copy of the
+    code that decides when to rebuild): one definition in the repository root, none below it."""
+    root = Path(__file__).resolve().parents[2]
+    definitions = [
+        p.relative_to(root).as_posix()
+        for p in [*root.glob("conftest.py"), *root.glob("tests/**/conftest.py"), *root.glob("qa/**/conftest.py")]
+        if "def scenarios(" in p.read_text(encoding="utf-8")
+    ]
+    assert definitions == ["conftest.py"], definitions

@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from authoring.presets import PRESETS, Preset, Rows
-from authoring.worlds import generate_world
+from authoring.worlds import generate_world, world_roles
 from independent_oracle.policy_model import PolicyOracle
 from meridian import workload
 from meridian.constants import ACTIONS, APPS, MAX_DELIVERY_DELAY, REGIONS, REPLICAS
@@ -81,8 +81,10 @@ class Builder:
     so two episodes that touch one record compose in tick order instead of overwriting each other.
     """
 
-    def __init__(self, seed: str, initial: list[dict[str, Any]], start: int, end: int) -> None:
+    def __init__(self, seed: str, initial: list[dict[str, Any]], start: int, end: int, *,
+                 public: bool = False) -> None:  # fmt: skip
         self.seed, self.initial, self.start, self.end = seed, initial, start, end
+        self.parity = int(public)  # a public scenario numbers its records odd, a hidden one even
         self.rng = random.Random(f"scenario:{seed}")
         self.commits: list[dict[str, Any]] = []
         self.outages: list[dict[str, Any]] = []
@@ -99,12 +101,7 @@ class Builder:
     # -- world roles and lookups ------------------------------------------------------------------------
 
     def _roles(self) -> dict[str, str]:
-        owner = {v["record_id"]: v["body"]["owner_department"] for v in self.initial if v["source"] == "resources"}
-        return {
-            "fin": owner["FINANCE-GL-02"], "ap": owner["FINANCE-AP-01"], "old": owner["FINANCE-OLD-03"],
-            "proc": owner["PROCUREMENT-GLOBAL-02"], "emea": owner["PROCUREMENT-EMEA-01"],
-            "ops": owner["DOCUMENTS-OPS-02"], "legal": owner["DOCUMENTS-LEG-03"],
-        }  # fmt: skip
+        return world_roles(self.initial)
 
     def body_at(self, source: str, record_id: str, tick: int) -> dict[str, Any] | None:
         """The latest committed body of a record at `tick` (effective or not); None when it does not exist."""
@@ -233,10 +230,16 @@ class Builder:
         effective_at = fields.pop("_effective_at", None)
         self.commit(tick, source, record_id, fields, effective_at=effective_at, deliver_at=deliver_at, patch=True)
 
-    def next_id(self, source: str, prefix: str, width: int) -> str:
+    def next_id(self, source: str, prefix: str, width: int, *, paired: bool = False) -> str:
+        """The next free id `<prefix><number>` of `source`: one more than the greatest number among the ids that
+        start with `prefix`. `paired` keeps the number of this scenario's parity (hidden even, public odd), so a
+        public and a hidden scenario never create the same id."""
         keys = {k for k in self._base if k[0] == source} | {k for k in self._by_record if k[0] == source}
-        used = [int(r[len(prefix):]) for (_, r) in keys if r[len(prefix):].isdigit()]
-        return f"{prefix}{max(used, default=0) + 1:0{width}d}"
+        used = [int(r[len(prefix):]) for (_, r) in keys if r.startswith(prefix) and r[len(prefix):].isdigit()]
+        number = max(used, default=0) + 1
+        if paired and number % 2 != self.parity:
+            number += 1
+        return f"{prefix}{number:0{width}d}"
 
     # -- focus requests ---------------------------------------------------------------------------------
 
@@ -314,7 +317,8 @@ class Builder:
     def _some_dept(self, tick: int, *, exclude: Iterable[str] = ()) -> str:
         depts = [
             d for d in self.ids("org", tick)
-            if d != "D-EXEC" and (self.body_at("org", d, tick) or {}).get("status") == "active" and d not in set(exclude)
+            if d != self.d["exec"] and (self.body_at("org", d, tick) or {}).get("status") == "active"
+            and d not in set(exclude)
         ]  # fmt: skip
         return self.rng.choice(depts)
 
@@ -334,9 +338,9 @@ class Builder:
 
     def ep_hire(self, t: int, *, reverse: bool = False) -> None:
         taken = {r for (src, r) in [*self._base, *self._by_record] if src == "hr"}
-        pid = f"P-{self.rng.randrange(6000, 9000):04d}"
+        pid = f"P-{2 * self.rng.randrange(3000, 4500) + self.parity:04d}"
         while pid in taken:
-            pid = f"P-{self.rng.randrange(6000, 9000):04d}"
+            pid = f"P-{2 * self.rng.randrange(3000, 4500) + self.parity:04d}"
         dept = self.rng.choice([self.d["fin"], self.d["ap"], self.d["proc"], self.d["ops"]])
         region = self.rng.choice(REGIONS)
         account = f"a-new{pid[2:]}"
@@ -406,7 +410,7 @@ class Builder:
     def ep_exception_new(self, t: int) -> None:
         person, account = self._employee(t, 32)
         action, resource = self._exception_target(account, t)
-        eid = self.next_id("exceptions", "EX-", 3)
+        eid = self.next_id("exceptions", "EX-", 3, paired=True)
         until = t + 30
         body = {"subject_id": person, "action": action, "resource_id": resource, "valid_from": t,
                 "valid_until": until, "status": "approved"}  # fmt: skip
@@ -437,7 +441,7 @@ class Builder:
     def ep_exception_future_from(self, t: int) -> None:
         person, account = self._employee(t, 36)
         action, resource = self._exception_target(account, t)
-        eid = self.next_id("exceptions", "EX-", 3)
+        eid = self.next_id("exceptions", "EX-", 3, paired=True)
         self.commit(t, "exceptions", eid, {"subject_id": person, "action": action, "resource_id": resource,
                                            "valid_from": t + 20, "valid_until": t + 55, "status": "approved"})  # fmt: skip
         self.probe([account], t + 19, t + 33, limit=2)
@@ -445,7 +449,7 @@ class Builder:
     def ep_exception_revoked_early(self, t: int) -> None:
         person, account = self._employee(t, 40)
         action, resource = self._exception_target(account, t)
-        eid = self.next_id("exceptions", "EX-", 3)
+        eid = self.next_id("exceptions", "EX-", 3, paired=True)
         self.commit(t, "exceptions", eid, {"subject_id": person, "action": action, "resource_id": resource,
                                            "valid_from": t + 25, "valid_until": t + 60, "status": "approved"})  # fmt: skip
         self.update(t + 8, "exceptions", eid, status="revoked")  # revoked before its valid_from
@@ -468,7 +472,7 @@ class Builder:
         if not held:
             raise PlacementError("the delegator holds nothing to delegate")
         action, resource = self.rng.choice(sorted(held))
-        did = self.next_id("delegations", "DG-", 2)
+        did = self.next_id("delegations", "DG-", 2, paired=True)
         self.commit(t, "delegations", did, {
             "delegator": delegator, "delegate": delegate, "actions": [action],
             "scope": f"app:{ACTIONS_APP[action]}", "valid_from": t, "valid_until": None if open_ended else t + 30,
@@ -506,10 +510,11 @@ class Builder:
         if not self.claim("policy", t, t + SPANS["policy_switch"]):
             raise PlacementError("a policy episode overlaps")
         latest = self.body_at("policies", self.ids("policies", t)[-1], t) or {}
-        pid = self.next_id("policies", "V-1.", 1)
+        prefix = self.d["policy_prefix"]
+        pid = self.next_id("policies", prefix, 1)
         legacy = {**latest, "binding_source": "legacy"}
         self.commit(t, "policies", pid, legacy, effective_at=t + 8)  # future-dated switch to the legacy catalog
-        pid2 = self.next_id("policies", "V-1.", 1)
+        pid2 = self.next_id("policies", prefix, 1)
         self.commit(t + 24, "policies", pid2, {**latest, "binding_source": "central"}, effective_at=t + 30)
         accounts = [self.account_of(p, t) for p in self.rng.sample(self.people(t), min(4, len(self.people(t))))]
         accounts = [a for a in accounts if a]
@@ -529,7 +534,7 @@ class Builder:
         allow = (self.body_at("resources", resource, t) or {})["allow_subjects"]
         pool = [p for p in self.people(t) if p not in allow]
         oracle = self.oracle()
-        readers = [p for p in pool if (a := self.account_of(p, t)) and oracle.allowed(t, a, "documents.read", "DOCUMENTS-PUB-01", None)]
+        readers = [p for p in pool if (a := self.account_of(p, t)) and oracle.allowed(t, a, "documents.read", self.d["pub"], None)]
         if not readers:
             raise PlacementError("nobody to add to the allow list")
         person = self.take(readers, t - 1, t + SPANS["allow_list"], "person:")
@@ -561,10 +566,11 @@ class Builder:
                 self.ask(tick, account, action, resource)
 
     def ep_binding_churn(self, t: int) -> None:
-        group = self.take(["G-OPS-USERS", "G-DOC-EDITORS", "G-LEGAL"], t - 1, t + SPANS["binding_churn"], "group:")
+        group = self.take([self.d["ops_users"], self.d["doc_editors"], self.d["legal_group"]], t - 1,
+                          t + SPANS["binding_churn"], "group:")  # fmt: skip
         members = [m for m in (self.body_at("groups", group, t) or {}).get("members", []) if m.startswith("P-")]
         accounts = [a for m in members if (a := self.account_of(m, t))]
-        bid = self.next_id("bindings", "B-", 2)
+        bid = self.next_id("bindings", "B-", 2, paired=True)
         action = self.rng.choice(["finance.create", "procurement.create_order", "documents.approve"])
         scope = "app" if self.rng.random() < 0.5 else f"dept:{self.d['fin']}"
         if ACTIONS_APP[action] != "finance" and scope != "app":
@@ -576,7 +582,8 @@ class Builder:
 
     def ep_group_churn(self, t: int) -> None:
         person, account = self._employee(t, 18)
-        group = self.take(["G-OPS-USERS", "G-DOC-EDITORS", "G-PROC-BUYERS"], t - 1, t + SPANS["group_churn"], "group:")
+        group = self.take([self.d["ops_users"], self.d["doc_editors"], self.d["buyers"]], t - 1,
+                          t + SPANS["group_churn"], "group:")  # fmt: skip
         members = (self.body_at("groups", group, t) or {}).get("members", [])
         if person in members:
             raise PlacementError("already a member")
@@ -591,7 +598,7 @@ class Builder:
         attributes = copy.deepcopy(body["attributes"])
         owner, _ = self._employee(t, 3)
         attributes["owner"] = owner
-        attributes["steps"] = [*attributes.get("steps", []), {"action": "documents.modify", "resource_id": "DOCUMENTS-PUB-01", "params": {}}]
+        attributes["steps"] = [*attributes.get("steps", []), {"action": "documents.modify", "resource_id": self.d["pub"], "params": {}}]
         self.commit(t, "resources", workflow, {**body, "attributes": attributes})
         oracle = self.oracle()
         for person in self.people(t + 2):
@@ -606,7 +613,7 @@ class Builder:
         body = self.body_at("org", dept, t) or {}
         new_parent = self.d["fin"] if body["parent_id"] != self.d["fin"] else self.d["proc"]
         self.update(t, "org", dept, parent_id=new_parent)
-        new = self.next_id("org", "D-NEW", 1)
+        new = self.next_id("org", self.d["exec"] + "-NEW", 1)
         self.commit(t + 10, "org", new, {"parent_id": self.d["fin"], "status": "active"})
         accounts = [a for p in self.people(t) if (a := self.account_of(p, t))]
         self.rng.shuffle(accounts)
@@ -622,23 +629,26 @@ class Builder:
         self.rng.shuffle(accounts)
         self.probe(accounts[:6], t - 1, t + 12, limit=2)
         for account in accounts[:3]:
-            self.ask(t + 14, account, "documents.read", "DOCUMENTS-LEG-03")
+            self.ask(t + 14, account, "documents.read", self.d["leg"])
 
     def ep_service_toggle(self, t: int) -> None:
-        if not self.claim("service:S-docs-indexer", t - 1, t + SPANS["service_toggle"]):
+        service = self.d["indexer"]
+        if not self.claim(f"service:{service}", t - 1, t + SPANS["service_toggle"]):
             raise PlacementError("the indexer is busy")
-        self.update(t, "services", "S-docs-indexer", status="disabled")
-        self.update(t + 18, "services", "S-docs-indexer", status="active")
+        self.update(t, "services", service, status="disabled")
+        self.update(t + 18, "services", service, status="active")
         for tick in (t - 1, t + 12, t + 17, t + 30):
-            self.ask(tick, "a-docs-indexer", "documents.read", "DOCUMENTS-PUB-01")
+            self.ask(tick, self.d["indexer_account"], "documents.read", self.d["pub"])
 
     def ep_cycle_toggle(self, t: int) -> None:
-        if not self.claim("group:cycle", t - 1, t + SPANS["cycle_toggle"]):
+        group, every_group = self.d["buyers"], self.d["proc_all"]
+        # The claim is the one `group_churn` takes on this group: the two episodes never interleave on it.
+        if not self.claim(f"group:{group}", t - 1, t + SPANS["cycle_toggle"]):
             raise PlacementError("a cycle episode overlaps")
-        buyers = (self.body_at("groups", "G-PROC-BUYERS", t) or {}).get("members", [])
-        every = (self.body_at("groups", "G-PROC-ALL", t) or {}).get("members", [])
-        self.update(t, "groups", "G-PROC-BUYERS", members=sorted({*buyers, "G-PROC-ALL"}))  # a cycle appears
-        self.update(t + 16, "groups", "G-PROC-BUYERS", members=list(buyers))  # and is broken again
+        buyers = (self.body_at("groups", group, t) or {}).get("members", [])
+        every = (self.body_at("groups", every_group, t) or {}).get("members", [])
+        self.update(t, "groups", group, members=sorted({*buyers, every_group}))  # a cycle appears
+        self.update(t + 16, "groups", group, members=list(buyers))  # and is broken again
         accounts = [a for m in [*every, *buyers] if m.startswith("P-") and (a := self.account_of(m, t))]
         self.probe(accounts[:4], t - 1, t + 12, limit=2)
         self.probe(accounts[:4], t + 15, t + 28, limit=1)
@@ -710,7 +720,10 @@ def check_failure_spacing(outages: list[dict[str, Any]], crashes: list[dict[str,
 def initial_world(preset_name: str, seed: str, start_tick: int) -> list[dict[str, Any]]:
     """The stored versions a preset's scenario starts from (the world, and for `K` its crash fixture)."""
     preset = PRESETS[preset_name]
-    world = generate_world(seed, preset.size, nesting=preset.nesting, start=start_tick)
+    central_from = None if preset.central_offset is None else start_tick + preset.central_offset
+    world = generate_world(
+        seed, preset.size, nesting=preset.nesting, start=start_tick, public=preset.public, central_from=central_from
+    )
     if preset_name != "K":
         return world
     return world + _k_fixture(world, seed, start_tick)
@@ -735,11 +748,11 @@ def _k_fixture(world: list[dict[str, Any]], seed: str, start: int) -> list[dict[
                 "deleted": False, "body": body}  # fmt: skip
     return [
         version("hr", pid, {"status": "active", "department_id": next(
-            v["body"]["owner_department"] for v in world if v["record_id"] == "PROCUREMENT-EMEA-01"),
+            v["body"]["owner_department"] for v in world if v["record_id"] == world_roles(world)["emea_res"]),
             "home_region": "eu", "kind": "contractor", "display_name": "Fixture Contractor"}),
         version("accounts", f"a-fixture{pid[2:]}", {"subject_id": pid, "status": "enabled"}),
         version("exceptions", "EX-900", {"subject_id": pid, "action": "procurement.create_order",
-                                         "resource_id": "PROCUREMENT-EMEA-01", "valid_from": 0,
+                                         "resource_id": world_roles(world)["emea_res"], "valid_from": 0,
                                          "valid_until": first + 14, "status": "approved"}),
         version("delegations", "DG-90", {"delegator": pid, "delegate": delegate, "actions": ["procurement.create_order"],
                                          "scope": "app:procurement", "valid_from": 0, "valid_until": None,
@@ -772,12 +785,13 @@ def make_scenario(
     """
     spec: Preset = PRESETS[preset]
     plan = spec.variants[variant]
-    b = Builder(seed, initial_versions, start_tick, end_tick)
+    b = Builder(seed, initial_versions, start_tick, end_tick, public=spec.public)
     if plan.failures == "k":
         _k_timeline(b, crash_k)
     else:
         _failures(b, plan.failures)
         _place(b, spec, plan.episodes)
+        _probe_future_policies(b)
     check_failure_spacing(b.outages, b.crashes)
     if initial_rows is not None and spec.drifted:
         _probe_drift(b, initial_rows)
@@ -820,6 +834,17 @@ def _place(b: Builder, spec: Preset, episodes: tuple[tuple[str, int], ...]) -> N
             raise PlacementError(f"episode {name} found no place in scenario {b.seed}: {last}")
 
 
+def _probe_future_policies(b: Builder) -> None:
+    """A policy of the world that takes effect during the run (the central catalog of a world that starts on
+    the legacy one): ask the tuples it flips for a few accounts, just before and just after."""
+    for v in b.initial:
+        if v["source"] == "policies" and b.start < v["effective_at"] < b.end:
+            tick = v["effective_at"]
+            accounts = [a for p in b.people(tick - 1) if (a := b.account_of(p, tick - 1))]
+            b.rng.shuffle(accounts)
+            b.probe(accounts[:8], tick - 1, tick + 6, limit=2)
+
+
 def _k_timeline(b: Builder, crash_k: int) -> None:
     """The crash sweep world: the first change after tick 20 extends an exception and is delivered the tick it
     commits; the crash is at that tick."""
@@ -838,8 +863,8 @@ def _k_timeline(b: Builder, crash_k: int) -> None:
     contractor_account, delegate_account = b.account_of(pid, c), b.account_of(delegate, c)
     assert contractor_account and delegate_account
     for tick in (c + 16, c + 30):  # after the old valid_until: the extension must have reached every replica
-        b.ask(tick, contractor_account, "procurement.create_order", "PROCUREMENT-EMEA-01")
-        b.ask(tick, delegate_account, "procurement.create_order", "PROCUREMENT-EMEA-01", pid)
+        b.ask(tick, contractor_account, "procurement.create_order", b.d["emea_res"])
+        b.ask(tick, delegate_account, "procurement.create_order", b.d["emea_res"], pid)
 
 
 def _probe_drift(b: Builder, rows: Rows) -> None:

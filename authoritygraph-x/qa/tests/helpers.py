@@ -13,8 +13,9 @@ from meridian.runtime import RunResult, run_scenario
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS_DIR = REPO_ROOT / "build" / "scenarios"
 _STAMP_FILE = ".stamp"
-# Everything a built scenario depends on: the authoring package, the workload, and the oracle that records it.
-_STAMPED = (("src", "authoring"), ("src", "independent_oracle"), ("src", "meridian", "workload.py"))
+# Everything a built scenario depends on: the authoring package, the platform it is built on (sources, snapshot,
+# workload, runtime), and the oracle that records its expectations. Any change there rebuilds the scenarios.
+_STAMPED = (("src", "authoring"), ("src", "independent_oracle"), ("src", "meridian"))
 
 
 def run(scenario_dir: Path, controller_dir: Path, tmp_path: Path) -> RunResult:

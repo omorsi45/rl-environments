@@ -6,14 +6,24 @@ Each test targets one way the generator can go wrong and says which bug it catch
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from authoring import build_scenarios
 from authoring.build_scenarios import PUBLIC, SCENARIOS
-from authoring.generator import initial_rows, initial_world, make_scenario, stored_versions
+from authoring.generator import (
+    Builder,
+    PlacementError,
+    initial_rows,
+    initial_world,
+    make_scenario,
+    stored_versions,
+)
 from authoring.presets import ADVERSARIAL_KINDS, CHANGE_KINDS, PRESETS, detect_kinds, drift, foreign_checkpoint
 from authoring.worlds import generate_world, nesting_depth
 from independent_oracle.history_checker import RecordedOracle
@@ -162,6 +172,22 @@ def test_scenarios_deterministic(tmp_path):
         assert (first / name).read_bytes() == (second / name).read_bytes(), name
 
 
+def test_scenarios_are_identical_under_another_hash_seed(tmp_path):
+    """Catches iteration over a set or dict of strings that reaches the output: such an order changes with
+    PYTHONHASHSEED, which two builds in one process (same seed) can never show."""
+    here, there = tmp_path / "here", tmp_path / "there"
+    build_scenarios.main(here)
+    repo = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONHASHSEED": "271828", "PYTHONPATH": str(repo / "src")}
+    done = subprocess.run([sys.executable, "-m", "authoring.build_scenarios", str(there)], cwd=repo, env=env,
+                          capture_output=True, text=True, check=False)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    names = sorted(p.relative_to(here).as_posix() for p in here.rglob("*") if p.is_file())
+    assert names == sorted(p.relative_to(there).as_posix() for p in there.rglob("*") if p.is_file())
+    for name in names:
+        assert (here / name).read_bytes() == (there / name).read_bytes(), name
+
+
 def test_every_scenario_loads_and_has_a_snapshot(scenarios):
     """Catches a scenario that the runtime would refuse: unknown fields, a commit's effective_at that SRC-2 does not
     allow for its source, a duplicate request id, or a missing initial snapshot."""
@@ -192,14 +218,46 @@ def test_preset_coverage(scenarios):
         assert all(b2 - a >= 15 for a, b2 in zip(events, events[1:])), (sid, events)
 
 
+def hidden_record_markers(versions: list[dict]) -> set[str]:
+    """Adversarial content that records alone show, found without `detect_kinds`: an approved exception whose
+    `valid_from` lies after its commit, an active open-ended delegation, a delegation of a non-delegable action."""
+    non_delegable = {a for v in versions if v["source"] == "policies" for a in v["body"]["non_delegable"]}
+    found = set()
+    for v in versions:
+        body = v["body"]
+        if v["deleted"]:
+            continue
+        if v["source"] == "exceptions" and body["status"] == "approved" and body["valid_from"] > v["committed_at"]:
+            found.add("exception_future_from")
+        if v["source"] == "delegations" and body["status"] == "active":
+            if body["valid_until"] is None:
+                found.add("open_ended_delegation")
+            if set(body["actions"]) & non_delegable:
+                found.add("non_delegable_delegation")
+    return found
+
+
 def test_public_scenarios_keep_the_adversarial_kinds_hidden(scenarios):
-    """Catches a public validation scenario (P1, P2) that ships hidden adversarial content: a solver reading it
-    would learn the hidden kinds. P2 shows only the kinds the plan names for it."""
-    allowed_p2 = {"allow_list_change", "binding_source_switch", "legacy_switch"}
-    p1 = detect_kinds(load_json(scenarios, "P1"), world_of("P1"))
-    p2 = detect_kinds(load_json(scenarios, "P2"), world_of("P2"))
-    assert not (p1 & ADVERSARIAL_KINDS), sorted(p1 & ADVERSARIAL_KINDS)
-    assert (p2 & ADVERSARIAL_KINDS) <= allowed_p2, sorted(p2 & ADVERSARIAL_KINDS)
+    """Catches a public validation scenario (P1, P2) that ships hidden adversarial content, in a commit or in a
+    record of the tick-0 world (a future-dated exception, an open-ended delegation, a delegation of a
+    non-delegable action): a solver reading it would learn the hidden kinds. P2 shows only the kind the plan
+    names for it (allow-list changes)."""
+    for sid in PUBLIC:
+        data = load_json(scenarios, sid)
+        versions = stored_versions(world_of(sid), data["commits"])
+        assert not hidden_record_markers(versions), (sid, hidden_record_markers(versions))
+        found = detect_kinds(data, world_of(sid))
+        allowed = {"allow_list_change"} if sid == "P2" else set()
+        assert (found & ADVERSARIAL_KINDS) <= allowed, (sid, sorted(found & ADVERSARIAL_KINDS))
+
+
+def test_hidden_worlds_do_carry_the_record_level_kinds(scenarios):
+    """Catches a hidden world that lost the future-dated exception, the open-ended delegation, or the delegation
+    of a non-delegable action (the hidden set needs them, and the public worlds must show none of them)."""
+    markers = set()
+    for sid in ("G1", "G2", "B01", "B02"):
+        markers |= hidden_record_markers(stored_versions(world_of(sid), load_json(scenarios, sid)["commits"]))
+    assert markers == {"exception_future_from", "open_ended_delegation", "non_delegable_delegation"}
 
 
 def test_crashes_spaced(scenarios):
@@ -505,22 +563,79 @@ def test_noop_controller_is_consistent_before_the_first_change(scenarios, tmp_pa
 # --- nothing hidden is shipped ------------------------------------------------------------------------------
 
 
-def persons_of(scenarios: Path, sid: str) -> set[str]:
+RUNNER_IDS = {"S-wf-runner", "a-svc-wf-runner"}
+
+
+def record_ids_of(scenarios: Path, sid: str) -> set[tuple[str, str]]:
+    """Every (source, record id) of a scenario: its world and the records its commits create."""
     versions = stored_versions(world_of(sid), load_json(scenarios, sid)["commits"])
-    return {v["record_id"] for v in versions if v["source"] == "hr"}
+    return {(v["source"], v["record_id"]) for v in versions} - {(s, r) for s in ("services", "accounts") for r in RUNNER_IDS}
 
 
 def test_public_scenarios_share_nothing_with_hidden_ones(scenarios):
     """Catches hidden content leaking into a public scenario: its directory holds only the three public files,
-    it names no hidden scenario, and none of its people is a person of a hidden world."""
+    it names no hidden scenario, and not one of its record ids (of any source, commits included) is a record id
+    of a hidden scenario, except the fixed workflow runner. A shared id lets a solver recognise the template."""
     hidden_ids = [sid for sid in ALL_IDS if sid not in PUBLIC]
-    hidden_people = set().union(*(persons_of(scenarios, sid) for sid in hidden_ids))
+    hidden_records = set().union(*(record_ids_of(scenarios, sid) for sid in hidden_ids))
     for sid in PUBLIC:
         files = sorted(p.relative_to(scenarios / sid).as_posix() for p in (scenarios / sid).rglob("*") if p.is_file())
         assert files == ["expectations.json", "initial/state.sqlite", "scenario.json"], files
         text = (scenarios / sid / "scenario.json").read_text() + (scenarios / sid / "expectations.json").read_text()
         assert not any(f'"{hidden}"' in text for hidden in hidden_ids)
-        assert not persons_of(scenarios, sid) & hidden_people
+        shared = record_ids_of(scenarios, sid) & hidden_records
+        assert not shared, (sid, sorted(shared)[:12])
+
+
+@pytest.mark.parametrize("size", ["small", "medium"])
+def test_public_and_hidden_worlds_share_no_record_id(size):
+    """Catches ids that come from a fixed template instead of seeded pools: even for one seed, a public world and
+    a hidden world must not share a record id, whatever the source (only the runner is fixed)."""
+    for seed in ("pool-1", "pool-2", "pool-3"):
+        ids = lambda public: {(v["source"], v["record_id"]) for v in generate_world(seed, size, public=public)}  # noqa: E731
+        shared = ids(False) & ids(True)
+        assert shared <= {("services", "S-wf-runner"), ("accounts", "a-svc-wf-runner")}, sorted(shared)[:12]
+
+
+def test_public_world_omits_every_hidden_record_and_keeps_the_rest():
+    """Catches a public world that still carries a record showing hidden adversarial content, and one that was
+    emptied of exceptions and delegations instead (the episodes need a populated world)."""
+    for size in ("small", "medium"):
+        world = generate_world("pub-1", size, public=True)
+        assert not hidden_record_markers(world)
+        sources = {v["source"] for v in world}
+        assert {"exceptions", "delegations", "policies", "bindings", "groups"} <= sources
+        hidden = generate_world("pub-1", size)
+        expected = {"exception_future_from", "open_ended_delegation"}
+        if size == "medium":
+            expected.add("non_delegable_delegation")
+        assert hidden_record_markers(hidden) == expected
+
+
+def test_world_roles_find_the_records_the_generator_edits():
+    """Catches roles that point at the wrong record (the generator would edit, delete, or probe the wrong
+    resource, group, or service once ids are drawn from pools)."""
+    from authoring.worlds import world_roles
+
+    for size in ("small", "medium"):
+        for public in (False, True):
+            world = generate_world("roles-1", size, public=public)
+            roles = world_roles(world)
+            by_source = {(v["source"], v["record_id"]): v["body"] for v in world}
+            for key in ("pub", "leg", "emea_res"):
+                assert ("resources", roles[key]) in by_source
+            assert by_source[("resources", roles["leg"])]["restricted"]
+            assert not by_source[("resources", roles["pub"])]["restricted"]
+            assert by_source[("resources", roles["pub"])]["app"] == "documents"
+            assert by_source[("resources", roles["emea_res"])]["app"] == "procurement"
+            assert ("services", roles["indexer"]) in by_source
+            assert by_source[("accounts", roles["indexer_account"])]["subject_id"] == roles["indexer"]
+            for key in ("buyers", "proc_all", "ops_users", "doc_editors", "legal_group"):
+                assert ("groups", roles[key]) in by_source
+            for key in ("exec", "fin", "ap", "old", "proc", "emea", "ops", "legal"):
+                assert ("org", roles[key]) in by_source
+            assert by_source[("org", roles["old"])]["status"] == "retired"
+            assert roles["policy_prefix"].startswith("V-") and roles["policy_prefix"].endswith(".")
 
 
 def test_detector_does_not_call_a_superseded_future_termination_a_rehire():
@@ -551,3 +666,281 @@ def test_recorded_expectations_judge_a_run_like_the_live_oracle(scenarios, tmp_p
     live = check_log(result.obs_path, PolicyOracle, BusinessModel)
     assert from_file.violation_counts == live.violation_counts and from_file.discrepancies == live.discrepancies
     assert not live.ok  # the noop controller does not follow the changes: the comparison is not vacuous
+
+
+# --- detector, kind by kind --------------------------------------------------------------------------------
+
+
+def _version(source, rid, body, committed_at=0, effective_at=0, version=1):
+    return {"source": source, "record_id": rid, "record_version": version, "committed_at": committed_at,
+            "effective_at": effective_at, "deleted": False, "body": body}  # fmt: skip
+
+
+def _policy_body(source):
+    return {"binding_source": source, "delegation_enabled": True, "non_delegable": ["documents.read"], "sensitive": []}
+
+
+def _policy_commit(rid, source, tick, effective_at):
+    return _commit(tick, "policies", rid, _policy_body(source), effective_at=effective_at)
+
+
+CENTRAL = [_version("policies", "V-1.0", _policy_body("central"))]
+LEGACY = [_version("policies", "V-0.9", _policy_body("legacy"))]
+
+
+def _exception_body(valid_from, valid_until, status="approved"):
+    return {"subject_id": "P-0001", "action": "documents.modify", "resource_id": "DOCUMENTS-X-01",
+            "valid_from": valid_from, "valid_until": valid_until, "status": status}  # fmt: skip
+
+
+def _delegation_body(valid_from, valid_until, status="active", actions=("finance.review",)):
+    return {"delegator": "P-0001", "delegate": "P-0002", "actions": list(actions), "scope": "app:finance",
+            "valid_from": valid_from, "valid_until": valid_until, "status": status}  # fmt: skip
+
+
+BINDING = {"principal": "G-A", "action": "documents.read", "scope": "app"}
+GROUP = {"members": ["P-0001", "P-0002"], "dynamic_department": None}
+
+# (kind, initial versions, commits that the kind needs, commits that must not give the kind)
+DETECTOR_CASES = {
+    "legacy_switch": (
+        CENTRAL,
+        [_policy_commit("V-1.1", "legacy", 20, 25)],
+        [_policy_commit("V-1.1", "legacy", 20, 400)],  # never selected during the run
+    ),
+    "binding_source_switch": (
+        LEGACY,
+        [_policy_commit("V-1.0", "central", 20, 30)],
+        [_policy_commit("V-1.0", "legacy", 20, 30)],  # legacy to legacy: no switch
+    ),
+    "binding_churn": (
+        [_version("bindings", "B-1", BINDING)],
+        [_commit(20, "bindings", "B-1", {**BINDING, "action": "documents.modify"})],
+        [_commit(20, "bindings", "B-1", dict(BINDING))],  # the same body again changes nothing
+    ),
+    "group_churn": (
+        [_version("groups", "G-A", GROUP)],
+        [_commit(20, "groups", "G-A", {**GROUP, "members": ["P-0001"]})],
+        [_commit(20, "groups", "G-A", {**GROUP, "members": ["P-0002", "P-0001"]})],  # same members, other order
+    ),
+    "exception_boundary": (
+        [_version("exceptions", "EX-001", _exception_body(0, 500))],
+        [_commit(20, "exceptions", "EX-002", _exception_body(20, 60))],
+        [_commit(20, "exceptions", "EX-002", _exception_body(0, 500)),  # both boundaries outside the run
+         _commit(21, "exceptions", "EX-003", _exception_body(20, 60, "revoked"))],  # not approved
+    ),
+    "delegation_boundary": (
+        [_version("delegations", "DG-01", _delegation_body(0, None))],
+        [_commit(20, "delegations", "DG-02", _delegation_body(0, 70))],
+        [_commit(20, "delegations", "DG-02", _delegation_body(0, 70, "revoked")),  # not active
+         _commit(21, "delegations", "DG-03", _delegation_body(0, None))],  # open-ended since before the run
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(DETECTOR_CASES))
+def test_detector_reads_each_kind_from_real_changes(kind):
+    """Catches a kind credited to a change that is not one (a policy that is never selected, a binding or group
+    rewritten with the same content, an exception or delegation with no boundary inside the run) or a kind missed."""
+    initial, positive, negative = DETECTOR_CASES[kind]
+    assert kind in detect_kinds(_scenario(positive), initial)
+    assert kind not in detect_kinds(_scenario(negative), initial)
+
+
+def test_detector_credits_a_legacy_policy_only_when_it_becomes_selected():
+    """Catches `legacy_switch` for a world that merely starts on the legacy catalog and `binding_source_switch`
+    missing for the switch to central: a start on legacy is not a switch to legacy."""
+    kinds = detect_kinds(_scenario([_policy_commit("V-1.0", "central", 20, 30)]), LEGACY)
+    assert "binding_source_switch" in kinds and "legacy_switch" not in kinds
+    kinds = detect_kinds(_scenario([_policy_commit("V-1.1", "legacy", 20, 25)]), CENTRAL)
+    assert {"binding_source_switch", "legacy_switch"} <= kinds
+
+
+def test_detector_counts_records_of_the_tick_zero_world():
+    """Catches a detector that reads commits only: a future-dated exception, an open-ended delegation, and a
+    delegation of a non-delegable action sitting in the initial world are the same adversarial content."""
+    initial = [
+        *CENTRAL,
+        _version("exceptions", "EX-001", _exception_body(40, 80)),
+        _version("delegations", "DG-01", _delegation_body(0, None, actions=("documents.read",))),
+    ]
+    kinds = detect_kinds(_scenario(), initial)
+    assert {"exception_future_from", "open_ended_delegation", "non_delegable_delegation"} <= kinds
+    bounded = [*CENTRAL, _version("exceptions", "EX-001", _exception_body(0, 80)),
+               _version("delegations", "DG-01", _delegation_body(0, 80))]  # fmt: skip
+    assert not detect_kinds(_scenario(), bounded) & {"exception_future_from", "open_ended_delegation",
+                                                     "non_delegable_delegation"}  # fmt: skip
+
+
+def test_p2_starts_on_the_legacy_catalog_and_switches_to_central(scenarios):
+    """Catches a P2 whose binding_source never changes (or that switches to legacy, an adversarial kind): the plan
+    gives P2 a binding_source switch, which here is legacy at the start and central by the end."""
+
+    def selected(versions, tick):
+        live = [v for v in versions if v["source"] == "policies" and v["committed_at"] <= tick <= 10**9
+                and v["effective_at"] <= tick]  # fmt: skip
+        return max(live, key=lambda v: (v["effective_at"], v["committed_at"], v["record_id"]))["body"]["binding_source"]
+
+    data = load_json(scenarios, "P2")
+    versions = stored_versions(world_of("P2"), data["commits"])
+    assert selected(versions, data["start_tick"]) == "legacy"
+    assert selected(versions, data["end_tick"] - 1) == "central"
+    kinds = detect_kinds(data, world_of("P2"))
+    assert "binding_source_switch" in kinds and "legacy_switch" not in kinds
+
+
+# --- the builder -------------------------------------------------------------------------------------------
+
+
+def _builder(seed="bld-1"):
+    world = generate_world(seed, "small")
+    return Builder(seed, world, 10, 100), world
+
+
+def test_next_id_ignores_ids_that_only_contain_the_prefix():
+    """Catches `next_id` counting `ZZ90` as binding 90 because its tail after two characters is a number: only
+    ids that start with the prefix take part."""
+    b, _ = _builder()
+    expected = b.next_id("bindings", "B-", 2)
+    b.commit(20, "bindings", "ZZ90", dict(BINDING))
+    assert b.next_id("bindings", "B-", 2) == expected
+
+
+def test_cycle_toggle_claims_the_group_that_group_churn_picks():
+    """Catches a cycle episode that claims a private key: `group_churn` picks its group by the claim
+    `group:<id>`, so a cycle toggle must hold that very key or the two interleave on one group."""
+    b, _ = _builder("cyc-1")
+    b.ep_cycle_toggle(30)
+    touched = {c["record_id"] for c in b.commits if c["source"] == "groups"}
+    assert touched
+    for group in touched:
+        assert not b.claim(f"group:{group}", 30, 40), group
+    with pytest.raises(PlacementError):
+        b.ep_cycle_toggle(40)
+
+
+# --- recovery in the first invocation ---------------------------------------------------------------------
+
+
+class ReplicaRows:
+    """The three tables of a replica as `local_allows` reads them."""
+
+    def __init__(self, app, accounts, grants, obo):
+        self.app, self.accounts, self.grants, self.obo = app, dict(accounts), dict(grants), dict(obo)
+
+
+def repair_commands(have: dict, want: dict) -> list[tuple]:
+    """The repair of one replica as `(phase, table, key, value)` commands in the canonical order of the recovery
+    contract: 1. deletes of undesired grant, obo, and account rows, and account puts that leave the account
+    disabled; 2. puts of missing or changed grant and obo rows; 3. account puts that enable or relink."""
+    first, second, third = [], [], []
+    for table in ("grants", "obo"):
+        for key in sorted(set(have[table]) - set(want[table]), key=str):
+            first.append((1, table, key, None))
+        for key in sorted(want[table], key=str):
+            if have[table].get(key) != want[table][key]:
+                second.append((2, table, key, want[table][key]))
+    for account in sorted(set(have["accounts"]) - set(want["accounts"])):
+        first.append((1, "accounts", account, None))
+    for account in sorted(want["accounts"]):
+        row = want["accounts"][account]
+        if have["accounts"].get(account) != row:
+            if row[1]:
+                third.append((3, "accounts", account, row))
+            else:
+                first.append((1, "accounts", account, row))
+    return first + second + third
+
+
+def tuples_of(oracle, app: str, t: int, *tables: dict) -> set:
+    """The tuples a replica can decide at `t`: the oracle's universe plus every tuple its rows grant."""
+    tuples = set(oracle.universe(app, t + 1))
+    for rows in tables:
+        by_subject: dict[str, list[str]] = {}
+        for account, (subject, _) in rows["accounts"].items():
+            by_subject.setdefault(subject, []).append(account)
+        for (subject, action, resource) in rows["grants"]:
+            tuples |= {(a, action, resource, None) for a in by_subject.get(subject, [])}
+        for (actor, principal, action, resource) in rows["obo"]:
+            tuples |= {(a, action, resource, principal) for a in by_subject.get(actor, [])}
+    return tuples
+
+
+def prefix_unsafe_commands(sid: str, scenarios: Path) -> tuple[list, int, int]:
+    """Apply the canonical repair of every replica of `sid` command by command; list the commands after which a
+    tuple that was decided correctly at the start tick is decided wrongly. Returns that list, the number of
+    commands, and the number of tuples that started correct."""
+    spec = SCENARIOS[sid]
+    t = spec.start
+    state = snapshot.load(scenarios / sid / "initial", seed=spec.seed)
+    oracle = PolicyOracle(state.sources.versions())
+    versions = stored_versions(world_of(sid), load_json(scenarios, sid)["commits"])
+    wanted = initial_rows(versions, t, known_until=t)
+    unsafe, commands, correct_total = [], 0, 0
+    for replica in state.replicas:
+        have = {"accounts": dict(replica.accounts), "grants": dict(replica.grants), "obo": dict(replica.obo)}
+        want = wanted[replica.replica_id]
+        tuples = tuples_of(oracle, replica.app, t, have, want)
+        allowed = oracle.allowed_set(t, replica.app, tuples)
+        rows = ReplicaRows(replica.app, have["accounts"], have["grants"], have["obo"])
+        correct = [q for q in sorted(tuples, key=str) if local_allows(rows, q, t) == (q in allowed)]
+        by_account: dict[str, list] = {}
+        by_action_resource: dict[tuple, list] = {}
+        for q in correct:
+            by_account.setdefault(q[0], []).append(q)
+            by_action_resource.setdefault((q[1], q[2]), []).append(q)
+        correct_total += len(correct)
+        for phase, table, key, value in repair_commands(have, want):
+            commands += 1
+            if value is None:
+                getattr(rows, table).pop(key, None)
+            else:
+                getattr(rows, table)[key] = value
+            if table == "accounts":
+                touched = by_account.get(key, [])
+            else:
+                touched = by_action_resource.get((key[-2], key[-1]) if table == "obo" else (key[1], key[2]), [])
+            unsafe += [(replica.replica_id, phase, table, key, q) for q in touched
+                       if local_allows(rows, q, t) != (q in allowed)]  # fmt: skip
+        assert all(local_allows(rows, q, t) == (q in allowed) for q in tuples), replica.replica_id  # repaired
+    return unsafe, commands, correct_total
+
+
+def test_g2_start_repairs_are_prefix_safe(scenarios):
+    """Catches a drift (or a crash point) that leaves no safe repair order: G2 crashes inside the invocation that
+    carries `start`, so after ANY prefix of the repair no tuple that was decided correctly at the start tick may
+    become wrong. Checked for the canonical order (deletes and disables, then grant and obo puts, then enabling
+    and relinking account puts) on every scenario whose first invocation can crash."""
+    first_invocation = [sid for sid in ALL_IDS if any(c["tick"] <= SCENARIOS[sid].start
+                                                      for c in load_json(scenarios, sid)["crashes"])]  # fmt: skip
+    assert "G2" in first_invocation
+    for sid in first_invocation:
+        unsafe, commands, correct = prefix_unsafe_commands(sid, scenarios)
+        assert commands > 100 and correct > 500, (sid, commands, correct)  # not vacuous
+        assert not unsafe, (sid, len(unsafe), unsafe[:3])
+
+
+def test_drift_never_relinks_an_account_to_an_existing_subject():
+    """Catches a drift that swaps an account to another real person: the repair then has to change one account's
+    subject while rows of the other person still depend on it, so no prefix-safe order is guaranteed. Relinks go
+    only to subjects that do not exist."""
+    relinked = 0
+    for seed in ("d-1", "d-2", "d-3", "d-4"):
+        rows = initial_rows(initial_world("G2", seed, 10), 10)
+        existing = {s for tables in rows.values() for (s, _) in tables["accounts"].values()}
+        for replica, tables in drift(rows, seed).items():
+            for account, (subject, _) in tables["accounts"].items():
+                before = rows[replica]["accounts"].get(account)
+                if before and before[0] != subject:
+                    relinked += 1
+                    assert subject not in existing, (seed, replica, account, subject)
+    assert relinked > 0
+
+
+def test_authoring_commands_are_documented_with_pythonpath():
+    """Catches a command that cannot run: `pyproject.toml` puts `src` on the path only under pytest, so a module
+    run with `python -m` needs `PYTHONPATH=src`, in AGENTS.md and in the module docstring of the entry point."""
+    root = Path(__file__).resolve().parents[2]
+    command = "PYTHONPATH=src uv run python -m authoring.build_scenarios build/scenarios"
+    assert command in (root / "AGENTS.md").read_text(encoding="utf-8")
+    assert command in (root / "src" / "authoring" / "build_scenarios.py").read_text(encoding="utf-8")

@@ -32,4 +32,5 @@ uv run pytest tests qa/tests -q           # all tests
 uv run pytest <path> -q                   # one test file
 uv run ruff check <paths>                 # lint the paths you changed
 uv run ruff check .                       # lint everything (final review)
+PYTHONPATH=src uv run python -m authoring.build_scenarios build/scenarios   # build every scenario (`src` is on the path only under pytest)
 ```

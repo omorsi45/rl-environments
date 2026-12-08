@@ -202,3 +202,13 @@ def test_readme_holds_the_task_version():
 def test_no_em_dashes_in_the_specification():
     offenders = [name for name, text in _texts().items() if "\u2014" in text]
     assert offenders == []
+
+
+def test_proto7_says_a_crash_may_be_scheduled_at_the_start_tick():
+    """Catches a recovery contract that is silent about a crash at a scenario's `start_tick`: such scenarios
+    exist, and a solver must be able to learn from the public text that the crash fires in the first invocation."""
+    text = (SPEC / "recovery-contract.md").read_text(encoding="utf-8")
+    sentence = "A crash may be scheduled at a scenario's `start_tick`; it fires in the run's first invocation."
+    assert sentence in text
+    assert text.index(sentence) > text.index("**[PROTO-7]**")
+    assert text.index(sentence) < text.index("**[PROTO-8]**")
