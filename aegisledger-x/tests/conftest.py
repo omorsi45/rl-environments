@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -57,3 +59,27 @@ def run_assemble(args, env=None):
         text=True,
         env=env,
     )
+
+
+@pytest.fixture(scope="session")
+def toy_bin():
+    """Path of the compiled toy-engine binary (a runtime fixture, not a reference engine).
+
+    Built once per session through scripts/build_solution.sh, whose last stdout line is the
+    binary path. AEGIS_BUILD_NAME keeps the output apart from a solution with the same name.
+    """
+    aegis_build()  # fail early with a clear message when AEGIS_BUILD is not set
+    env = dict(os.environ, AEGIS_BUILD_NAME="toy_engine_cli")
+    result = subprocess.run(
+        ["sh", str(repo_root() / "scripts" / "build_solution.sh"),
+         str(repo_root() / "authoring" / "fixtures" / "toy_engine")],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"toy engine build failed:\n{result.stdout}\n{result.stderr}")
+    binary = Path(result.stdout.strip().splitlines()[-1])
+    if not binary.is_file():
+        raise RuntimeError(f"toy engine binary not found: {binary}")
+    return binary
