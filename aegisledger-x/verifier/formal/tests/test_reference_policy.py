@@ -60,18 +60,26 @@ def test_engine_b_graded_tree_passes_the_policy_scan(tmp_path):
     # catches: a `#guard` or other banned command in engine B's graded files
     project = merged(ENGINE_B, COMMON, dest=tmp_path / "graded")
     assert (project / "Aegis" / "Impl" / "Snapshot" / "Engine.lean").is_file()
+    assert (project / "Aegis" / "Proofs" / "Obligations.lean").is_file()
+    assert (project / "Aegis" / "Proofs" / "SnapshotB" / "Derive.lean").is_file()
     assert scan_project(project) == {"ok": True, "violations": []}
     assert not (project / "Aegis" / "Proofs" / "Sanity.lean").exists()
+    assert not (project / "Aegis" / "Proofs" / "CouplingChecks.lean").exists()
+
+
+B_GUARD_FILES = ("Sanity.lean", "CouplingChecks.lean")
 
 
 def test_engine_b_checks_overlay_reports_the_sanity_guards(tmp_path):
     # catches: a checks overlay for engine B without guards, or guards leaking elsewhere
     project = merged(ENGINE_B, COMMON, CHECKS_B, dest=tmp_path / "checked")
     result = scan_project(project)
-    guards = sum(1 for line in (CHECKS_B / "Aegis" / "Proofs" / "Sanity.lean").read_text().splitlines()
-                 if line.startswith("#guard"))
+    guards = {name: sum(1 for line in (CHECKS_B / "Aegis" / "Proofs" / name).read_text().splitlines()
+                        if line.startswith("#guard"))
+              for name in B_GUARD_FILES}
     assert result["ok"] is False
     assert {v["rule"] for v in result["violations"]} == {"hash-command"}
     assert {v["text"] for v in result["violations"]} == {"#guard"}
-    assert {Path(v["file"]).name for v in result["violations"]} == {"Sanity.lean"}
-    assert len(result["violations"]) == guards >= 12
+    assert {Path(v["file"]).name for v in result["violations"]} == set(B_GUARD_FILES)
+    assert len(result["violations"]) == sum(guards.values())
+    assert guards["Sanity.lean"] >= 12 and guards["CouplingChecks.lean"] >= 4
