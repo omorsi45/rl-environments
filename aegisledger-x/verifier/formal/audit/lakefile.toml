@@ -1,0 +1,16 @@
+name = "aegisaudit"
+version = "0.1.0"
+defaultTargets = ["aegis-audit"]
+
+[leanOptions]
+autoImplicit = false
+
+# The library lets Lake resolve the `AegisAudit.*` imports of the executable's root module.
+[[lean_lib]]
+name = "AegisAudit"
+roots = ["AegisAudit.Serialize", "AegisAudit.Env"]
+
+[[lean_exe]]
+name = "aegis-audit"
+root = "AegisAudit.Main"
+supportInterpreter = true
