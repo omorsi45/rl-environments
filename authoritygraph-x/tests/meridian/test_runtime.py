@@ -1030,6 +1030,54 @@ def test_stats_report_the_largest_invocation_budget_use(tmp_path):
     assert 0 <= stats["max_invocation_cpu_seconds"] <= stats["cpu_seconds"] + 1.0
 
 
+def test_stats_name_the_cpu_method(tmp_path):
+    result, _, _ = run(tmp_path, FIXTURES / "noop", end=11)
+    expected = {"Linux": "proc", "Darwin": "libproc"}.get(platform.system(), "wall")
+    assert result.stats["cpu_method"] == expected
+    assert json.loads((tmp_path / "out" / "stats.json").read_text())["cpu_method"] == expected
+
+
+@pytest.mark.skipif(platform.system() != "Darwin", reason="the wall fallback is the non-Linux path")
+def test_stats_say_wall_when_libproc_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr("meridian.libproc.tree_cpu_seconds", lambda pid: None)
+    result, _, _ = run(tmp_path, FIXTURES / "noop", end=11)
+    assert result.stats["cpu_method"] == "wall"
+
+
+@pytest.mark.skipif(platform.system() != "Darwin", reason="libproc is macOS only")
+def test_a_sleeping_invocation_is_not_charged_wall_time_on_macos(tmp_path):
+    # Catches the wall-clock fallback: a 1 s sleep is ~0 CPU, and under load the wait is far longer.
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            time.sleep(1.0)
+            done(msg)
+        """,
+    )
+    result, _, _ = run(tmp_path, controller, end=2)
+    assert result.stats["invocations"] >= 1
+    assert result.stats["max_invocation_cpu_seconds"] < 0.3
+    assert result.stats["cpu_seconds"] < 0.6
+
+
+@pytest.mark.skipif(platform.system() != "Darwin", reason="libproc is macOS only")
+def test_a_busy_invocation_is_charged_its_cpu_on_macos(tmp_path):
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            if msg["invocation"] == 1:
+                end = time.process_time() + 0.3
+                while time.process_time() < end:
+                    pass
+            done(msg)
+        """,
+    )
+    result, _, _ = run(tmp_path, controller, end=11)
+    assert 0.25 <= result.stats["max_invocation_cpu_seconds"] <= 0.9
+
+
 def test_files_a_controller_leaves_in_home_are_gone_after_a_crash(tmp_path):
     controller = write_controller(
         tmp_path / "c",

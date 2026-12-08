@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from meridian import isolation as iso
+from meridian import libproc
 from meridian.constants import SCENARIO_CPU_S
 from meridian.isolation import IsolationConfig, IsolationError
 from meridian.protocol import LINE_LIMIT, ProtocolViolation, parse_message
@@ -54,14 +55,27 @@ def check_controller_dir(path: Path) -> None:
                 raise ControllerDirectoryError(f"{entry} is a hard link")
 
 
+def default_cpu_method() -> str:
+    """The CPU measurement this host can offer: `proc` (Linux), `libproc` (macOS) or `wall`."""
+    system = platform.system()
+    if system == "Linux":
+        return "proc"
+    if system == "Darwin" and libproc.available():
+        return "libproc"
+    return "wall"
+
+
 class ControllerProcess:
     """One controller process with line-oriented, non-blocking I/O.
 
     `cpu_budget_s` is the scenario CPU budget left when the process starts; under isolation it becomes the
     process's CPU rlimit. `cpu_seconds()` is the CPU of the process and all its descendants since `start()`
     on Linux (`/proc/<pid>/stat`: own and waited-for children, plus every other live process of the
-    controller's user under isolation). Elsewhere it falls back to the wall-clock time spent inside `send`
-    and `recv_line` (the time the platform spent waiting on the controller), a development fallback only.
+    controller's user under isolation). On macOS it is the real CPU time from libproc (`libproc.py`) of the
+    process, the children it has waited for and its live descendants. Only where neither is available (or
+    libproc cannot read the process at start-up) it falls back to the wall-clock time spent inside `send` and
+    `recv_line` (the time the platform spent waiting on the controller), a development fallback only.
+    `cpu_method` names the method this process uses: `proc`, `libproc` or `wall`.
 
     Under the graded configuration the process the platform starts is `unshare` (which forks and propagates
     the controller's status, a fatal signal included, as its own return code), and the controller is the
@@ -102,6 +116,7 @@ class ControllerProcess:
         self._waited = 0.0
         self.network_isolation = "not_requested"
         self.namespace_isolation = "not_requested"
+        self.cpu_method = "proc" if platform.system() == "Linux" else "wall"
 
     # --- lifecycle ---------------------------------------------------------------------------------------
 
@@ -195,6 +210,17 @@ class ControllerProcess:
         self._eof = False
         self._last_cpu = 0.0
         self._waited = 0.0
+        self.cpu_method = self._choose_cpu_method()
+
+    def _choose_cpu_method(self) -> str:
+        """Fixed for the life of the process, so one figure never mixes two methods."""
+        assert self._popen is not None
+        system = platform.system()
+        if system == "Linux":
+            return "proc"
+        if system == "Darwin" and libproc.tree_cpu_seconds(self._popen.pid) is not None:
+            return "libproc"
+        return "wall"
 
     def wait_exit(self, timeout_s: float) -> int | None:
         """The process's return code once it has ended (waiting up to `timeout_s`), or None if it is still
@@ -252,7 +278,12 @@ class ControllerProcess:
         """CPU time used by the controller and its descendants since `start()`; never decreases."""
         if self._popen is None:
             return self._last_cpu
-        if platform.system() != "Linux":
+        if self.cpu_method == "libproc":
+            own = libproc.tree_cpu_seconds(self._popen.pid)
+            if own is not None:  # None: the process ended in between; keep the last reading
+                self._last_cpu = max(self._last_cpu, own)
+            return self._last_cpu
+        if self.cpu_method == "wall":
             self._last_cpu = max(self._last_cpu, self._waited)
             return self._last_cpu
         own = iso.process_cpu_seconds(self._popen.pid)

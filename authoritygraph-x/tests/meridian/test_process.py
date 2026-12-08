@@ -250,6 +250,60 @@ def test_cpu_seconds_grow_with_work_and_never_decrease(started):
     assert process.cpu_seconds() >= reading  # the last reading survives the kill
 
 
+IS_DARWIN = platform.system() == "Darwin"
+BUSY_THEN_REPORT = """
+import sys, time
+end = time.process_time() + 0.3
+while time.process_time() < end:
+    pass
+sys.stdout.write("{}\\n")
+sys.stdout.flush()
+time.sleep(60)
+"""
+SLEEP_THEN_REPORT = """
+import sys, time
+time.sleep(1.0)
+sys.stdout.write("{}\\n")
+sys.stdout.flush()
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(not (IS_DARWIN or IS_LINUX), reason="no accurate CPU method here")
+def test_cpu_method_names_how_the_figure_is_measured(started):
+    process = started("import time\ntime.sleep(60)\n")
+    assert process.cpu_method == ("proc" if IS_LINUX else "libproc")
+
+
+@pytest.mark.skipif(not IS_DARWIN, reason="libproc is macOS only")
+def test_a_busy_controller_is_charged_its_cpu_on_macos(started):
+    # Catches the wall-clock fallback: it would charge the wait for the first line, not the CPU.
+    process = started(BUSY_THEN_REPORT)
+    assert process.recv_line(10) == b"{}"
+    assert 0.25 <= process.cpu_seconds() <= 0.9
+
+
+@pytest.mark.skipif(not IS_DARWIN, reason="libproc is macOS only")
+def test_a_sleeping_controller_is_charged_almost_nothing_on_macos(started):
+    # Catches the wall-clock fallback: a controller that sleeps 1 s would be charged about 1 s.
+    process = started(SLEEP_THEN_REPORT)
+    assert process.recv_line(10) == b"{}"
+    assert process.cpu_seconds() < 0.3
+
+
+@pytest.mark.skipif(not IS_DARWIN, reason="the wall fallback is the non-Linux path")
+def test_without_libproc_the_wall_clock_fallback_is_used_and_named(tmp_path, monkeypatch):
+    monkeypatch.setattr("meridian.libproc.tree_cpu_seconds", lambda pid: None)
+    process = ControllerProcess(make_controller(tmp_path, SLEEP_THEN_REPORT))
+    process.start()
+    try:
+        assert process.cpu_method == "wall"
+        assert process.recv_line(10) == b"{}"
+        assert process.cpu_seconds() >= 0.9
+    finally:
+        process.kill_and_cleanup()
+
+
 @pytest.mark.skipif(not IS_LINUX, reason="/proc")
 def test_cpu_seconds_of_an_idle_controller_stay_small(started):
     process = started("import time\ntime.sleep(60)\n")

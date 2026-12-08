@@ -26,7 +26,7 @@ from meridian.constants import (
 )
 from meridian.isolation import IsolationConfig
 from meridian.obslog import ObservationLog
-from meridian.process import ControllerExit, ControllerProcess, check_controller_dir
+from meridian.process import ControllerExit, ControllerProcess, check_controller_dir, default_cpu_method
 from meridian.protocol import (
     ProtocolViolation,
     execute_command,
@@ -217,6 +217,7 @@ class Runtime:
         self._ctrl_copy: str | None = None
         self._proc_network: str | None = None
         self._proc_namespaces: str | None = None
+        self._cpu_methods: set[str] = set()
         self._up_at = scenario.start_tick  # the controller is up from this tick on
         self._need_start = True  # the next invocation carries `start`
         self._restarted = False  # a `restart` record is due before the next invoke
@@ -304,6 +305,13 @@ class Runtime:
         )
         return RunResult(status, self.out_dir / "observation.jsonl", final_dir, stats)
 
+    def _cpu_method(self) -> str:
+        """How the CPU figures were measured; the weakest method any controller process used."""
+        for method in ("wall", "libproc", "proc"):
+            if method in self._cpu_methods:
+                return method
+        return default_cpu_method()
+
     def _build_stats(self, status: str, wall: float) -> dict[str, Any]:
         isolation_stats = {
             "applied": self.isolation.applies(),
@@ -324,6 +332,7 @@ class Runtime:
             "max_invocation_cpu_seconds": round(self._max_inv_cpu, 6),
             "ticks": self._stats["ticks"],
             "cpu_seconds": round(self._cpu_prior, 6),
+            "cpu_method": self._cpu_method(),
             "wall_seconds_in_invocations": round(self._wall_used, 6),
             "wall_seconds": round(wall, 6),
             "isolation": isolation_stats,
@@ -423,7 +432,12 @@ class Runtime:
         self._probe = proc.probe
         self._proc_network = proc.network_isolation
         self._proc_namespaces = proc.namespace_isolation
+        self._cpu_methods.add(proc.cpu_method)
         self._proc = proc
+        if proc.cpu_method == "libproc":
+            # The base is read right before `invoke` is sent, so the interpreter's start-up CPU is not
+            # charged to the invocation (macOS only; the Linux base stays 0 for a new process [PROTO-1]).
+            return proc, proc.cpu_seconds()
         return proc, 0.0
 
     def _end_controller(self) -> None:
