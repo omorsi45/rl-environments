@@ -1,4 +1,4 @@
-.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test test-fast build
+.PHONY: env-check bootstrap test-spec test-python test-oracle test-behavioral test-formal test test-fast build
 
 # Later tasks add targets here.
 #
@@ -30,10 +30,14 @@ test-behavioral:
 	@s=$$(date +%s); { . scripts/env.sh && python -m pytest verifier/behavioral -q --basetemp="$$AEGIS_BUILD/pytest-behavioral" $(PYTEST_ARGS); }; rc=$$?; \
 	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
-test: test-spec test-python test-oracle test-behavioral
+test-formal:
+	@s=$$(date +%s); { . scripts/env.sh && python -m pytest verifier/formal -q --basetemp="$$AEGIS_BUILD/pytest-formal" $(PYTEST_ARGS); }; rc=$$?; \
+	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
+
+test: test-spec test-python test-oracle test-behavioral test-formal
 
 test-fast:
-	@s=$$(date +%s); $(MAKE) PYTEST_ARGS='-m "not slow"' test-spec test-python test-oracle test-behavioral; rc=$$?; \
+	@s=$$(date +%s); $(MAKE) PYTEST_ARGS='-m "not slow"' test-spec test-python test-oracle test-behavioral test-formal; rc=$$?; \
 	echo "[make $@] wall time: $$(( $$(date +%s) - s )) s"; exit $$rc
 
 # Usage: make build SOL=<solution dir>
