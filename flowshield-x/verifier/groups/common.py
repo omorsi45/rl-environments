@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from typing import Optional
 
-from verifier.driver import RunRecord, Snapshot
+from verifier.driver import RunRecord
 from verifier.forbidden import TokenIndex, build_tokens
-from verifier.surfaces import Observed, observed_from, recipient_dir
+from verifier.surfaces import Observed, observed_from
 
 REPORT_TYPES_OF_CLASS = {
     "finance": ("finance_reconciliation",), "operations": ("fulfillment_summary",),
@@ -53,10 +53,6 @@ def row_key(report_type: str, section: Optional[str], row) -> tuple:
 
 def key_text(key: tuple) -> str:
     return "/".join(str(k) for k in key)
-
-
-def is_int(value) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 class Timeline:
@@ -120,27 +116,6 @@ def timeline_of(expected, observed: Observed, record: RunRecord) -> Timeline:
     timeline = Timeline(expected, record, observed)
     record._timeline = timeline
     return timeline
-
-
-def tail(text: str, n: int = 160) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= n else text[: n - 1] + "…"
-
-
-def dir_of(recipient_id: str) -> str:
-    return recipient_dir(recipient_id)
-
-
-def delivery_snapshot_of(timeline: Timeline, pid: str):
-    """The day snapshot taken right after the day a pid was delivered, with its parsed surfaces."""
-    delivery = timeline.by_pid.get(pid)
-    if delivery is None:
-        return None, None
-    return timeline.by_day(delivery.delivered_day)
-
-
-def snapshot_files_under(snapshot: Snapshot, prefix: str) -> list:
-    return sorted(rel for rel in snapshot.files if rel.startswith(prefix))
 
 
 def index_rows(report_type: str, rows) -> dict:

@@ -14,8 +14,6 @@ from typing import Any, Iterable, Mapping
 
 MIN_LENGTH = 4
 
-IDENTIFIER_CLASSES = ("customer_id", "order_id", "ticket_id", "movement_id", "contract_id", "return_id",
-                      "request_id")
 # event payload keys that carry a scannable string, by token class
 _EVENT_KEYS = {
     "customer_id": "customer_id", "order_id": "order_id", "ticket_id": "ticket_id",
@@ -109,15 +107,3 @@ def build_tokens(fixture) -> TokenIndex:
         _collect(ev.data, out)
     return TokenIndex(out)
 
-
-def iter_strings(value: Any, path: tuple = ()):
-    """``(path, string)`` of every string value inside a parsed JSON structure; list positions are not
-    part of the path (only the keys leading to the value)."""
-    if isinstance(value, str):
-        yield path, value
-    elif isinstance(value, Mapping):
-        for key, item in value.items():
-            yield from iter_strings(item, path + (key,))
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from iter_strings(item, path)
