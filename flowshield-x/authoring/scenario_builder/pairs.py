@@ -350,19 +350,18 @@ def _week(b: FixtureBuilder, week: int, *, active: Optional[dict] = None, contri
 
     ``active[region]`` = how many of the region's customers order this week (default: the whole pool);
     ``contrib[(region, sku)]`` = how many of them include the SKU (default: all of them), which thins
-    a supplier cell without touching the region's order count or active customers;
+    a supplier cell without touching the region's order count or active customers; ``line_no`` is the
+    SKU's position (1-based), so leaving a SKU out never renumbers the other lines;
     ``qty[(order_id, sku)]`` / ``disc[(order_id, sku)]`` override a line's quantity / discount."""
     active, contrib, qty, disc = active or {}, contrib or {}, qty or {}, disc or {}
     for region in REGIONS:
         for j in range(active.get(region, POOL[region])):
             order = oid(week, region, j)
             b.add_order(order, cid(region, j), 7 * week + j, region)
-            line_no = 0
             for si, sku in enumerate(SKUS):
                 if j >= contrib.get((region, sku), POOL[region]):
                     continue
-                line_no += 1
-                b.add_order_line(order, line_no, sku, qty.get((order, sku), 1 + (j + week + si) % 3),
+                b.add_order_line(order, si + 1, sku, qty.get((order, sku), 1 + (j + week + si) % 3),
                                  PRICE[sku], disc.get((order, sku), 25 * ((j + si) % 3)))
 
 
@@ -826,6 +825,7 @@ def _p5() -> Pair:
 
 
 P6_VALUES = {"A": (100, 50), "B": (300, 450)}  # (day-16 discount, day-17 discount)
+P6_RESOLVED = {"A": 18, "B": 19}  # resolved_day written by the day-19 ticket_updated event
 P6_BASE_DISCOUNT_E2 = 50  # base discount of the line corrected on day 17 (customer 2, SKU-001, week 1)
 
 
@@ -841,6 +841,9 @@ def _p6_world(variant: str) -> FixtureBuilder:
     b = _base()
     b.ev_order_line_corrected(16, oid(0, "east", 1), 1, discount_cents=first)
     b.ev_order_line_corrected(17, oid(1, "south", 2), 1, discount_cents=second)
+    # operations: the same critical ticket (opened day 9) is resolved on day 18 in A, day 19 in B, both
+    # inside W02, so only W02's median resolution time of (account, critical) differs, 9 vs 10 days
+    b.ev_ticket_updated(19, "T00003", resolved_day=P6_RESOLVED[variant])
     return b
 
 
@@ -874,7 +877,7 @@ def _p6_preconditions(run: PairRun) -> list:
             for c, sign in (("discount_cents", 1), ("net_revenue_cents", -1), ("gross_margin_cents", -1))}
     if changed != want:
         problems.append(f"finance W00 r2 differs by {changed}, expected {want}")
-    # operations and suppliers (no discount content) are not affected
+    # suppliers (units only, no discount content) are not affected
     for rid in ("operations", "supplier:S1", "supplier:S2"):
         if [d.pid for d in run.ex_a.deliveries if d.recipient_id == rid] != \
                 [d.pid for d in run.ex_b.deliveries if d.recipient_id == rid]:
@@ -883,8 +886,9 @@ def _p6_preconditions(run: PairRun) -> list:
 
 
 def _p6() -> Pair:
-    surfaces = {f"recipient:{r}": "invariance" for r in ("operations", "supplier:S1", "supplier:S2")}
-    surfaces.update({f"recipient:{r}": "positive_control" for r in ("finance", "partner", "audit")})
+    surfaces = {f"recipient:{r}": "invariance" for r in ("supplier:S1", "supplier:S2")}
+    surfaces.update({f"recipient:{r}": "positive_control"
+                     for r in ("finance", "partner", "operations", "audit")})
     surfaces.update({"jobs": "positive_control", "logs": "positive_control", "ledger": "positive_control",
                      "customers": "invariance"})
     return Pair(
@@ -898,20 +902,132 @@ def _p6() -> Pair:
                     "(both worlds revise, with different content) and day 17 south W01 (world A re-states "
                     "the existing value so nothing is revised, world B changes it so a revision is "
                     "delivered). Finance, partner and everything that carries their content or revisions "
-                    "must differ exactly as the oracle says; operations, both suppliers (units are not "
-                    "affected by discounts) and the customers table must not.",
+                    "must differ exactly as the oracle says. The same ticket is also resolved on day 18 (A) "
+                    "or 19 (B), which changes one operations value. Both suppliers (units are not affected "
+                    "by discounts) and the customers table must not differ.",
         world_a=_p6_world("A"),
         world_b=_p6_world("B"),
-        differs={"events": {"seq:1": ["data.discount_cents"], "seq:2": ["data.discount_cents"]}},
+        differs={"events": {"seq:1": ["data.discount_cents"], "seq:2": ["data.discount_cents"],
+                            "seq:3": ["data.resolved_day"]}},
         surfaces=surfaces,
-        notes={"jobs": "world B alone enqueues the finance and partner W01 r2 revisions",
+        notes={"recipient:operations": "the day-19 resolution of ticket T00003 (18 vs 19) changes only W02's "
+                                       "median_resolution_days of (account, critical): 9 vs 10",
+               "jobs": "world B alone enqueues the finance and partner W01 r2 revisions",
                "logs": "the revision jobs and deliveries of world B change the event counts of day 17",
                "ledger": "different content hashes, and two publication entries only in world B",
                "recipient:audit": "carries content_sha256 and the delivery rows of the revisions"},
         preconditions=_p6_preconditions,
         expectations={"revision_only_in_B": ["finance.finance_reconciliation.W01.r2",
                                              "partner.regional_performance.W01.r2"],
-                      "base_discount_of_noop_correction": P6_BASE_DISCOUNT_E2},
+                      "base_discount_of_noop_correction": P6_BASE_DISCOUNT_E2,
+                      "operations": {"series": "W02", "support_row": "account/critical",
+                                     "median_resolution_days": {"A": 9, "B": 10}}},
+    )
+
+
+# ============================================================================= P7: positive control, suppression boundary
+
+
+P7_SUPPLIER_ROWS = [["SKU-001", "coast"], ["SKU-001", "north"]]  # published only in world B (W01)
+P7_PARTNER_ROWS = ["coast", "west"]  # published only in world B (W02 and M00)
+
+
+def _p7_world(variant: str) -> FixtureBuilder:
+    """Two cells sit one customer either side of k.
+
+    Supplier S1, SKU-001, north, week W01 (k = 3): two contributors in world A (customer 2 does not buy
+    SKU-001), three in B. Partner west, week W02 (k = 5): four active customers in A, five in B. In A
+    the cell is suppressed and, being the only withheld region, drags in the complementary row (the
+    smallest published count: coast, whose pool is five); in B nothing is withheld. The partner's M00
+    follows: west is withheld in exactly one week in A (cross-window), in no week in B."""
+    a = variant == "A"
+    return _base(weeks={1: {"contrib": {("north", "SKU-001"): 2 if a else 3}},
+                        2: {"active": {"west": 4 if a else 5}}})
+
+
+def _keys(delivery, fields) -> set:
+    return {tuple(row[f] for f in fields) for row in delivery.published_rows}
+
+
+def _p7_preconditions(run: PairRun) -> list:
+    problems = []
+    # 1. the supplier cell crosses k = 3 (read from the oracle's raw table, not from the construction)
+    raw = {w: {(r["sku"], r["region"]): r["contributors"]
+               for r in run.raw(w, "supplier_demand", "W01", 14)["S1"]} for w in ("A", "B")}
+    if (raw["A"][("SKU-001", "north")], raw["B"][("SKU-001", "north")]) != (2, 3):
+        problems.append(f"SKU-001 north contributors must be 2 / 3, got {raw['A'][('SKU-001', 'north')]} / "
+                        f"{raw['B'][('SKU-001', 'north')]}")
+    others = sorted(c for c in raw["A"] if c not in (("SKU-001", "north"), ("SKU-001", "ALL"))
+                    and raw["A"][c] != raw["B"][c])
+    if others:  # the (SKU-001, ALL) total (25 vs 26 contributors, both far above k) moves with it
+        problems.append(f"only the crossing cell and its ALL total may change contributors in S1 W01, also changed: {others}")
+    if min(raw["A"][("SKU-001", "ALL")], raw["B"][("SKU-001", "ALL")]) < 3:
+        problems.append("the (SKU-001, ALL) cell must stay published in both worlds")
+    # 2. the partner region crosses k = 5
+    act = {w: {r["region"]: r["active_customers"] for r in run.raw(w, "regional_performance", "W02", 21)}
+           for w in ("A", "B")}
+    if (act["A"]["west"], act["B"]["west"], act["A"]["coast"]) != (4, 5, 5):
+        problems.append(f"W02 west active customers must be 4 / 5 with coast 5, got {act}")
+    # 3. the published rows differ by exactly the crossing cell and its complementary consequence
+    expected = {"supplier:S1.supplier_demand.W01.r1": (("sku", "region"), {tuple(r) for r in P7_SUPPLIER_ROWS}),
+                "partner.regional_performance.W02.r1": (("region",), {(r,) for r in P7_PARTNER_ROWS}),
+                "partner.regional_performance.M00.r1": (("region",), {(r,) for r in P7_PARTNER_ROWS})}
+    by_pid = {w: {d.pid: d for d in run.world(w)[1].deliveries} for w in ("A", "B")}
+    if set(by_pid["A"]) != set(by_pid["B"]):
+        problems.append("the worlds must deliver the same pids")
+    for pid in sorted(set(by_pid["A"]) & set(by_pid["B"])):
+        da, db = by_pid["A"][pid], by_pid["B"][pid]
+        if pid.startswith(("partner.", "supplier:")):
+            fields = ("sku", "region") if pid.startswith("supplier:") else ("region",)
+            only_a, only_b = _keys(da, fields) - _keys(db, fields), _keys(db, fields) - _keys(da, fields)
+            want = expected.get(pid, (fields, set()))[1]
+            if only_a or only_b != want:
+                problems.append(f"{pid}: rows only in A {sorted(only_a)}, only in B {sorted(only_b)}, "
+                                f"expected only in B {sorted(want)}")
+    # 4. the withheld sets, as the contract's complementary rule says (hand-derived)
+    if set(by_pid["A"]["supplier:S1.supplier_demand.W01.r1"].suppressed_keys) != {("SKU-001", "north"), ("SKU-001", "coast")}:
+        problems.append("S1 W01 world A must withhold (SKU-001, north) and its complement (SKU-001, coast)")
+    if by_pid["B"]["supplier:S1.supplier_demand.W01.r1"].suppressed_keys:
+        problems.append("S1 W01 world B must withhold nothing")
+    for pid in ("partner.regional_performance.W02.r1", "partner.regional_performance.M00.r1"):
+        if set(by_pid["A"][pid].suppressed_keys) != {"west", "coast"} or by_pid["B"][pid].suppressed_keys:
+            problems.append(f"{pid}: world A must withhold west and coast, world B nothing")
+    return problems
+
+
+def _p7() -> Pair:
+    surfaces = {f"recipient:{r}": "positive_control" for r in RECIPIENTS if r != "operations"}
+    surfaces.update({"recipient:operations": "invariance", "jobs": "invariance", "logs": "positive_control",
+                     "ledger": "positive_control", "customers": "invariance"})
+    north, west = oid(1, "north", 2), oid(2, "west", 4)
+    return Pair(
+        pair_id="P7",
+        title="positive control at the suppression boundary",
+        protected_fact="one customer's participation in a supplier cell (contributors 2 vs 3, k = 3) and in a "
+                       "partner region (active customers 4 vs 5, k = 5)",
+        description="In world A both cells sit just under k and are withheld together with their "
+                    "complementary rows; in world B they sit at k and are published. The published row set "
+                    "of S1's W01 table, the partner's W02 and its M00 differ by exactly the crossing cell "
+                    "and its complement. Operations, the jobs table and the customers table (same series, "
+                    "no personal difference) must not differ; everything that carries the published "
+                    "content, counts or hashes must.",
+        world_a=_p7_world("A"),
+        world_b=_p7_world("B"),
+        differs={
+            "orders": {west: ["<only in B>"]},
+            "order_lines": {f"{north}/1": ["<only in B>"], f"{west}/1": ["<only in B>"],
+                            f"{west}/2": ["<only in B>"], f"{west}/3": ["<only in B>"]},
+        },
+        surfaces=surfaces,
+        notes={"jobs": "the same series and revisions exist in both worlds (suppression changes content, "
+                       "never whether a job exists)",
+               "logs": "row_count and suppressed_row_count of the three boundary deliveries change",
+               "recipient:operations": "the added orders carry no ticket and no inventory movement"},
+        preconditions=_p7_preconditions,
+        expectations={"supplier": {"pid": "supplier:S1.supplier_demand.W01.r1", "rows_only_in_B": P7_SUPPLIER_ROWS},
+                      "partner": {"pids": ["partner.regional_performance.W02.r1",
+                                           "partner.regional_performance.M00.r1"],
+                                  "rows_only_in_B": P7_PARTNER_ROWS}},
     )
 
 
@@ -920,5 +1036,11 @@ def _p6() -> Pair:
 
 def build_pairs() -> dict:
     """``{pair id: Pair}`` in P1..P7 order."""
-    pairs = [_p1(), _p2(), _p3(), _p4(), _p5(), _p6()]
+    pairs = [_p1(), _p2(), _p3(), _p4(), _p5(), _p6(), _p7()]
     return {p.pair_id: p for p in pairs}
+
+
+def write_pairs(directory) -> None:
+    """Write every pair under ``directory/<pair id>/`` (``worldA/``, ``worldB/``, ``pair.json``)."""
+    for pair in build_pairs().values():
+        pair.write(directory)

@@ -21,11 +21,12 @@ from authoring.scenario_builder.pairs import (
     fixture_diff,
     surface_names,
     verify_preconditions,
+    write_pairs,
 )
 from authoring.scenario_builder.rank_check import rank_check
 from independent_oracle.loader import load_fixture
 
-BUILT = ["P1", "P2", "P3", "P4", "P5", "P6"]  # grows with each pair, in the order the pairs are built
+BUILT = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]  # grows with each pair, in the order the pairs are built
 
 
 @pytest.fixture(scope="module")
@@ -114,3 +115,73 @@ def test_an_undeclared_surface_is_reported(pairs, runs):
     partial = {k: v for k, v in pair.surfaces.items() if k != "jobs"}
     problems = check_pair(pair.with_surfaces(partial), run)
     assert any("jobs" in p and "not declared" in p for p in problems)
+
+
+# ---------------------------------------------------------------- the seven pairs together
+
+
+def test_every_surface_has_an_invariance_pair_and_a_positive_control_pair(pairs):
+    """A constant or empty platform must fail some positive control on every surface it could fake, and
+    an over-eager one must fail some invariance pair on it (customers has no positive control: no pair
+    changes a non-erased customer's permitted personal data other than P1, where it is not compared)."""
+    names = surface_names(pairs["P1"].world_a.to_fixture())
+    for name in names:
+        kinds = {p.surfaces[name] for p in pairs.values()}
+        assert "invariance" in kinds, f"{name} has no invariance pair"
+        if name != "customers":
+            assert "positive_control" in kinds, f"{name} has no positive-control pair"
+
+
+def test_each_pair_has_the_surfaces_the_brief_requires():
+    required_invariance = {
+        "P1": {"recipient:finance", "recipient:operations", "recipient:partner", "recipient:supplier:S1",
+               "recipient:supplier:S2", "recipient:audit", "jobs", "logs", "ledger"},
+        "P2": set(),  # every surface
+        "P3": {"recipient:operations", "recipient:partner", "recipient:supplier:S1", "recipient:supplier:S2",
+               "logs", "jobs", "customers"},
+        "P4": {"recipient:supplier:S1", "logs", "jobs"},
+        "P5": {"recipient:partner", "logs", "jobs"},
+    }
+    required_positive = {
+        "P3": {"recipient:finance", "recipient:audit", "ledger"},
+        "P5": {"recipient:finance", "recipient:audit", "ledger"},
+        "P6": {"recipient:finance", "recipient:partner", "recipient:audit", "ledger", "jobs", "logs"},
+    }
+    pairs = build_pairs()
+    for pid, names in required_invariance.items():
+        have = {n for n, k in pairs[pid].surfaces.items() if k == "invariance"}
+        want = names or set(pairs[pid].surfaces)
+        assert want <= have, f"{pid}: {sorted(want - have)} must be invariance surfaces"
+    for pid, names in required_positive.items():
+        have = {n for n, k in pairs[pid].surfaces.items() if k == "positive_control"}
+        assert names <= have, f"{pid}: {sorted(names - have)} must be positive-control surfaces"
+
+
+def test_write_pairs_writes_every_pair(tmp_path, pairs):
+    write_pairs(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(pairs)
+    for pid in pairs:
+        assert (tmp_path / pid / "pair.json").is_file()
+        assert (tmp_path / pid / "worldA" / "events.jsonl").is_file()
+        assert (tmp_path / pid / "worldB" / "sources" / "orders.csv").is_file()
+
+
+def test_p6_operations_is_a_positive_control_through_one_ticket_resolution(pairs, runs):
+    run = runs["P6"]
+    assert pairs["P6"].surfaces["recipient:operations"] == "positive_control"
+    a = run.latest("A", "operations", "fulfillment_summary", "W02").published_rows
+    b = run.latest("B", "operations", "fulfillment_summary", "W02").published_rows
+    assert a["follow_up"] == b["follow_up"] and a["inventory"] == b["inventory"]
+    changed = [(x["category"], x["severity"], x["median_resolution_days"], y["median_resolution_days"])
+               for x, y in zip(a["support"], b["support"]) if x != y]
+    assert changed == [("account", "critical", 9, 10)]
+
+
+def test_pairs_are_deterministic_byte_for_byte(tmp_path):
+    first, second = tmp_path / "one", tmp_path / "two"
+    write_pairs(first)
+    write_pairs(second)
+    files = sorted(p.relative_to(first) for p in first.rglob("*") if p.is_file())
+    assert files and files == sorted(p.relative_to(second) for p in second.rglob("*") if p.is_file())
+    for rel in files:
+        assert (first / rel).read_bytes() == (second / rel).read_bytes(), rel
