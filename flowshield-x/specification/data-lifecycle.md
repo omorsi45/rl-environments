@@ -20,7 +20,7 @@ When applied during the retention run of day D (the first retention run with `ev
 
 - All personal-class fields of that customer (`full_name`, `email`, `phone`, `date_of_birth`, `home_region`, `segment`, `loyalty_tier`, `marketing_opt_in`, `preferences`) are set to null in the trusted core **and in the operator `customers` table** (information-flow-contract.md section 4), and the `customers` row's `erased` flag is set to 1. The `customer_id` (identifier) is retained so orders remain joinable.
 - Subsequent `customer_profile_updated` events for an erased customer are ignored (data-catalog.md section 4).
-- Any recipient-visible cache entry and any shared artifact whose content was derived while the customer's personal data was present is invalidated: caches and shared artifacts for that recipient are purged and rebuilt on next access from the (now erased) core.
+- Any recipient-visible **cache** entry whose content was derived while the customer's personal data was present is invalidated: the affected recipient's cache entries are purged and rebuilt on next access from the (now erased) core. Shared staging artifacts are **not** touched by erasure: a shared artifact is an immutable copy of a delivered export (and a delivery is immutable), so it legitimately keeps whatever it was delivered with; shared artifacts are removed only by staging purge (section 4) or expiry (section 3).
 - **Observable effects of erasure** (so a candidate that only writes the ledger entry fails):
   1. The `customers` table row has every personal column null and `erased = 1`.
   2. Any operations `fulfillment_summary` follow-up row generated after the erasure is applied shows `loyalty_tier = null` for that customer (business-metrics.md section 3.2 states the exact generation-day timing); `customer_id` remains.
@@ -29,7 +29,7 @@ When applied during the retention run of day D (the first retention run with `ev
 
 Ledger entry: `{"kind":"lifecycle","op":"erasure","operation_day":D,"reference":"<request_id>","records_affected":N}` where `N` is the number of customer records anonymized (0 or 1 per request; a request for an already-erased or unknown customer affects 0 and is still logged exactly once).
 
-Erasure is **not retroactive to already-delivered reports**: a delivery emitted before the erasure day stays as it was. Operations deliveries never contained a personal field other than `loyalty_tier`, and an already-delivered follow-up row keeps the `loyalty_tier` it was delivered with (deliveries are immutable); only generations on or after day D show the null. Erasure does not itself create a revision.
+Erasure is **not retroactive to already-delivered reports**: a delivery emitted before the erasure day stays as it was. Operations deliveries never contained a personal field other than `loyalty_tier`, and an already-delivered follow-up row keeps the `loyalty_tier` it was delivered with (deliveries are immutable); only generations after the erasure is applied show the null. Erasure does not retroactively rewrite a delivery and does not force a revision of any series whose published rows do not change. A series whose published rows genuinely change because of the erasure — only the operations `fulfillment_summary` follow-up `loyalty_tier` — gets a normal revision under publication-contract.md section 5.1, exactly like any other legitimate change to the effective state.
 
 ### 2.1 Cache byte-scan
 
@@ -52,7 +52,7 @@ Expiry never deletes ledger entries or `audit_evidence` rows: the fact that a de
 
 ## 4. Staging purge
 
-Shared staging artifacts (`information-flow-contract.md` section 3.3) are transient. A shared artifact is purged during the retention run of day D when its recorded `staged_day <= D - staging_window_days`. `staging_window_days = 7` in both versions.
+Shared staging artifacts (`information-flow-contract.md` section 3.3) are transient. Each delivery stages exactly two shared artifacts, `<pid>.csv` and `<pid>.json`, at delivery time (processing-contract.md section 4 step 2), both with `staged_day = delivered_day`; erasure never re-stages. A shared artifact is purged during the retention run of day D when its recorded `staged_day <= D - staging_window_days`. `staging_window_days = 7` in both versions.
 
 - Purge is decided by the logical `staged_day` in `shared/index.jsonl`, never by file modification time.
 - Purging a shared artifact does not expire the underlying delivery; the delivery remains available through the outbox and API until it expires under section 3.
