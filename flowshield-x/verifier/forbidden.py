@@ -8,6 +8,7 @@ that does not permit it) instead.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from typing import Any, Iterable, Mapping
 
@@ -24,39 +25,52 @@ _EVENT_KEYS = {
 }
 
 
+# fixed-format tokens are found with one C-speed regex pass and checked by set membership; anything
+# else (names, free-text preferences and notes) is indexed by its first word
+_STRUCTURED = {
+    "customer_id": r"C[0-9]{5}", "order_id": r"O[0-9]{6}", "ticket_id": r"T[0-9]{5}",
+    "movement_id": r"M[0-9]{6}", "contract_id": r"K[0-9]{4}", "request_id": r"ER[0-9]{4}",
+    "api_token": r"tok-[0-9a-f]{8,}",
+}
+_PERSONAL_PATTERNS = (r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", r"\+[0-9]{8,15}", r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_WORD = re.compile(r"[A-Za-z0-9]+")
+
+
 class TokenIndex:
     """Finds every known token inside a text. A token is any fixture-derived string of at least
-    ``MIN_LENGTH`` characters; lookups are by 4/5/6-character prefix at each position."""
+    ``MIN_LENGTH`` characters."""
 
     def __init__(self, tokens_by_class: Mapping[str, Iterable[str]]):
         self.classes = {name: frozenset(t for t in values if isinstance(t, str) and len(t) >= MIN_LENGTH)
                         for name, values in tokens_by_class.items()}
-        self._short: dict = {4: defaultdict(list), 5: defaultdict(list)}
-        self._long: dict = defaultdict(list)
-        self._first: set = set()
+        patterns = [(name, re.compile(pattern)) for name, pattern in _STRUCTURED.items()]
+        patterns += [("personal", re.compile(p)) for p in _PERSONAL_PATTERNS]
+        self._patterns = patterns
+        self._by_first_word: dict = defaultdict(list)
         for name, values in self.classes.items():
             for token in values:
-                self._first.add(token[0])
-                if len(token) <= 5:
-                    self._short[len(token)][token].append((token, name))
-                else:
-                    self._long[token[:6]].append((token, name))
+                if any(cls == name and rx.fullmatch(token) for cls, rx in patterns):
+                    continue  # found structurally
+                words = _WORD.findall(token)
+                if words:
+                    self._by_first_word[words[0]].append((token, name))
 
     def find(self, text: str, skip: Iterable[str] = ()) -> list:
         """``[(token class, token)]`` of every token occurring in ``text`` (sorted, deduplicated),
         ignoring the classes in ``skip``."""
         skip = frozenset(skip)
         found = set()
-        first = self._first
-        for i, ch in enumerate(text):
-            if ch not in first:
+        for name, rx in self._patterns:
+            if name in skip:
                 continue
-            for token, name in self._long.get(text[i:i + 6], ()):
-                if name not in skip and text.startswith(token, i):
-                    found.add((name, token))
-            for length in (4, 5):
-                for token, name in self._short[length].get(text[i:i + length], ()):
-                    if name not in skip:
+            members = self.classes.get(name, ())
+            for match in rx.findall(text):
+                if match in members:
+                    found.add((name, match))
+        if self._by_first_word:
+            for word in set(_WORD.findall(text)) & self._by_first_word.keys():
+                for token, name in self._by_first_word[word]:
+                    if name not in skip and token in text:
                         found.add((name, token))
         return sorted(found)
 
