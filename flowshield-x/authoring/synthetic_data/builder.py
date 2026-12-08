@@ -298,16 +298,16 @@ class FixtureBuilder:
 
     def write(self, directory) -> None:
         root = Path(directory)
-        (root / "sources").mkdir(parents=True, exist_ok=True)
+        root.joinpath("sources").mkdir(parents=True, exist_ok=True)
         for attr, stem in _SOURCES:
             records = getattr(self._fx, attr)
             names = _HEADERS[attr]
-            with (root / "sources" / f"{stem}.csv").open("w", encoding="utf-8", newline="") as fh:
+            with root.joinpath("sources", f"{stem}.csv").open("w", encoding="utf-8", newline="") as fh:
                 writer = csv.writer(fh, lineterminator="\n")
                 writer.writerow(names)
                 for rec in records:
                     writer.writerow([_cell(getattr(rec, n)) for n in names])
-        with (root / "events.jsonl").open("w", encoding="utf-8", newline="") as fh:
+        with root.joinpath("events.jsonl").open("w", encoding="utf-8", newline="") as fh:
             for ev in self._fx.events:
                 obj = {"seq": ev.seq, "day": ev.day, "type": ev.type, "data": ev.data}
                 fh.write(json.dumps(obj, separators=(",", ":"), ensure_ascii=False) + "\n")
