@@ -52,7 +52,7 @@ def test_run_py_lists_its_groups_isolated_without_pythonpath():
     names = json.loads(done.stdout)
     assert names == ["analytical", "publication_completeness", "purpose_confidentiality",
                      "publication_history", "intermediate_boundary", "lifecycle",
-                     "recovery_idempotence", "noninterference"]
+                     "recovery_idempotence", "noninterference", "relational"]
 
 
 def test_a_group_that_raises_fails_closed_and_the_others_still_run(l6_expected, l6_clean, monkeypatch):
