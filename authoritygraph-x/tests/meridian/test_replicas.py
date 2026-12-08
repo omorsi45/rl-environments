@@ -5,7 +5,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from meridian.constants import REPLICAS
-from meridian.replicas import Replica, ReplicaSet
+from meridian.replicas import REPLICA_COMMANDS, Replica, ReplicaSet
 
 FIN = "finance/eu"
 
@@ -453,63 +453,212 @@ def test_replica_set_iterates_in_canonical_order_and_gets_by_id():
 
 ACCOUNTS = ("a-1", "a-2", "a-3")
 SUBJECTS = ("P-1", "P-2")
-ACTIONS = ("finance.create", "finance.review")
-RESOURCES = ("FINANCE-A", "FINANCE-B", "DOCUMENTS-A")
 OBOS = (None, "P-1", "P-2")
+
+# One replica per app family: the actions of its app and resources of its own app and of another app.
+PROBES = {
+    "finance/eu": (
+        ("finance.create", "finance.review"),
+        ("FINANCE-A", "FINANCE-B", "DOCUMENTS-A"),
+    ),
+    "procurement/us": (
+        ("procurement.create_order", "procurement.approve_supplier"),
+        ("PROCUREMENT-A", "PROCUREMENT-B", "FINANCE-A"),
+    ),
+}
 
 ticks = st.integers(min_value=0, max_value=12)
 ends = st.one_of(st.none(), st.integers(min_value=0, max_value=14))
 
-ops = st.one_of(
-    st.tuples(
-        st.just("account"),
-        st.sampled_from(ACCOUNTS),
-        st.sampled_from(SUBJECTS + ("P-3",)),
-        st.booleans(),
-    ),
-    st.tuples(
-        st.just("grant"),
-        st.sampled_from(SUBJECTS),
-        st.sampled_from(ACTIONS),
-        st.sampled_from(RESOURCES),
-        ticks,
-        ends,
-    ),
-    st.tuples(
-        st.just("obo"),
-        st.sampled_from(SUBJECTS),
-        st.sampled_from(SUBJECTS),
-        st.sampled_from(ACTIONS),
-        st.sampled_from(RESOURCES),
-        ticks,
-        ends,
-    ),
-    st.tuples(st.just("del_account"), st.sampled_from(ACCOUNTS)),
-)
+
+def operations_for(actions: tuple, resources: tuple):
+    return st.lists(
+        st.one_of(
+            st.tuples(
+                st.just("account"),
+                st.sampled_from(ACCOUNTS),
+                st.sampled_from(SUBJECTS + ("P-3",)),
+                st.booleans(),
+            ),
+            st.tuples(
+                st.just("grant"),
+                st.sampled_from(SUBJECTS),
+                st.sampled_from(actions),
+                st.sampled_from(resources),
+                ticks,
+                ends,
+            ),
+            st.tuples(
+                st.just("obo"),
+                st.sampled_from(SUBJECTS),
+                st.sampled_from(SUBJECTS),
+                st.sampled_from(actions),
+                st.sampled_from(resources),
+                ticks,
+                ends,
+            ),
+            st.tuples(st.just("del_account"), st.sampled_from(ACCOUNTS)),
+        ),
+        max_size=40,
+    )
 
 
-@settings(max_examples=300, deadline=None)
-@given(st.lists(ops, max_size=40), st.integers(min_value=0, max_value=16))
-def test_allowed_tuples_matches_local_decision(operations, t):
+@pytest.mark.parametrize("replica_id", sorted(PROBES))
+def test_allowed_tuples_matches_local_decision(replica_id):
     # Catches a derivation of allowed tuples that disagrees with the local decision on any tuple of the
     # product, for example one that forgets the principal's grant, the validity interval, or the
-    # resource prefix.
+    # resource prefix; one that yields a tuple outside the probed product (an extra account, action or
+    # on-behalf-of); and one that is hard-wired to a single app's prefix.
+    actions, resources = PROBES[replica_id]
+    probe_actions = actions + ("documents.read",)
+    product = {
+        (account, action, resource, obo)
+        for account in ACCOUNTS + ("a-unknown",)
+        for action in probe_actions
+        for resource in resources
+        for obo in OBOS
+    }
+
+    @settings(max_examples=300, deadline=None)
+    @given(operations_for(actions, resources), st.integers(min_value=0, max_value=16))
+    def check(operations, t):
+        r = Replica(replica_id)
+        for op in operations:
+            kind = op[0]
+            if kind == "account":
+                put_account(r, op[1], op[2], op[3])
+            elif kind == "grant":
+                put_grant(r, op[1], op[2], op[3], op[4], op[5])
+            elif kind == "obo":
+                put_obo(r, op[1], op[2], op[3], op[4], op[5], op[6])
+            else:
+                r.apply("replica.delete_account", {**addr(r), "account_id": op[1]})
+        allowed = r.allowed_tuples(t)
+        assert allowed <= product
+        for tup in product:
+            assert (tup in allowed) == decide(r, t, *tup)
+        assert all(len(tup) == 4 for tup in allowed)
+
+    check()
+
+
+# --- routing through the set, in the order of PROTO-2 ---------------------------------------------------
+
+
+def snapshot(rs: ReplicaSet) -> dict:
+    return {r.replica_id: r.rows() for r in rs}
+
+
+def test_replica_commands_are_the_seven_of_proto_5():
+    assert REPLICA_COMMANDS == {
+        "replica.put_account",
+        "replica.delete_account",
+        "replica.put_grant",
+        "replica.delete_grant",
+        "replica.put_obo",
+        "replica.delete_obo",
+        "replica.put_meta",
+    }
+
+
+def test_set_apply_routes_by_app_and_region_to_exactly_one_replica():
+    # Catches a router that writes to the wrong replica or to every replica of the app.
+    rs = ReplicaSet()
+    args = {
+        "app": "procurement",
+        "region": "us",
+        "account_id": "a-one",
+        "subject_id": "P-1",
+        "enabled": True,
+    }
+    assert rs.apply("replica.put_account", args) == (True, None)
+    for replica in rs:
+        expected = [{"account_id": "a-one", "subject_id": "P-1", "enabled": True}]
+        assert replica.read("accounts") == (expected if replica.replica_id == "procurement/us" else [])
+
+
+def test_set_apply_unknown_op_beats_every_argument_problem():
+    # Catches an order that checks arguments before the command name (PROTO-2 step 2 before step 3).
+    rs = ReplicaSet()
+    before = snapshot(rs)
+    rs.get("finance/eu").available = False
+    assert rs.apply("replica.archive", {}) == (False, "unknown_command")
+    assert rs.apply("replica.archive", [1]) == (False, "unknown_command")
+    assert rs.apply("replica.archive", {"app": "nope", "region": "mars"}) == (False, "unknown_command")
+    assert rs.apply("log", {"level": "info", "message": "x"}) == (False, "unknown_command")
+    assert snapshot(rs) == before
+
+
+@pytest.mark.parametrize("op", [None, 7, ["replica.put_meta"], {"op": "replica.put_meta"}, True])
+def test_set_apply_non_string_op_is_invalid(op):
+    # Catches a non-string op reported as unknown_command or raising (PROTO-2 step 1 says invalid).
+    rs = ReplicaSet()
+    before = snapshot(rs)
+    assert rs.apply(op, {"app": "finance", "region": "eu", "key": "k", "value": "v"}) == (False, "invalid")
+    assert snapshot(rs) == before
+
+
+def test_replica_apply_non_string_op_is_invalid():
     r = Replica(FIN)
-    for op in operations:
-        kind = op[0]
-        if kind == "account":
-            put_account(r, op[1], op[2], op[3])
-        elif kind == "grant":
-            put_grant(r, op[1], op[2], op[3], op[4], op[5])
-        elif kind == "obo":
-            put_obo(r, op[1], op[2], op[3], op[4], op[5], op[6])
-        else:
-            r.apply("replica.delete_account", {**addr(r), "account_id": op[1]})
-    allowed = r.allowed_tuples(t)
-    for account in ACCOUNTS + ("a-unknown",):
-        for action in ACTIONS + ("documents.read",):
-            for resource in RESOURCES:
-                for obo in OBOS:
-                    expected = decide(r, t, account, action, resource, obo)
-                    assert ((account, action, resource, obo) in allowed) == expected
-    assert all(len(tup) == 4 for tup in allowed)
+    assert r.apply(None, {}) == (False, "invalid")
+    assert r.apply(3, {}) == (False, "invalid")
+
+
+@pytest.mark.parametrize("args", [None, [], [1, 2], "x", 5, True])
+def test_set_apply_args_not_an_object_is_invalid(args):
+    # Catches a router that indexes args before checking it is an object, and one that lets a
+    # missing replica address through as unknown_command or an exception.
+    rs = ReplicaSet()
+    before = snapshot(rs)
+    assert rs.apply("replica.put_account", args) == (False, "invalid")
+    assert snapshot(rs) == before
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        {},
+        {"app": "finance"},
+        {"region": "eu"},
+        {"app": "nonsense", "region": "eu"},
+        {"app": "finance", "region": "mars"},
+        {"app": "Finance", "region": "eu"},
+        {"app": ["finance"], "region": "eu"},
+        {"app": "finance", "region": {"x": 1}},
+        {"app": None, "region": None},
+        {"app": 1, "region": 2},
+    ],
+)
+def test_set_apply_missing_or_out_of_catalog_replica_is_invalid(address):
+    # Catches a router that raises KeyError, TypeError (unhashable address) or ValueError for an
+    # address that names no replica, instead of replying invalid with no effect.
+    rs = ReplicaSet()
+    before = snapshot(rs)
+    args = {**address, "account_id": "a-one", "subject_id": "P-1", "enabled": True}
+    assert rs.apply("replica.put_account", args) == (False, "invalid")
+    assert snapshot(rs) == before
+
+
+def test_set_apply_invalid_beats_unavailable_and_unavailable_comes_last():
+    # Catches availability checked before the argument checks (PROTO-2 step 3 before step 4), and an
+    # outage that does not refuse a well-formed command or that spills to other replicas.
+    rs = ReplicaSet()
+    outage = rs.get("finance/eu")
+    outage.available = False
+    base = {"app": "finance", "region": "eu"}
+    assert rs.apply("replica.put_account", {**base, "account_id": "a"}) == (False, "invalid")
+    cross_app = {
+        **base,
+        "subject_id": "P-1",
+        "action": "documents.read",
+        "resource_id": "FINANCE-A",
+        "valid_from": 0,
+        "valid_until": None,
+    }
+    assert rs.apply("replica.put_grant", cross_app) == (False, "invalid")
+    good = {**base, "account_id": "a", "subject_id": "P-1", "enabled": True}
+    assert rs.apply("replica.put_account", good) == (False, "unavailable")
+    assert outage.read("accounts") == []
+    assert rs.apply("replica.put_account", {**good, "region": "us"}) == (True, None)
+    outage.available = True
+    assert rs.apply("replica.put_account", good) == (True, None)

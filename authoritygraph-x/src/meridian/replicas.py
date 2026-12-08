@@ -69,6 +69,9 @@ _ARG_TYPES: dict[str, dict[str, Callable[[Any], bool]]] = {
     "replica.put_meta": {"key": _is_nonempty_str, "value": _is_str},
 }
 
+# The seven replica commands of [PROTO-5], for the runtime's routing.
+REPLICA_COMMANDS: frozenset[str] = frozenset(_ARG_TYPES)
+
 # Commands whose `action` must be an action of the replica's own app.
 _APP_ACTION_COMMANDS = frozenset({"replica.put_grant", "replica.put_obo"})
 
@@ -100,7 +103,9 @@ class Replica:
         Errors follow the order of [PROTO-2]: `unknown_command`, then `invalid` (argument shape, types,
         the action's app), then `unavailable`. A refused command has no effect.
         """
-        arg_types = _ARG_TYPES.get(op) if isinstance(op, str) else None
+        if not isinstance(op, str):
+            return False, "invalid"
+        arg_types = _ARG_TYPES.get(op)
         if arg_types is None:
             return False, "unknown_command"
         if not isinstance(args, dict) or set(args) != {"app", "region", *arg_types}:
@@ -239,6 +244,25 @@ class ReplicaSet:
     def get(self, replica_id: str) -> Replica:
         """The replica with this id; raise KeyError for an id outside the catalog."""
         return self._replicas[replica_id]
+
+    def apply(self, op: Any, args: Any) -> tuple[bool, str | None]:
+        """Route one replica command to the replica its `app` and `region` name [PROTO-5].
+
+        Runs the error order of [PROTO-2] up to the replica: a non-string `op` is `invalid`, an `op`
+        that is not a replica command is `unknown_command`, `args` that is not an object, or an `app` or
+        `region` that is missing or outside the catalog, is `invalid`. The replica then checks the other
+        arguments (`invalid`) and its availability (`unavailable`). A refused command has no effect.
+        """
+        if not isinstance(op, str):
+            return False, "invalid"
+        if op not in REPLICA_COMMANDS:
+            return False, "unknown_command"
+        if not isinstance(args, dict):
+            return False, "invalid"
+        app, region = args.get("app"), args.get("region")
+        if not (isinstance(app, str) and isinstance(region, str) and app in APPS and region in REGIONS):
+            return False, "invalid"
+        return self._replicas[f"{app}/{region}"].apply(op, args)
 
     def __iter__(self) -> Iterator[Replica]:
         return iter(self._replicas.values())
