@@ -3,6 +3,7 @@ property families) against engines."""
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -193,6 +194,16 @@ def _fake_case(case_id, scenario, tmp_path, disk=(("x",),)):
     return cases.Case(case_id, scenario, {}, start)
 
 
+def test_distinct_keeps_states_with_equal_disk_and_candidates_but_different_follow_ups(tmp_path):
+    """States are merged only when disk, candidates and the follow-up scenario all agree."""
+    start = cases.Start(data=tmp_path, trace=_FakeTrace, disk=(("x",),), failures=[])
+    same_a = cases.CrashedState("T1:op0:k0:plain:same", "T1", 0, start)
+    same_b = cases.CrashedState("T1:op0:k0:torn:same", "T1", 0, start)
+    other = cases.CrashedState("T1:op1:k0:plain:same", "T1", 1, start)
+    kept = list(cases._distinct([same_a, same_b, other]))
+    assert kept == [same_a, other]  # op 1 has a different follow-up (a commit of another id)
+
+
 def test_dedup_counts_equal_states_as_passed_only_if_the_first_passes(tmp_path):
     runs = []
 
@@ -280,6 +291,13 @@ def test_second_crash_cases_shape(engine_a_bin, tmp_path):
         ks = {int(k[1:]) for k, _ in rows}
         assert ks == set(range(max(ks) + 1))
         assert {t for _, t in rows} == {"torn", "plain"}
+    # the largest K is the traced write count of that op on its crashed state (recovery writes included)
+    for kind in kinds:
+        of_kind = [c for c in second if c.case_id.split(":")[6] == kind]
+        top = max(int(c.case_id.split(":")[7][1:]) for c in of_kind)
+        case = next(c for c in of_kind if int(c.case_id.split(":")[7][1:]) == top)
+        op_line = case.scenario[0]["ops"][0]
+        assert top == trace_writes(engine_a_bin, case.start.data, [op_line], 0), (kind, top)
 
 
 def test_second_crash_family_passes_on_engine_a_for_one_template_op(engine_a_bin, tmp_path):
@@ -305,6 +323,34 @@ def test_interrupted_recovery_cases_shape(engine_a_bin, tmp_path):
         assert parts[7] in {"direct", "recover-first", "boot"}
         assert [p for p in case.scenario if "recover" in p or "ops" in p]
     assert lengths == {2, 3}  # pairs and triples
+    # for T1 op 1 (`same` style, plain): for every crashed state with a case, the K1 set is 0..n_rec of
+    # that state and, per K1, the K2 set is 0..n_rec of the state K1 leaves (both counts traced here)
+    ops = TEMPLATES["T1"]
+    checked = 0
+    by_state = {}
+    for case in rec:
+        parts = case.case_id.split(":")
+        if parts[5] != "same" or parts[4] != "plain":
+            continue
+        rounds = parts[6].split("-")
+        if len(rounds) == 2:
+            by_state.setdefault(int(parts[3][1:]), {}).setdefault(int(rounds[0][1:-1]), set()).add(int(rounds[1][1:-1]))
+    assert by_state
+    for k, by_k1 in by_state.items():
+        root = tmp_path / f"state{k}"
+        crash = {"op": 1, "k": k, "torn": False}
+        trace = run_scenario(engine_a_bin, [{"ops": ops[:2], "crash": crash}], root)
+        assert not trace.failures
+        n_rec = cases._recovery_writes(engine_a_bin, root / "data")
+        assert set(by_k1) == set(range(n_rec + 1)), (k, n_rec, sorted(by_k1))
+        for k1, k2s in by_k1.items():
+            child = tmp_path / f"state{k}-{k1}"
+            shutil.copytree(root, child)
+            run_scenario(engine_a_bin, [{"recover": {"k": k1, "torn": False}}], child, resume=trace)
+            n_child = cases._recovery_writes(engine_a_bin, child / "data")
+            assert k2s == set(range(n_child + 1)), (k, k1, n_child, sorted(k2s))
+            checked += 1
+    assert checked > 0
 
 
 def test_interrupted_recovery_family_passes_on_engine_a_for_one_template_op(engine_a_bin, tmp_path):
@@ -348,23 +394,39 @@ def test_property_family_reports_a_shrunk_scenario_for_the_toy_engine(toy_bin, t
     assert replay.failures  # the printed scenario reproduces a failure
 
 
-def test_property_generator_bounds():
-    """At most 4 processes and 4 crashes per history; keys 0..3, ids 1..6, values 0..9."""
+def _generated_histories(max_examples=150):
     from hypothesis import given, settings
 
     seen = []
 
-    @settings(derandomize=True, max_examples=60, database=None, deadline=None)
+    @settings(derandomize=True, max_examples=max_examples, database=None, deadline=None)
     @given(property_cases.histories())
     def check(history):
         seen.append(history)
 
     check()
     assert seen
-    for history in seen:
-        assert 1 <= len(history) <= 4
+    return seen
+
+
+def _parse_commit(line):
+    """(id, valid) of a `commit <id> <writes>` line: valid is non-empty with distinct keys."""
+    _, txn_id, writes = line.split(" ")
+    if writes == "-":
+        return int(txn_id), False
+    keys = [pair.split("=")[0] for pair in writes.split(",")]
+    return int(txn_id), len(keys) == len(set(keys))
+
+
+def test_property_generator_bounds():
+    """Drawn processes: 1 to 4, each a recover or 1..8 ops; at most 4 crashes; keys 0..3, ids 1..6,
+    values 0..9. The last process is always the clean final observation."""
+    for history in _generated_histories():
+        assert 2 <= len(history) <= 5
+        drawn = history[:-1]
         assert sum(1 for p in history if p["frac"] is not None) <= 4
-        for process in history:
+        for process in drawn:
+            assert process["recover"] or 1 <= len(process["ops"]) <= 8
             for line in process["ops"]:
                 tokens = line.split(" ")
                 if tokens[0] == "commit" and tokens[2] != "-":
@@ -375,4 +437,86 @@ def test_property_generator_bounds():
                 if tokens[0] == "read":
                     assert 0 <= int(tokens[1]) <= 3
             if process["frac"] is not None:
-                assert 0 <= process["frac"] < 1 and 0 <= process["crash_op"] < len(process["ops"])
+                assert 0 <= process["frac"] < 1
+                if not process["recover"]:
+                    assert 0 <= process["crash_op"] < len(process["ops"])
+
+
+def test_property_generator_commits_are_mostly_valid():
+    """About one commit in nine is an invalid form (`-` or a repeated key); the rest are valid."""
+    commits = [_parse_commit(line) for h in _generated_histories() for p in h[:-1] for line in p["ops"]
+               if line.startswith("commit ")]
+    invalid = sum(1 for _, ok in commits if not ok)
+    assert len(commits) > 300
+    assert 0 < invalid / len(commits) <= 0.25, (invalid, len(commits))
+
+
+def test_property_generator_compact_and_readat_targets_track_the_effective_length():
+    """The effective length counts valid commits with an id not drawn before; `compact` targets are
+    0..length plus a rare length + 1, `readat` snapshot numbers are 0..length + 1."""
+    compacts, over, readats = [], 0, set()
+    for history in _generated_histories():
+        length, ids = 0, set()
+        for process in history[:-1]:
+            for line in process["ops"]:
+                tokens = line.split(" ")
+                if tokens[0] == "commit":
+                    txn_id, ok = _parse_commit(line)
+                    if ok and txn_id not in ids:
+                        ids.add(txn_id)
+                        length += 1
+                elif tokens[0] == "compact":
+                    target = int(tokens[1])
+                    assert 0 <= target <= length + 1, (line, length)
+                    compacts.append(target)
+                    over += target == length + 1
+                elif tokens[0] == "readat":
+                    assert 0 <= int(tokens[1]) <= length + 1, (line, length)
+                    readats.add(int(tokens[1]) - length)
+    assert len(compacts) > 100
+    assert 0 < over / len(compacts) < 0.4
+    assert len(readats) >= 3  # snapshot numbers range over several positions relative to the length
+
+
+def test_property_generator_has_two_op_choices_each_for_compact_and_snapshot():
+    kinds = [line.split(" ")[0] for h in _generated_histories() for p in h[:-1] for line in p["ops"]]
+    for kind in ("compact", "snapshot"):
+        assert kinds.count(kind) >= kinds.count("audit") + kinds.count("checkpoint") - 40, kind
+    assert kinds.count("compact") > kinds.count("checkpoint") and kinds.count("snapshot") > kinds.count("audit")
+
+
+def test_property_generator_crashes_in_a_writing_op_when_there_is_one():
+    writing = ("commit", "snapshot", "compact")
+    seen_crash = 0
+    for history in _generated_histories():
+        for process in history:
+            if process["recover"] or process["crash_op"] is None:
+                continue
+            seen_crash += 1
+            if any(line.split(" ")[0] in writing for line in process["ops"]):
+                assert process["ops"][process["crash_op"]].split(" ")[0] in writing, process
+    assert seen_crash > 50
+
+
+def test_property_generator_ends_with_a_clean_observation_of_every_key_and_snapshot():
+    for history in _generated_histories():
+        last = history[-1]
+        assert last["frac"] is None and last["crash_op"] is None and not last["recover"] and not last["torn"]
+        length, ids = 0, set()
+        for process in history[:-1]:
+            for line in process["ops"]:
+                if line.startswith("commit "):
+                    txn_id, ok = _parse_commit(line)
+                    if ok and txn_id not in ids:
+                        ids.add(txn_id)
+                        length += 1
+        expected = (["audit"] + [f"read {k}" for k in range(4)]
+                    + [f"readat {s} {k}" for s in range(length + 2) for k in range(4)])
+        assert last["ops"] == expected
+
+
+def test_property_generator_sometimes_draws_an_interrupted_recover_process():
+    recovers = [p for h in _generated_histories() for p in h if p["recover"]]
+    assert 10 < len(recovers) < 150
+    assert all(p["ops"] == [] and 0 <= p["frac"] < 1 and p["crash_op"] is None for p in recovers)
+    assert {p["torn"] for p in recovers} == {False, True}

@@ -22,6 +22,11 @@ Families (the case id prefix before the first `:`):
   `recover` processes: every pair (K1, K2) over 0..n_rec and three rounds over {0, 1, n_rec - 1,
   n_rec}, n_rec re-traced before each round, both torn values per round, then the same three
   follow-ups. Intermediate states are shared (memoized by disk and checker candidates).
+
+`second` and `interrupted` keep one crashed state per (disk, checker candidates, follow-up
+scenarios). A filtered run (`only`) builds only the states whose ids match, so it can keep a state
+that a full run deduplicates away in favor of an earlier one, and the case ids of a filtered run
+can differ from those of a full run.
 """
 
 import json
@@ -254,15 +259,31 @@ def _state_key(start):
     return (start.disk, start.trace.checker.candidates)
 
 
-def _distinct(states):
-    """The crashed states with a distinct (disk, candidates); states that failed are all kept."""
+def _state_follow_ups(state):
+    """The follow-ups of the `interrupted` family for a crashed state (the `single` and `second`
+    families add their own extras, see `_second_follow_ups`)."""
+    return _follow_ups(TEMPLATES[state.template], state.index, boot=True)
+
+
+def _second_follow_ups(state):
+    """The follow-ups of the `second` family: they depend on the second crash's op kind."""
+    ops = TEMPLATES[state.template]
+    return {kind: _follow_ups(ops, state.index, extra_write=[f"commit {SECOND_ID} 0=5"] if kind == "commit" else [],
+                              grow=1, keys=KEYS + (3,), boot=True)
+            for kind in ("commit", "snapshot", "compact")}
+
+
+def _distinct(states, follow_ups=_state_follow_ups):
+    """The crashed states with a distinct (disk, candidates, follow-up scenarios); states that
+    failed are all kept. Two states of one template op share their follow-ups, but states of
+    different ops (a different crashed id, a different observed range) may not."""
     seen = set()
     for state in states:
         start = state.start
         if start.failures or start.disk is None or start.trace is None:
             yield state
             continue
-        key = _state_key(start)
+        key = _state_key(start) + (json.dumps(follow_ups(state), sort_keys=True),)
         if key not in seen:
             seen.add(key)
             yield state
@@ -323,7 +344,8 @@ def second_crash_cases(binary, work, only=""):
     0..n (n traced on the state, recovery writes included) and both torn values, then follow-ups."""
     binary = Path(binary)
     work = Path(work)
-    for state in _distinct(_crashed_states(binary, work / "states", "second", SECOND_TEMPLATES, only)):
+    for state in _distinct(_crashed_states(binary, work / "states", "second", SECOND_TEMPLATES, only),
+                           _second_follow_ups):
         if not state.prepared or state.start.failures:
             yield Case(f"second:{state.label}", [], {}, state.start)
             continue

@@ -1,12 +1,17 @@
 """Property-based family of the behavioral suite (design 02-P2 section 5 case 4).
 
-Hypothesis draws a history of 1 to 4 processes of random operations (keys 0..3, ids 1..6, values
-0..9, compaction targets and snapshot numbers 0..len+1) with at most 4 crashes. A crash draws a
+Hypothesis draws 1 to 4 processes, each either 1 to 8 random operations (keys 0..3, ids 1..6,
+values 0..9) or, with small probability, an interrupted `recover`; the process count bounds the
+crashes at 4. Commits are valid by default (about one in nine is `-` or repeats a key). The
+generator tracks the effective log length (valid commits with an id not drawn before): `compact`
+targets are 0..length plus a rare length + 1, `readat` snapshot numbers 0..length + 1. A crashing
+process crashes in a writing op (`commit`, `snapshot`, `compact`) when it has one. A crash draws a
 fraction `frac` in [0, 1); once the history runs, the cut is `K = floor(frac * (n + 1))` with `n`
 the write count traced on the exact process and disk (so a cut point always lands inside the
-write list or at its end). Clean processes also check every quiescent disk and every commit's
-write bound. The family reports one case: `property` (the search found nothing) or
-`property:shrunk` (a failure, whose message ends with the shrunk scenario as JSON).
+write list or at its end). Every history ends with a clean observation process (`audit`, every
+key, every key at every snapshot number up to length + 1). Clean processes also check every
+quiescent disk and every commit's write bound. The family reports one case: `property` (the search
+found nothing) or `property:shrunk` (a failure, whose message ends with the shrunk scenario as JSON).
 """
 
 import json
@@ -19,52 +24,82 @@ from hypothesis import strategies as st
 
 from independent_oracle.scenario_runner import TraceError, run_scenario, trace_writes
 
-from .cases import Case, Start
+from .cases import Case, Start, _recovery_writes
 
 MARKER = "shrunk scenario: "
-MAX_CRASHES = 4
 _CLEAN_FLAGS = {"check_each_op": True, "check_commit_bound": True}
+_WRITING = ("commit", "snapshot", "compact")
+_KINDS = ["commit", "commit", "commit", "read", "readat", "snapshot", "snapshot", "compact", "compact",
+          "checkpoint", "audit"]
+_KEYS = st.integers(0, 3)
+_VALUES = st.integers(0, 9)
 
 
 @st.composite
-def _op_line(draw, length):
-    """One operation line; `length` bounds the log length so far (the number of commits drawn)."""
-    kind = draw(st.sampled_from(
-        ["commit", "commit", "commit", "read", "readat", "snapshot", "compact", "checkpoint", "audit"]))
+def _commit_line(draw, ids):
+    """A commit line and whether it is valid. About one draw in nine is invalid: `-` or a repeated key."""
+    txn_id = draw(st.integers(1, 6))
+    if draw(st.integers(0, 8)) == 0:
+        if draw(st.booleans()):
+            return f"commit {txn_id} -", False
+        key = draw(_KEYS)
+        return f"commit {txn_id} {key}={draw(_VALUES)},{key}={draw(_VALUES)}", False
+    pairs = draw(st.lists(st.tuples(_KEYS, _VALUES), min_size=1, max_size=3, unique_by=lambda p: p[0]))
+    return f"commit {txn_id} " + ",".join(f"{k}={v}" for k, v in pairs), True
+
+
+@st.composite
+def _op_line(draw, state):
+    """One operation line. `state` is {"length": effective log length, "ids": ids of valid commits
+    drawn so far}; a valid commit of a new id grows it."""
+    kind = draw(st.sampled_from(_KINDS))
+    length = state["length"]
     if kind == "commit":
-        txn_id = draw(st.integers(1, 6))
-        pairs = draw(st.lists(st.tuples(st.integers(0, 3), st.integers(0, 9)), max_size=3))
-        return f"commit {txn_id} " + (",".join(f"{k}={v}" for k, v in pairs) if pairs else "-")
+        line, valid = draw(_commit_line(state["ids"]))
+        txn_id = int(line.split(" ")[1])
+        if valid and txn_id not in state["ids"]:
+            state["ids"].add(txn_id)
+            state["length"] += 1
+        return line
     if kind == "read":
-        return f"read {draw(st.integers(0, 3))}"
+        return f"read {draw(_KEYS)}"
     if kind == "readat":
-        return f"readat {draw(st.integers(0, length + 1))} {draw(st.integers(0, 3))}"
+        return f"readat {draw(st.integers(0, length + 1))} {draw(_KEYS)}"
     if kind == "compact":
-        return f"compact {draw(st.integers(0, length + 1))}"
+        target = length + 1 if draw(st.integers(0, 7)) == 0 else draw(st.integers(0, length))
+        return f"compact {target}"
     return kind
+
+
+def _observation(length):
+    return (["audit"] + [f"read {k}" for k in range(4)]
+            + [f"readat {s} {k}" for s in range(length + 2) for k in range(4)])
 
 
 @st.composite
 def histories(draw):
-    """A history: a list of 1..4 process dicts `{"ops": [...], "crash_op": I | None, "frac": f | None,
-    "torn": bool}`; `frac` is None for a clean process."""
+    """A history: a list of process dicts `{"ops": [...], "recover": bool, "crash_op": I | None,
+    "frac": f | None, "torn": bool}`. `frac` is None for a clean process; a `recover` process has
+    no ops and always a `frac`. The last process is the clean final observation."""
     out = []
-    length = 0
-    crashes = 0
+    state = {"length": 0, "ids": set()}
     for _ in range(draw(st.integers(1, 4))):
-        ops = []
-        for _ in range(draw(st.integers(1, 8))):
-            line = draw(_op_line(length))
-            ops.append(line)
-            length += line.startswith("commit")
+        if draw(st.integers(0, 7)) == 0:
+            out.append({"ops": [], "recover": True, "crash_op": None,
+                        "frac": draw(st.floats(min_value=0.0, max_value=1.0, exclude_max=True)),
+                        "torn": draw(st.booleans())})
+            continue
+        ops = [draw(_op_line(state)) for _ in range(draw(st.integers(1, 8)))]
         crash_op = frac = None
         torn = False
-        if crashes < MAX_CRASHES and draw(st.booleans()):
-            crashes += 1
-            crash_op = draw(st.integers(0, len(ops) - 1))
+        if draw(st.booleans()):
+            writing = [i for i, line in enumerate(ops) if line.split(" ")[0] in _WRITING]
+            crash_op = draw(st.sampled_from(writing) if writing else st.integers(0, len(ops) - 1))
             frac = draw(st.floats(min_value=0.0, max_value=1.0, exclude_max=True))
             torn = draw(st.booleans())
-        out.append({"ops": ops, "crash_op": crash_op, "frac": frac, "torn": torn})
+        out.append({"ops": ops, "recover": False, "crash_op": crash_op, "frac": frac, "torn": torn})
+    out.append({"ops": _observation(state["length"]), "recover": False, "crash_op": None, "frac": None,
+                "torn": False})
     return out
 
 
@@ -77,6 +112,17 @@ def _run_history(binary, history, work):
     resolved = []
     trace = None
     for process in history:
+        if process["recover"]:
+            try:
+                n = _recovery_writes(binary, data)
+            except TraceError as exc:
+                return f"infrastructure: cannot trace the recovery writes: {exc}", resolved
+            spec = {"recover": {"k": math.floor(process["frac"] * (n + 1)), "torn": process["torn"]}}
+            resolved.append(spec)
+            trace = run_scenario(binary, [spec], work, resume=trace)
+            if trace.failures:
+                return trace.failures[-1], resolved
+            continue
         spec = {"ops": list(process["ops"]), "crash": None}
         flags = dict(_CLEAN_FLAGS)
         if process["frac"] is not None:

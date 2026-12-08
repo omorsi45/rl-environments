@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from authoring.testsupport import builds
+from verifier.behavioral import property_cases, run_suite
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _CONTROLS = _REPO_ROOT / "qa" / "incorrect_controls"
@@ -21,6 +22,10 @@ MUTANTS = ("a_journal_first", "a_keeps_stale", "a_dup_journal_only")
 
 def _build_mutant(name):
     return builds.build(_ENGINE_A, _CONTROLS / name, name=name)
+
+
+def failures_for(failures, name):
+    return {f["case"] for f in failures[name]}
 
 
 @pytest.fixture(scope="module")
@@ -66,11 +71,24 @@ def test_a_dup_journal_only_fails_the_duplicate_of_a_compacted_id(failures):
     assert any(c.startswith("single:T2:") for c in fails)
 
 
+@pytest.mark.xfail(strict=True, reason=(
+    "known miss: with derandomize=True and 150 examples no history crashes a compaction (c >= 1) between "
+    "its journal and base writes (0 of 150 examples; 32 of 150 crash some compaction, 4 of 150 hit the "
+    "cut with one random seed). The structured families catch this mutant. strict: a generator "
+    "that starts catching it turns this into a failure so the marker gets removed."))
+def test_property_family_reports_a_shrunk_scenario_on_a_journal_first(tmp_path):
+    """The property family alone must catch a compaction that writes its journal before its base
+    (a crash between the two writes of a compaction)."""
+    binary = _build_mutant("a_journal_first")
+    out = list(property_cases.property_cases(binary, tmp_path / "prop"))
+    assert [c.case_id for c in out] == ["property:shrunk"]
+    results = run_suite.run_cases(binary, out, tmp_path)
+    assert results.passed == 0 and results.failures[0]["case"] == "property:shrunk"
+    assert "shrunk scenario: " in results.failures[0]["message"]
+
+
 def test_a_named_single_case_fails_for_at_least_one_mutant(failures):
     named = {f["case"] for fs in failures.values() for f in fs if f["case"].startswith("single:")}
     assert named, "no mutant failed any single: case"
     assert any(c.startswith("single:T2:op9:") for c in failures_for(failures, "a_dup_journal_only"))
 
-
-def failures_for(failures, name):
-    return {f["case"] for f in failures[name]}

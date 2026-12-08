@@ -6,7 +6,9 @@ Results: {"passed": N, "total": M, "failures": [{"case": id, "message": text}], 
 "families": {name: {"passed": n, "total": m, "seconds": s}}, "deduplicated": k}. Failures whose
 message starts with `infrastructure:` are verifier-side problems; they count as failures. Exit
 code 0 iff every case passed, 1 if some failed, 2 for a usage problem or when no case was
-selected. `--work DIR` is only a parent: the run uses (and removes) its own `behavioral-<pid>`
+selected. `--only` filters by case id prefix; because deduplication keeps the first of several equal
+crashed states, a filtered run may include states that a full run deduplicates away, so case ids can
+differ between filtered and full runs. `--work DIR` is only a parent: the run uses (and removes) its own `behavioral-<pid>`
 subdirectory and never touches anything else in DIR.
 """
 
@@ -103,7 +105,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="verifier.behavioral.run_suite", description=__doc__.split("\n")[0])
     parser.add_argument("--bin", required=True, help="compiled engine binary")
     parser.add_argument("--out", required=True, help="results JSON path")
-    parser.add_argument("--only", default="", help="run only cases whose id starts with this prefix")
+    parser.add_argument("--only", default="", help="run only cases whose id starts with this prefix (a filtered run may include states "
+                             "a full run deduplicates away, so case ids can differ between the two)")
     parser.add_argument("--work", default=None,
                         help="parent of the scratch directory (default $AEGIS_BUILD); the run uses behavioral-<pid> in it")
     args = parser.parse_args(argv)
