@@ -2,6 +2,7 @@ import Lean
 import AegisAudit.Serialize
 import AegisAudit.Env
 import AegisAudit.SelfTest
+import AegisAudit.Audit
 
 /-!
 `aegis-audit`, the grader's audit executable.
@@ -13,6 +14,8 @@ Commands:
 * `modules --project DIR [--sysroot DIR]` (unit-test helper: which imported `Aegis.*` module defines
   which constants, by the environment header)
 * `selftest` (serializer self-test: pairs of constants differing in one field)
+* `audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]` (loads the
+  built `Aegis` and `Main`, checks the module whitelist and the trusted equality, writes `audit.json`)
 
 The sysroot is required: `--sysroot DIR` or else the `LEAN_SYSROOT` environment variable. There is
 no `lean --print-prefix` fallback.
@@ -25,6 +28,7 @@ def usage : String :=
   "       aegis-audit show [--sysroot DIR] --import MODULE NAME...\n" ++
   "       aegis-audit modules --project DIR [--sysroot DIR]\n" ++
   "       aegis-audit selftest\n" ++
+  "       aegis-audit audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]\n" ++
   "the sysroot is required: --sysroot DIR or the LEAN_SYSROOT environment variable"
 
 /-- `--key value` options of a command line. Only the keys in `allowed` are accepted, and each at
@@ -48,10 +52,6 @@ def option (opts : List (String × String)) (key : String) : Except String Strin
   | some (_, v) => .ok v
   | none => .error s!"missing option {key}"
 
-/-- Whether a module is trusted: `Aegis.Spec*` or `Aegis.Runtime*`. -/
-def isTrustedModule (m : Name) : Bool :=
-  moduleUnder `Aegis.Spec m || moduleUnder `Aegis.Runtime m
-
 def runFingerprint (args : List String) : IO UInt32 := do
   let fail (msg : String) : IO UInt32 := do
     IO.eprintln s!"aegis-audit: {msg}\n{usage}"
@@ -70,15 +70,8 @@ def runFingerprint (args : List String) : IO UInt32 := do
   let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
   setSearchPath sysroot (some (System.FilePath.mk project))
   let env ← importEnv [`Aegis.Spec, `Aegis.Runtime]
-  let entries ← constantsOfModules env isTrustedModule
   -- the JSON `name` is the serializer's own `nameStr`, so two distinct names never collide
-  let mut rows : Array (String × String) := #[]
-  for (_, c) in entries do
-    rows := rows.push (nameStr c.name, serializeConstant c)
-  let sorted := rows.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
-  for i in [1:sorted.size] do
-    if sorted[i - 1]!.1 == sorted[i]!.1 then
-      throw (IO.userError s!"duplicate constant name {sorted[i]!.1} in the trusted modules")
+  let sorted ← trustedRows env
   let constants := sorted.map fun (n, s) => Json.mkObj [("name", Json.str n), ("serialized", Json.str s)]
   let json := Json.mkObj [
     ("spec_hash", Json.str specHash),
@@ -148,12 +141,32 @@ def runModules (args : List String) : IO UInt32 := do
   IO.println (Json.mkObj [("aegis", Json.mkObj aegis), ("others", Json.num others)]).compress
   return 0
 
+/-- `audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]`. -/
+def runAudit (args : List String) : IO UInt32 := do
+  let opts ← match parseOptions ["--project", "--fingerprint", "--obligations", "--out", "--sysroot"] args with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln s!"aegis-audit: {e}\n{usage}"
+      return 2
+  let get (k : String) : IO String := do
+    match option opts k with
+    | .ok v => pure v
+    | .error e => throw (IO.userError e)
+  let project ← get "--project"
+  let fingerprint ← get "--fingerprint"
+  let obligations ← get "--obligations"
+  let out ← get "--out"
+  let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
+  AegisAudit.runAudit sysroot project fingerprint obligations out
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   try
     match args with
     | "fingerprint" :: rest => runFingerprint rest
     | "show" :: rest => runShow rest
     | "modules" :: rest => runModules rest
+    | "audit" :: rest => runAudit rest
     | ["selftest"] => SelfTest.run
     | _ =>
       IO.eprintln usage

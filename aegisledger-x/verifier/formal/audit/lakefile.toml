@@ -8,7 +8,7 @@ autoImplicit = false
 # The library lets Lake resolve the `AegisAudit.*` imports of the executable's root module.
 [[lean_lib]]
 name = "AegisAudit"
-roots = ["AegisAudit.Serialize", "AegisAudit.Env", "AegisAudit.SelfTest"]
+roots = ["AegisAudit.Serialize", "AegisAudit.Env", "AegisAudit.SelfTest", "AegisAudit.Audit"]
 
 [[lean_exe]]
 name = "aegis-audit"
