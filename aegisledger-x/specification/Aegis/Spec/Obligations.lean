@@ -79,8 +79,9 @@ def KeyPersistence : Prop :=
     (resps E h)[j]? ≠ some (some (.value none))
 
 def CommitWriteBound : Prop :=
-  ∀ (h : List Event) (m : E.Mem) (t : Txn), (finalWorld E h).mem = some m →
-    let ws := (E.step (finalWorld E h).disk m (.commit t)).2.1
+  ∀ (h : List Event) (t : Txn) (m : E.Mem) (rws : List Write),
+    (finalWorld E h).boot = some (m, rws) →
+    let ws := (E.step ((finalWorld E h).disk.applyAll rws) m (.commit t)).2.1
     ws.all Write.isAppend = true ∧ writeWeight ws ≤ t.writes.length + 3
 
 def AllObligations : Prop :=

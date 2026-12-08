@@ -34,9 +34,16 @@ theorem null_fresh : FreshBoot nullEngine := by
   unfold FreshBoot
   decide
 
+-- Quiescent state (after a booting op) and a recovery-born memory (fresh disk) are both bounded.
 theorem hog_not_bound : ¬ CommitWriteBound writeHog := by
   intro h
-  have := (h [.op (.read 0)] () ⟨1, [(1, 1)]⟩ rfl).1
+  have := (h [.op (.read 0)] ⟨1, [(1, 1)]⟩ () [] rfl).1
+  revert this
+  decide
+
+theorem hog_not_bound_after_boot : ¬ CommitWriteBound writeHog := by
+  intro h
+  have := (h [] ⟨1, [(1, 1)]⟩ () [] rfl).1
   revert this
   decide
 
@@ -55,5 +62,9 @@ theorem hog_not_bound : ¬ CommitWriteBound writeHog := by
 /-- info: 'SpecTests.Obligations.hog_not_bound' depends on axioms: [propext] -/
 #guard_msgs in
 #print axioms hog_not_bound
+
+/-- info: 'SpecTests.Obligations.hog_not_bound_after_boot' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms hog_not_bound_after_boot
 
 end SpecTests.Obligations
