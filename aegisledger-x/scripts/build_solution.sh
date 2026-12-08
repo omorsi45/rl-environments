@@ -3,7 +3,9 @@
 #
 # Assembles the trusted specification plus the solution's editable files (and
 # any overlays, which win over the solution) into $AEGIS_BUILD/<name>, then
-# runs `lake build --wfail` there. On success the last stdout line is the
+# runs `lake build` there (with `--wfail` only when AEGIS_WFAIL=1, for authoring:
+# grading builds tolerate warnings so a solver's `sorry` or lint warning does not
+# cost the binary; `sorry` is caught later by the axiom audit). On success the last stdout line is the
 # absolute path of the built `aegis` binary. All other output (assembler
 # messages, lake output) goes to stderr. Exit status is non-zero on any failure
 # (2 for a refused argument or path).
@@ -12,6 +14,9 @@
 # so two solutions with the same basename do not collide. It must be a single
 # path component (no "/", not "." or ".."). A solution or overlay path that
 # contains a newline is refused.
+#
+# This script runs no policy scan and must not be used as the grading build
+# without the formal verifier's policy scan (P4) in front of it.
 
 fail() {
     echo "build_solution.sh: $1" >&2
@@ -71,7 +76,11 @@ set -- "$@" --out "$out"
 
 python "$AEGIS_REPO/verifier/formal/assemble.py" "$@" >&2 || fail "assembly failed" "$?"
 
-(cd "$out" && lake build --wfail >&2) || fail "lake build failed in $out"
+if [ "${AEGIS_WFAIL:-}" = "1" ]; then
+    (cd "$out" && lake build --wfail >&2) || fail "lake build failed in $out"
+else
+    (cd "$out" && lake build >&2) || fail "lake build failed in $out"
+fi
 
 binary="$out/.lake/build/bin/aegis"
 [ -x "$binary" ] || fail "build finished but the binary is missing: $binary"

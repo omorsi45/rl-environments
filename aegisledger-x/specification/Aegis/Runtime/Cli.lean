@@ -89,7 +89,11 @@ def runCmd (E : Engine) (o : Opts) (dir : System.FilePath) : IO UInt32 := do
       persist dir w.disk w'.disk
       w := w'
       if crashHere then
-        code := if booted then 3 else 4
+        if booted then
+          code := 3
+        else
+          IO.println "{\"down\":true}"
+          code := 4
         break
       match r with
       | none =>
@@ -105,7 +109,9 @@ def recoverCmd (E : Engine) (o : Opts) (dir : System.FilePath) : IO UInt32 := do
   let w : World E := ⟨disk, none⟩
   let op : Op := .read 0
   match writeCount w op with
-  | none => pure 4
+  | none =>
+    IO.println "{\"down\":true}"
+    pure 4
   | some n =>
     if o.trace then IO.eprintln s!"writes {n}"
     let (_, w') := w.event (.crash op (o.crashK.getD n) o.torn)

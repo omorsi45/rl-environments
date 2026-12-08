@@ -80,5 +80,12 @@ def test_all_obligations_conjunction_lists_every_prop():
     assert mentioned == lean_prop_names(lean)
 
 
-# Each guard above must fail when its condition is broken. These check the helpers on
-# scratch text, never on the trusted files.
+def test_conjunction_check_detects_a_dropped_prop():
+    """Scratch text: remove one Prop from the AllObligations conjunction and the check must differ."""
+    lean = (_spec_dir() / "Aegis" / "Spec" / "Obligations.lean").read_text(encoding="utf-8")
+    head, rest = lean.split("def AllObligations : Prop :=", 1)
+    body, tail = rest.split("end Obligations", 1)
+    dropped = re.sub(r"\bProgress E\b", "True", body, count=1)
+    assert dropped != body
+    mentioned = re.findall(r"\b([A-Z]\w+) E\b", dropped)
+    assert mentioned != lean_prop_names(lean)

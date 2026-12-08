@@ -579,3 +579,24 @@ def test_build_script_rejects_newline_in_overlay_path(tmp_path, stub_lake):
     result = run_build([sol, overlay], stub=stub_lake)
     assert result.returncode == 2, result.stderr
     assert "newline" in result.stderr
+
+
+def test_failed_replace_restores_the_old_output(tmp_path, trusted, out_dir, monkeypatch, capsys):
+    module = load_assemble()
+    out_dir.mkdir(parents=True)
+    (out_dir / "keep.txt").write_text("keep")
+    sub = tmp_path / "sub"
+    write(sub, "Aegis/Impl.lean", "-- mine\n")
+    before = build_listing()
+
+    def boom(*args, **kwargs):
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(module.os, "replace", boom)
+    code = module.main(
+        ["--trusted", str(trusted), "--submission", str(sub), "--out", str(out_dir)]
+    )
+    assert code == 1, capsys.readouterr().err
+    assert (out_dir / "keep.txt").read_text() == "keep"
+    assert not (out_dir / "assembly.json").exists()
+    assert build_listing() == before  # no staging or aside directory left

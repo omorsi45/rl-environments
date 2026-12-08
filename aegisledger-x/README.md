@@ -43,13 +43,20 @@ with a `lean-toolchain` file, such as `specification/`.
 |---|---|
 | `make bootstrap` | Idempotent: installs elan if missing, installs the pinned Lean toolchain, creates the venv, installs `requirements-dev.txt` |
 | `make env-check` | Verifies Lean 4.36.0, lake, pytest and hypothesis, and the `.nosync` paths; prints `ok:` or `fail:` per check |
-
 | `make test-spec` | Builds `SpecTests` (the specification's own checks, including non-vacuity) |
 | `make test-python` | Runs the Python tests (`tests/`) with the environment loaded, including the slow trusted-only build |
 | `make test` | `test-spec` then `test-python` |
-| `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build --wfail`; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide |
+| `make build SOL=<dir>` | Assembles the trusted specification plus the solution's editable files into `$AEGIS_BUILD/<basename of SOL>` and runs `lake build` (warnings do not fail it, so a `sorry` still yields a binary; set `AEGIS_WFAIL=1` to add `--wfail`); runs no policy scan, so it is not the grading build by itself; prints the binary path last. Set `AEGIS_BUILD_NAME=<name>` to name the output directory yourself, so two solutions with the same basename do not collide |
 
 Later tasks add more targets.
+
+## CLI notes
+
+The compiled `aegis` binary takes `run`, `recover` and `inspect` (see `usage` in
+`specification/Aegis/Runtime/Cli.lean`). Exit codes: 0 done, 2 usage error, 3 a simulated
+crash ended the run, 4 the engine could not boot. A failed boot looks the same on every
+path: `run` (on the first operation or on the crash operation) and `recover` print
+`{"down":true}` on stdout, exit 4, and leave the data files unchanged.
 
 ## Trust boundary and the trusted-only build
 

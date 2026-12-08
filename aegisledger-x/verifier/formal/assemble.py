@@ -23,7 +23,9 @@ Rules:
     socket) aborts with exit status 2.
   * All bytes are read into memory before the output is touched. The output is
     assembled in a sibling temporary directory under $AEGIS_BUILD and moved into
-    place with os.replace, so a failure never leaves a half-assembled output.
+    place with os.replace after the old output was renamed aside; if the move
+    fails the old output is restored, so a failure never leaves a half-assembled
+    output and never loses the previous one.
   * <out>/assembly.json records {"copied", "ignored", "overlaid"} (sorted,
     relative, POSIX separators). "copied" lists allowed files taken from the
     submission, "overlaid" allowed files taken from overlays (whether or not they
@@ -44,6 +46,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import uuid
 
 EXIT_REFUSED = 2
 
@@ -183,6 +186,17 @@ def write_file(path, data):
         handle.write(data)
 
 
+def remove_path(path):
+    """Best effort: the new output is already in place, so a leftover is harmless."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def assemble(trusted, submission, overlays, out):
     out_real = resolve_out(out)
 
@@ -232,12 +246,19 @@ def assemble(trusted, submission, overlays, out):
             os.path.join(staging, "assembly.json"),
             (json.dumps(report, indent=2, sort_keys=True) + "\n").encode("utf-8"),
         )
+        aside = None
         if os.path.lexists(out_real):
-            if os.path.isdir(out_real) and not os.path.islink(out_real):
-                shutil.rmtree(out_real)
-            else:
-                os.unlink(out_real)
-        os.replace(staging, out_real)
+            # Keep the old output until the new one is in place.
+            aside = os.path.join(parent, ".assemble-old-" + uuid.uuid4().hex)
+            os.rename(out_real, aside)
+        try:
+            os.replace(staging, out_real)
+        except BaseException:
+            if aside is not None:
+                os.rename(aside, out_real)
+            raise
+        if aside is not None:
+            remove_path(aside)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

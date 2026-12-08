@@ -83,3 +83,28 @@ def toy_bin():
     if not binary.is_file():
         raise RuntimeError(f"toy engine binary not found: {binary}")
     return binary
+
+
+def build_fixture(fixture: str, build_name: str, extra_env=None) -> Path:
+    """Build `authoring/fixtures/<fixture>` through scripts/build_solution.sh and return the binary."""
+    aegis_build()
+    env = dict(os.environ, AEGIS_BUILD_NAME=build_name, **(extra_env or {}))
+    result = subprocess.run(
+        ["sh", str(repo_root() / "scripts" / "build_solution.sh"),
+         str(repo_root() / "authoring" / "fixtures" / fixture)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"{fixture} build failed:\n{result.stdout}\n{result.stderr}")
+    binary = Path(result.stdout.strip().splitlines()[-1])
+    if not binary.is_file():
+        raise RuntimeError(f"{fixture} binary not found: {binary}")
+    return binary
+
+
+@pytest.fixture(scope="session")
+def down_bin():
+    """Compiled down-engine binary: boot fails whenever file 3 is non-empty. Built once per session."""
+    return build_fixture("down_engine", "down_engine_cli")
