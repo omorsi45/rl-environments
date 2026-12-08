@@ -1,7 +1,8 @@
 """The grader: one submission in, `reward.json` out (design sections 2, 5, 8 and 9).
 
     python -m verifier.formal.grade --submission DIR --out-dir DIR [--fingerprint PATH]
-                                    [--trust-mode isolated|local-authoring] [--run-as USER]
+                                    [--trusted-build DIR] [--trust-mode isolated|local-authoring]
+                                    [--run-as USER]
                                     [--budget-seconds N] [--skip-policy] [--keep-work]
 
 Trust modes (design section 8 item 12):
@@ -26,8 +27,12 @@ Pipeline, in order (a failed step skips the steps that depend on it; every step 
 2. `trusted-files`: the SHA-256 of the assembled copy's trusted files (everything but the solver
    files and `assembly.json`) must equal the fingerprint's `spec_hash`; else the grade stops with
    an infrastructure error.
-3. `policy-python`: the textual policy scan of the assembled solver files. A violation stops the
-   grade: nothing is built (`build_ok` null).
+3. `policy-python` and `policy-lean`: the two policy layers on the assembled solver files (design
+   section 9 item 1), both before any build: the textual scan (`policy_scan.py`, layer (a)) and the
+   authoritative Lean-parser check (`aegis-audit policy`, layer (b), against the trusted reference
+   build: `--trusted-build`, by default `$AEGIS_BUILD/trusted-ref/project`). Both always run and
+   both are recorded in `policy.json`; a violation of either stops the grade: nothing is built
+   (`build_ok` null).
 4. `build`: `lake build` in the assembled project with a clean environment: only `PATH`, `HOME`
    and `TMPDIR` in the grade directory, `ELAN_HOME`, `LANG`, and Lake's artifact cache switched off
    (`LAKE_ARTIFACT_CACHE=false`: by default Lake v4.36 reads cached artifacts, `Lake/Config/Monad.lean`
@@ -46,7 +51,8 @@ ran). `reward.json` fields:
 
   reward                1 iff policy_ok, build_ok, audit_ok, every behavioral case passed, no
                         resource timeout and no infrastructure error; else 0
-  policy_ok             the policy scan passed (null with --skip-policy)
+  policy_ok             both policy layers passed (null with --skip-policy, or when the Lean-parser
+                        check produced no result)
   build_ok              the build succeeded (null when it did not run)
   audit_ok              the audit's `ok` (null when it did not run or the tool failed)
   obligations_proven    obligations the audit counted (present, right type, allowed axioms and a
@@ -99,6 +105,7 @@ LOCAL = "local-authoring"
 ISOLATED = "isolated"
 BUILD_TIMEOUT_SECONDS = 1200
 AUDIT_TIMEOUT_SECONDS = 900
+POLICY_TIMEOUT_SECONDS = 300
 
 GATES = ("modules_ok", "trusted_equal", "replay_ok", "engine_ok", "main_ok", "dependency_ok")
 REFINEMENT = ("o03", "o04", "o05", "o06")
@@ -195,6 +202,11 @@ def build_command() -> list:
 def audit_argv(project, fingerprint, out, binary) -> list:
     """The audit command (a function, so tests can replace it)."""
     return audit_tool.audit_command(project, fingerprint, OBLIGATIONS, out, binary=binary)
+
+
+def policy_argv(trusted_build, files, out, binary) -> list:
+    """The Lean-parser policy command (a function, so tests can replace it)."""
+    return audit_tool.policy_command(trusted_build, files, out, binary=binary)
 
 
 def grader_env() -> dict:
@@ -337,7 +349,7 @@ class Grade:
         self.binary = self.project / ".lake" / "build" / "bin" / "aegis"
         self.steps = []
         self.ids = obligation_ids()
-        self.policy = {"ok": None, "skipped": bool(args.skip_policy), "python": None}
+        self.policy = {"ok": None, "skipped": bool(args.skip_policy), "python": None, "lean": None}
         self.reward = {
             "reward": 0, "policy_ok": None, "build_ok": None, "audit_ok": None,
             "obligations_proven": 0, "refinement_proven": 0, **{oid: False for oid in self.ids},
@@ -378,12 +390,12 @@ class Grade:
         for sub in self.USER_DIRS:
             (self.work / sub).mkdir()
         if not self.assemble():
-            return self.skip_rest("policy-python", "build", "audit", "behavioral")
+            return self.skip_rest("policy-python", "policy-lean", "build", "audit", "behavioral")
         if not self.check_trusted_files():
-            return self.skip_rest("policy-python", "build", "audit", "behavioral")
+            return self.skip_rest("policy-python", "policy-lean", "build", "audit", "behavioral")
+        self.grant_user()
         if not self.run_policy():
             return self.skip_rest("build", "audit", "behavioral", reason="the policy check failed")
-        self.grant_user()
         if not self.build():
             return self.skip_rest("audit", "behavioral", reason="the build failed")
         audit = self.audit()
@@ -438,18 +450,57 @@ class Grade:
         return ok
 
     def run_policy(self) -> bool:
+        """Both policy layers on the assembled solver files (design section 9 item 1): the textual
+        scan (a) and the Lean-parser check (b). Both always run; the grade goes on only when both
+        pass."""
         if self.args.skip_policy:
             self.skip("policy-python", "--skip-policy (test only)")
+            self.skip("policy-lean", "--skip-policy (test only)")
             return True
+        files = policy_scan.project_files(self.project)
         started = time.monotonic()
-        result = policy_scan.scan_files(policy_scan.project_files(self.project))
-        self.policy["python"] = result
-        self.record("policy-python", "ok" if result["ok"] else "failed",
+        python = policy_scan.scan_files(files)
+        self.policy["python"] = python
+        self.record("policy-python", "ok" if python["ok"] else "failed",
                     ["policy_scan.scan_project", str(self.project)], None,
-                    round(time.monotonic() - started, 3), json.dumps(result, ensure_ascii=False))
-        self.policy["ok"] = result["ok"]
-        self.reward["policy_ok"] = result["ok"]
-        return result["ok"]
+                    round(time.monotonic() - started, 3), json.dumps(python, ensure_ascii=False))
+        lean = self.lean_policy(files)
+        if lean is None:  # the check did not produce a result (recorded as a timeout or a tool fault)
+            ok = None if python["ok"] else False
+        else:
+            ok = python["ok"] and lean["ok"] is True
+        self.policy["ok"] = ok
+        self.reward["policy_ok"] = ok
+        return ok is True
+
+    def lean_policy(self, files) -> Optional[dict]:
+        """Layer (b): `aegis-audit policy` against the trusted reference build."""
+        if not files:
+            self.policy["lean"] = {"ok": True, "violations": [], "scoped_namespaces": []}
+            self.record("policy-lean", "ok", output="no solver files")
+            return self.policy["lean"]
+        out = self.user_out / "policy-lean.json"
+        argv = policy_argv(self.trusted_build(), files, out, self.audit_binary)
+        result = self.run("policy-lean", argv, self.work, base_env(self.work), timeout=POLICY_TIMEOUT_SECONDS,
+                          as_user=True)
+        if result.timed_out:
+            self.reward["resource_timeout"] = True
+            return None
+        if result.returncode != 0 or not out.is_file():
+            self.reward["infrastructure_error"] = True
+            return None
+        data = json.loads(out.read_text())
+        self.policy["lean"] = data
+        if not data["ok"]:
+            self.steps[-1]["status"] = "failed"
+        return data
+
+    def trusted_build(self) -> Path:
+        """The trusted reference build the Lean-parser check parses against: `--trusted-build`, or
+        the default one under `$AEGIS_BUILD/trusted-ref/project`."""
+        if self.args.trusted_build:
+            return Path(self.args.trusted_build).resolve()
+        return ensure_trusted_reference(self.audit_binary) / "project"
 
     def build(self) -> bool:
         result = self.run("build", build_command(), self.project, build_env(self.work),
@@ -539,6 +590,9 @@ def parse_args(argv):
     parser.add_argument("--submission", required=True, help="the submission directory (its Aegis/ tree)")
     parser.add_argument("--out-dir", required=True, help="where reward.json and the logs go")
     parser.add_argument("--fingerprint", help="trusted fingerprint (default: build one under $AEGIS_BUILD/trusted-ref)")
+    parser.add_argument("--trusted-build", metavar="DIR",
+                        help="trusted reference build for the Lean-parser policy check (default: "
+                             "$AEGIS_BUILD/trusted-ref/project, built on demand)")
     parser.add_argument("--trust-mode", choices=(ISOLATED, LOCAL), default=LOCAL,
                         help="isolated (model submissions, needs --run-as and --fingerprint) or "
                              "local-authoring (the default; author-controlled submissions only)")

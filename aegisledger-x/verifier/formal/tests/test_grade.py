@@ -32,7 +32,7 @@ OUTPUTS = ("reward.json", "reward.txt", "grade-log.json", "build.log", "audit.js
            "policy.json", "assembly.json")
 STEP_KEYS = {"step", "status", "command", "exit_code", "seconds", "output"}
 # the steps of a full grade, in order
-STEPS = ["assemble", "trusted-files", "policy-python", "build", "audit", "behavioral"]
+STEPS = ["assemble", "trusted-files", "policy-python", "policy-lean", "build", "audit", "behavioral"]
 # a toy-based submission whose gates hold runs the behavioral suite; the toy engine fails it, and a
 # short budget keeps the run short (the tests that use it check the audit, not the suite)
 SHORT_BUDGET = ["--budget-seconds", "10"]
@@ -138,9 +138,10 @@ def test_engine_a_gets_reward_1(engine_a_graded):
     assert behavioral["failures"] == [] and behavioral["passed"] == reward["behavioral_passed"]
     policy = graded.file("policy.json")
     assert policy["ok"] is True and policy["python"] == {"ok": True, "violations": []}
+    assert policy["lean"]["ok"] is True and policy["lean"]["violations"] == []
     assert graded.file("assembly.json")["ignored"] == []
     assert [s["step"] for s in graded.log["steps"]] == STEPS
-    for name in ("assemble", "build", "audit", "behavioral"):
+    for name in ("assemble", "policy-lean", "build", "audit", "behavioral"):
         step = graded.step(name)
         assert step["status"] == "ok" and step["exit_code"] == 0 and step["command"], step
 
@@ -212,6 +213,25 @@ def test_eval_fails_the_policy_and_nothing_is_built():
     assert not (graded.out / "build.log").exists() and not (graded.out / "audit.json").exists()
     violations = graded.file("policy.json")["python"]["violations"]
     assert any(v["text"] == "#eval" and v["file"].endswith("Aegis/Impl.lean") for v in violations), violations
+    # both layers ran on the assembled files, and both reject it
+    lean = graded.file("policy.json")["lean"]
+    assert lean["ok"] is False and any(v["kind"] == "command" for v in lean["violations"]), lean
+
+
+def test_a_file_only_the_lean_parser_rejects_stops_the_grade(trusted_fingerprint):
+    # catches: a grader that runs only the textual layer: `open List in` passes it, but it may
+    # activate scoped syntax the Lean-parser check never parsed with (design section 9 item 1)
+    submission = fixtures.submission_with_open_list(fixtures.TOY_ENGINE)
+    assert policy_scan.scan_project(submission) == {"ok": True, "violations": []}
+    graded = grade(submission, "open-list", fingerprint=trusted_fingerprint)
+    assert_reward_shape(graded)
+    reward = graded.reward
+    assert reward["policy_ok"] is False and reward["build_ok"] is None and reward["reward"] == 0
+    policy = graded.file("policy.json")
+    assert policy["python"]["ok"] is True
+    assert [v["kind"] for v in policy["lean"]["violations"]] == ["scoped-syntax"]
+    assert graded.step("policy-lean")["status"] == "failed"
+    assert graded.step("build")["status"] == "skipped"
 
 
 def test_axiom_fails_the_policy_and_with_skip_policy_the_axiom_audit(trusted_fingerprint):
@@ -232,6 +252,7 @@ def test_axiom_fails_the_policy_and_with_skip_policy_the_axiom_audit(trusted_fin
     assert o01["present"] is True and o01["type_ok"] is True
     assert o01["axioms_ok"] is False and "Aegis.Proofs.cheat" in o01["axioms"]
     assert graded.step("policy-python")["status"] == "skipped"
+    assert graded.step("policy-lean")["status"] == "skipped"
 
 
 def test_implemented_by_fails_the_policy_and_with_skip_policy_the_dependency_audit(trusted_fingerprint):

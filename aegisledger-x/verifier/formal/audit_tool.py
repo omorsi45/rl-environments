@@ -9,6 +9,10 @@
 * `selftest()` runs `aegis-audit selftest` (the serializer's one-field-differs checks).
 * `audit(project, fingerprint, obligations, out)` runs `aegis-audit audit` on a built submission
   and returns the parsed `audit.json` (`{"timeout": True}` when the process timeout expires).
+* `policy(trusted_build, files)` runs `aegis-audit policy`, the Lean-parser policy check of solver
+  source files, and returns `{"ok", "violations", "scoped_namespaces"}`.
+* `audit_command`, `policy_command` and `tool_env` give the grader the same commands to run under
+  its own environment, user and timeouts.
 
 The tool never discovers a sysroot itself: this wrapper passes `--sysroot` on every call.
 """
@@ -18,6 +22,7 @@ import hashlib
 import json
 import os
 import subprocess
+import uuid
 from pathlib import Path
 
 AUDIT_DIR = Path(__file__).resolve().parent / "audit"
@@ -220,3 +225,47 @@ def selftest(binary=None) -> str:
         raise RuntimeError(f"aegis-audit selftest failed (exit {result.returncode}):\n"
                            f"{result.stdout}\n{result.stderr}")
     return result.stdout
+
+
+POLICY_TIMEOUT_SECONDS = 300
+
+
+def policy_command(trusted_build, files, out, binary=None) -> list:
+    """The argument vector of `aegis-audit policy` (what `policy` runs; the grader runs it itself)."""
+    exe = _binary(binary)
+    command = [str(exe), "policy", "--sysroot", sysroot(), "--trusted-project",
+               str(Path(trusted_build).resolve()), "--out", str(out)]
+    for path in files:
+        command += ["--file", str(path)]
+    return command
+
+
+def policy(trusted_build: Path, files: list, out=None, timeout=POLICY_TIMEOUT_SECONDS, binary=None) -> dict:
+    """The Lean-parser policy check (design section 9 item 1, layer (b)) of the solver source
+    `files`, parsed against the trusted reference build `trusted_build` (a finished `lake build
+    Aegis.Spec Aegis.Runtime`). Returns `{"ok", "violations": [{"file", "line", "kind", "text"}],
+    "scoped_namespaces"}`. Writes the result to `out` (default: a file under `$AEGIS_BUILD`, removed
+    after reading). Raises RuntimeError when the tool fails (a missing file, an unusable trusted
+    environment) and returns `{"timeout": True}` when it runs past `timeout` seconds."""
+    exe = _binary(binary)
+    keep = out is not None
+    if out is None:
+        build = os.environ.get("AEGIS_BUILD")
+        if not build:
+            raise RuntimeError("AEGIS_BUILD is not set; source scripts/env.sh first")
+        out = Path(build) / f"policy-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
+    out = Path(out)
+    out.unlink(missing_ok=True)
+    command = policy_command(trusted_build, files, out, binary=exe)
+    try:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, env=_tool_env(), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {"timeout": True}
+        if result.returncode != 0 or not out.is_file():
+            raise RuntimeError(f"aegis-audit policy failed (exit {result.returncode}):\n"
+                               f"{result.stdout}\n{result.stderr}")
+        return json.loads(out.read_text())
+    finally:
+        if not keep:
+            out.unlink(missing_ok=True)

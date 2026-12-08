@@ -98,7 +98,7 @@ end to end:
 ```sh
 . scripts/env.sh
 python -m verifier.formal.grade --submission <dir> --out-dir <dir> [--fingerprint PATH] [--budget-seconds N]
-       [--trust-mode isolated|local-authoring] [--run-as USER]
+       [--trusted-build DIR] [--trust-mode isolated|local-authoring] [--run-as USER]
 # or: make grade SUB=<dir> [OUT=<dir>]
 ```
 
@@ -122,7 +122,12 @@ Engine A as a submission is the merged tree of `reference_solutions/journal_orie
 assemble the trusted `specification/` with the submission's `Aegis/Impl*` and `Aegis/Proofs*` files
 into a fresh `$AEGIS_BUILD/grade-<id>/project` (everything else in the submission is ignored and
 listed in `assembly.json`); check the hash of the copy's trusted files against the fingerprint's
-`spec_hash`; the policy scan of the solver files (a violation stops the grade, nothing is built);
+`spec_hash`; the two policy layers on the solver files, both before any build (the textual scan
+`verifier/formal/policy_scan.py`, and the authoritative Lean-parser check `aegis-audit policy`, which
+parses every solver file with Lean's own parser against the trusted reference build and rejects any
+parse error, any command, declaration, modifier, attribute, option, identifier or tactic outside
+the rules, and any `open` or `namespace` that could activate scoped syntax; both are recorded in
+`policy.json`, and a violation of either stops the grade, nothing is built);
 `lake build` with a clean environment; the audit (`aegis-audit audit`); the behavioral suite, only
 when the audit gates `modules_ok`, `trusted_equal`, `replay_ok`, `engine_ok`, `main_ok` and
 `dependency_ok` all hold. Without `--fingerprint` the grader builds and fingerprints
@@ -136,7 +141,7 @@ code, duration and the first 4000 characters of its output), `build.log`, `audit
 | Field | Meaning |
 |---|---|
 | `reward` | 1 iff `policy_ok`, `build_ok`, `audit_ok`, every behavioral case passed, and no resource timeout or infrastructure error; else 0 |
-| `policy_ok` | the policy check passed (null with the test-only `--skip-policy`) |
+| `policy_ok` | both policy layers passed (null with the test-only `--skip-policy`, or when the Lean-parser check produced no result) |
 | `build_ok` | the build succeeded (null when it did not run) |
 | `audit_ok` | the audit's `ok`: all six gates and all 17 obligations (null when it did not run) |
 | `obligations_proven` | obligations the audit counted (present, the exact statement, axioms within `propext`, `Classical.choice`, `Quot.sound`, and a successful kernel replay) |

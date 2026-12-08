@@ -698,3 +698,12 @@ def submission_with_lake_import(toy: Path) -> Path:
         edit_once(project / "Aegis" / "Impl.lean", "import Aegis.Spec\n",
                   "import Aegis.Spec\nimport Lake.Util.Date\n")
     return submission_with(toy, "sub-lake-import", edit)
+
+
+def submission_with_open_list(toy: Path) -> Path:
+    """The toy engine with `open List in` before its engine: the textual scan accepts it, the
+    Lean-parser check does not (`List` has scoped syntax in `Init`)."""
+    def edit(project: Path) -> None:
+        edit_once(project / "Aegis" / "Impl.lean", "def engine : Aegis.Spec.Engine where\n",
+                  "open List in\ndef engine : Aegis.Spec.Engine where\n")
+    return submission_with(toy, "sub-open-list", edit)

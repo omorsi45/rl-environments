@@ -4,6 +4,7 @@ import AegisAudit.Env
 import AegisAudit.SelfTest
 import AegisAudit.Audit
 import AegisAudit.Hooks
+import AegisAudit.Policy
 
 /-!
 `aegis-audit`, the grader's audit executable.
@@ -21,6 +22,10 @@ Commands:
   built `Aegis` and `Main`, checks the module whitelist, the trusted equality and the kernel replay
   of the solver constants, the obligations and the axioms they depend on, the defect witness;
   writes `audit.json`)
+* `policy --trusted-project DIR --file F [--file F ...] --out PATH [--sysroot DIR]` (the Lean-parser
+  policy check of solver source files against the trusted reference build at DIR, which must be
+  built; writes `{ok, violations: [{file, line, kind, text}], scoped_namespaces}`; see
+  `AegisAudit.Policy`)
 
 The sysroot is required: `--sysroot DIR` or else the `LEAN_SYSROOT` environment variable. There is
 no `lean --print-prefix` fallback.
@@ -35,6 +40,7 @@ def usage : String :=
   "       aegis-audit extensions --project DIR [--roots A,B] [--sysroot DIR]\n" ++
   "       aegis-audit selftest\n" ++
   "       aegis-audit audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]\n" ++
+  "       aegis-audit policy --trusted-project DIR --file F [--file F ...] --out PATH [--sysroot DIR]\n" ++
   "the sysroot is required: --sysroot DIR or the LEAN_SYSROOT environment variable"
 
 /-- `--key value` options of a command line. Only the keys in `allowed` are accepted, and each at
@@ -197,6 +203,36 @@ def runAudit (args : List String) : IO UInt32 := do
   AegisAudit.runAudit sysroot project fingerprint obligations out
   return 0
 
+/-- The options of `policy`: `--file` may repeat, `--trusted-project`, `--out` and `--sysroot`
+appear at most once. Returns the files in order and the other options. -/
+def parsePolicyOptions : List String → List String → List (String × String) →
+    Except String (List String × List (String × String))
+  | [], files, opts => .ok (files.reverse, opts.reverse)
+  | "--file" :: f :: rest, files, opts => parsePolicyOptions rest (f :: files) opts
+  | k :: v :: rest, files, opts =>
+    if !["--trusted-project", "--out", "--sysroot"].contains k then .error s!"unknown option {k}"
+    else if opts.any (·.1 == k) then .error s!"duplicate option {k}"
+    else parsePolicyOptions rest files ((k, v) :: opts)
+  | [k], _, _ => .error s!"missing value for {k}"
+
+/-- `policy --trusted-project DIR --file F [--file F ...] --out PATH [--sysroot DIR]`. -/
+def runPolicy (args : List String) : IO UInt32 := do
+  let fail (msg : String) : IO UInt32 := do
+    IO.eprintln s!"aegis-audit: {msg}\n{usage}"
+    return 2
+  match parsePolicyOptions args [] [] with
+  | .error e => fail e
+  | .ok (files, opts) =>
+    let some trusted := (opts.find? (·.1 == "--trusted-project")).map (·.2)
+      | fail "missing option --trusted-project"
+    let some out := (opts.find? (·.1 == "--out")).map (·.2)
+      | fail "missing option --out"
+    if files.isEmpty then
+      return (← fail "no --file given")
+    let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
+    AegisAudit.Policy.run sysroot trusted files out
+    return 0
+
 def main (args : List String) : IO UInt32 := do
   try
     match args with
@@ -205,6 +241,7 @@ def main (args : List String) : IO UInt32 := do
     | "modules" :: rest => runModules rest
     | "extensions" :: rest => runExtensions rest
     | "audit" :: rest => runAudit rest
+    | "policy" :: rest => runPolicy rest
     | ["selftest"] => SelfTest.run
     | _ =>
       IO.eprintln usage

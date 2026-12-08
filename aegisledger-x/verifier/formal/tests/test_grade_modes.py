@@ -192,6 +192,25 @@ def test_trusted_files_changed_after_assembly_stop_the_grade(offline, monkeypatc
     assert steps["trusted-files"]["status"] == "failed" and steps["build"]["status"] == "skipped"
 
 
+def test_a_submission_the_assembler_refuses_fails_the_policy(offline):
+    # catches: a submission with a link (which the assembler refuses to follow) counted as an
+    # infrastructure fault, or graded anyway; it is the solver's defect and nothing is built
+    def add_link(project):
+        (project / "Aegis" / "Impl").mkdir()
+        (project / "Aegis" / "Impl" / "Link.lean").symlink_to(project / "Aegis" / "Impl.lean")
+
+    submission = fixtures.submission_with(fixtures.TOY_ENGINE, "sub-symlink", add_link)
+    status, out = run_grade("--submission", submission, "--fingerprint", stand_in_fingerprint())
+    assert status == 0
+    reward = reward_of(out)
+    assert reward["reward"] == 0 and reward["policy_ok"] is False and reward["build_ok"] is None
+    assert reward["infrastructure_error"] is False
+    assert "symlink" in json.loads((out / "policy.json").read_text())["assembly"]
+    steps = steps_of(out)
+    assert steps["assemble"]["status"] == "failed"
+    assert all(steps[s]["status"] == "skipped" for s in ("policy-python", "policy-lean", "build", "audit"))
+
+
 # ---- timeouts --------------------------------------------------------------------------------
 
 SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
