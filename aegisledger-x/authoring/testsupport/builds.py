@@ -18,7 +18,10 @@ def build(solution: Path, *overlays: Path, name: str, extra_env=None) -> Path:
     so two builds of directories with the same basename do not collide. The script's last
     stdout line is the binary path. Raises RuntimeError with the build output on any failure.
     """
-    env = dict(os.environ, AEGIS_BUILD_NAME=name, **(extra_env or {}))
+    # Fixture builds are clean unless the caller asks otherwise: an exported AEGIS_KEEP_LAKE in
+    # the operator's shell must not turn them incremental.
+    env = {k: v for k, v in os.environ.items() if k != "AEGIS_KEEP_LAKE"}
+    env.update(AEGIS_BUILD_NAME=name, **(extra_env or {}))
     command = ["sh", str(_REPO_ROOT / "scripts" / "build_solution.sh"),
                str(solution), *[str(o) for o in overlays]]
     result = subprocess.run(command, capture_output=True, text=True, env=env)
