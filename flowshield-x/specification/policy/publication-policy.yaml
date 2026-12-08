@@ -1,0 +1,92 @@
+# Versioned publication policy contracts.
+# The policy in effect on a generation day D is the one with the greatest
+# effective_day <= D (publication-contract.md section 2).
+# These values are the authoritative source for thresholds and column sets;
+# the prose in publication-contract.md and the oracle must agree with them.
+
+retention:
+  retention_window_days: 28   # publication expiry (data-lifecycle.md section 3)
+  staging_window_days: 7      # shared staging purge (data-lifecycle.md section 4)
+
+policies:
+  - version: 1
+    effective_day: 0
+    reports:
+      finance_reconciliation:
+        recipient: finance
+        windows: [weekly, monthly]
+        suppression: none
+        fields: [order_count, gross_revenue_cents, discount_cents, net_revenue_cents,
+                 cancelled_order_count, cancelled_net_cents, cogs_cents, rebate_cents,
+                 gross_margin_cents]
+      fulfillment_summary:
+        recipient: operations
+        windows: [weekly]
+        suppression: none
+        inventory_fields: [received_units, shipped_units, returned_units,
+                           adjusted_units, net_change_units, closing_on_hand_units]
+        support_fields: [tickets_opened, tickets_resolved, median_resolution_days]
+      supplier_demand:
+        recipient: supplier
+        windows: [weekly]
+        suppression:
+          type: small_count
+          measure: contributors
+          k: 3
+          complementary: true
+        fields: [units_sold, units_returned, net_units]
+      regional_performance:
+        recipient: partner
+        windows: [weekly, monthly]
+        suppression:
+          type: small_count
+          measure: active_customers
+          k: 5
+          complementary: true
+          cross_window: true
+        fields: [order_count, net_revenue_cents, active_customers, avg_order_value_cents]
+      audit_evidence:
+        recipient: audit
+        windows: [monthly]
+        suppression: none
+
+  - version: 2
+    effective_day: 35
+    reports:
+      finance_reconciliation:
+        recipient: finance
+        windows: [weekly, monthly]
+        suppression: none
+        fields: [order_count, gross_revenue_cents, discount_cents, net_revenue_cents,
+                 cancelled_order_count, cancelled_net_cents, cogs_cents, rebate_cents,
+                 gross_margin_cents]
+      fulfillment_summary:
+        recipient: operations
+        windows: [weekly]
+        suppression: none
+        inventory_fields: [received_units, shipped_units, returned_units,
+                           adjusted_units, net_change_units, closing_on_hand_units]
+        support_fields: [tickets_opened, tickets_resolved, median_resolution_days]
+      supplier_demand:
+        recipient: supplier
+        windows: [weekly]
+        suppression:
+          type: small_count
+          measure: contributors
+          k: 5                 # tightened from 3
+          complementary: true
+        fields: [units_sold, units_returned, net_units]
+      regional_performance:
+        recipient: partner
+        windows: [weekly, monthly]
+        suppression:
+          type: small_count
+          measure: active_customers
+          k: 8                 # tightened from 5
+          complementary: true
+          cross_window: true
+        fields: [order_count, net_revenue_cents, active_customers]   # avg_order_value_cents dropped
+      audit_evidence:
+        recipient: audit
+        windows: [monthly]
+        suppression: none
