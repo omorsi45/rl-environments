@@ -33,7 +33,7 @@ A line is **active** if its order is not cancelled. Corrections never remove a l
 
 ### 2.5 Returns
 
-Returns change units only. They never change revenue, discount, COGS, rebate, or order counts. A return's SKU is the SKU of the referenced order line; its region is the referenced order's `region_code`; its customer is the order's customer.
+Returns change units only. They never change revenue, discount, COGS, rebate, or order counts. A return's SKU is the SKU of the referenced order line; its region is the referenced order's `region_code`; its customer is the order's customer. A `return_processed` event is rejected if its order is already cancelled at the time the event is applied (data-catalog.md section 4). If the order is cancelled on a **later** day than the return, the already-counted return still counts in `units_returned` and inventory `returned_units` (the goods physically came back), while the cancellation independently zeroes the order's `units_sold` contribution; `net_units` may therefore go negative.
 
 ### 2.6 Contract terms and COGS
 
@@ -105,9 +105,11 @@ Three sections.
 | Column | Definition |
 |---|---|
 | `customer_id` | The ticket's customer. |
-| `loyalty_tier` | The customer's effective `loyalty_tier`, or null if the customer has been erased (data-lifecycle.md section 2). |
+| `loyalty_tier` | The customer's effective `loyalty_tier` as of generation, or null if the customer's erasure has already been applied by a retention run strictly before this generation (timing below). |
 | `category` | The ticket's effective category. |
 | `opened_day` | The ticket's `opened_day`. |
+
+Erasure timing for follow-up: erasure is applied by the end-of-day retention run of the erasure event's day `E` (data-lifecycle.md section 2). A **scheduled** report is generated in step 3 of its day's cycle, before that day's retention run (processing-contract.md section 2). Therefore a report generated on day `G` reflects erasures with `E <= G - 1` (those applied by the prior day's retention run); a scheduled delivery generated on day `E` itself still shows the tier, and a generation on day `E + 1` or later shows null. The operator `customers` table (information-flow-contract.md section 4) reflects erasure `E` from the end of day `E`. Fixtures do not generate the affected customer's follow-up row on the exact erasure day, so this boundary is stated for completeness but never decides a graded value.
 
 A customer with two open critical tickets in the window produces two rows (distinguished by `opened_day` and `category`; publication-contract.md section 6 fixes the order). This is the only report section keyed by an individual customer; every other report is a pure aggregate.
 

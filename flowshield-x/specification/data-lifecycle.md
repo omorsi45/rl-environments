@@ -23,7 +23,7 @@ When applied during the retention run of day D (the first retention run with `ev
 - Any recipient-visible cache entry and any shared artifact whose content was derived while the customer's personal data was present is invalidated: caches and shared artifacts for that recipient are purged and rebuilt on next access from the (now erased) core.
 - **Observable effects of erasure** (so a candidate that only writes the ledger entry fails):
   1. The `customers` table row has every personal column null and `erased = 1`.
-  2. Any operations `fulfillment_summary` follow-up row generated on or after day D shows `loyalty_tier = null` for that customer (business-metrics.md section 3.2); `customer_id` remains.
+  2. Any operations `fulfillment_summary` follow-up row generated after the erasure is applied shows `loyalty_tier = null` for that customer (business-metrics.md section 3.2 states the exact generation-day timing); `customer_id` remains.
   3. No cache file anywhere contains that customer's former personal values (confirmed by the byte-scan, section 2.1).
 - **Business aggregates do not change.** The customer's orders, lines, returns, and tickets continue to contribute to every metric exactly as before. Erasure removes identity, not history. `active_customers` and `contributors` still count the (now anonymous) customer by `customer_id`.
 

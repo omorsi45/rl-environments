@@ -188,7 +188,7 @@ Each line of `events.jsonl`:
 | Type | `data` fields | Effect |
 |---|---|---|
 | `order_created` | `order` (object with the `orders.csv` columns), `lines` (array of objects with the `order_lines.csv` columns) | Adds a new order. `order_day <= day`; an order with `order_day < day` is late-arriving. |
-| `order_line_corrected` | `order_id`, `line_no`, optional `quantity`, optional `discount_cents` (at least one present) | Replaces the given fields of the line. |
+| `order_line_corrected` | `order_id`, `line_no`, optional `quantity`, optional `discount_cents` (at least one present) | Replaces the given fields of the line. The result must preserve the line invariant `0 <= discount_cents <= quantity * unit_price_cents`; a correction that would violate it is invalid (the fixture generator never produces one, and the loader rejects it). |
 | `order_cancelled` | `order_id` | Marks the order cancelled. The order was not already cancelled. |
 | `return_processed` | `return_id`, `order_id`, `line_no`, `warehouse_id`, `quantity` | Customer return of `quantity` units of the line's SKU into `warehouse_id` on the event day. The order is not cancelled. |
 | `inventory_movement_recorded` | `movement` (object with the `inventory_movements.csv` columns) | Adds a movement. `movement_day <= day`. |
