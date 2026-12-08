@@ -7,21 +7,33 @@ it holds only the follow-up processes and runs on a copy of `start.data` with `s
 resumed. `flags` are the keyword options of `run_scenario`.
 
 Families (the case id prefix before the first `:`):
-- `fixed`: about 20 hand-written business scenarios, every quiescent point and every commit's
+- `fixed`: 25 hand-written business scenarios, every quiescent point and every commit's
   write bound checked.
 - `single`: exhaustive single crashes. For each template T1..T5, each op position i, each crash
   point K in 0..n (n = write count of that op, traced on the exact process), torn or not, in
   two styles (`same`: the crash is op i of the process that also ran ops 0..i-1; `fresh`: a clean
   process ran ops 0..i-1, then a new process crashes at its op 0), then two follow-ups
   (`direct`: write process then observation; `recover-first`: a clean `recover` first).
+- `second`: from every distinct crashed state of T1 and T2, a second crash during a writing op
+  (`commit`, `snapshot`, `compact`) run first in its process, at every cut point K in 0..n
+  (traced) and both torn values, then the follow-ups `direct`, `recover-first` and `boot` (one
+  `checkpoint`, whose end-of-process check proves the boot left a faithful disk).
+- `interrupted`: from every distinct crashed state of T1 and T2, rounds of interrupted
+  `recover` processes: every pair (K1, K2) over 0..n_rec and three rounds over {0, 1, n_rec - 1,
+  n_rec}, n_rec re-traced before each round, both torn values per round, then the same three
+  follow-ups. Intermediate states are shared (memoized by disk and checker candidates).
 """
 
 import json
+import re
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from independent_oracle.scenario_runner import TraceError, inspect_disk, run_scenario, trace_writes
+from independent_oracle.scenario_runner import (
+    TIMEOUT_SECONDS, TraceError, inspect_disk, run_scenario, trace_writes)
 
 from .templates import TEMPLATES
 
@@ -130,24 +142,38 @@ def fixed_cases():
     return out
 
 
-# ----------------------------------------------------------------------------- single crashes
+# ----------------------------------------------------------------------------- follow-ups
+
+SECOND_ID = 901  # id of the commit run as the second crash
+SECOND_TEMPLATES = ("T1", "T2")  # the templates the second-crash and interrupted families use
 
 
-def _follow_ups(ops, i):
-    """The two follow-up scenarios after a crash at op i of a template."""
+def _observation(keys, top):
+    """The observation process: audit, every key, every snapshot number up to `top`."""
+    return (["audit"] + [f"read {k}" for k in keys]
+            + [f"readat {s} {k}" for s in range(top + 1) for k in keys])
+
+
+def _follow_ups(ops, i, *, extra_write=(), grow=0, keys=KEYS, boot=False):
+    """The follow-up scenarios after a crash at op i of a template: `direct` (write process then
+    observation), `recover-first` (a clean `recover` before them) and, with `boot`, a process of
+    one `checkpoint` (the boot's recovery writes, then the end-of-process durable-state check).
+
+    `extra_write` is added to the write process (the second crash's own commit again) and `grow`
+    widens the observed snapshot range by that many commits."""
     line = ops[i].split(" ")
-    crashed_commit = line[0] == "commit"
     write = [f"commit {FRESH_ID} 1=9"]
-    if crashed_commit:
+    if line[0] == "commit":
         write.append(f"commit {line[1]} 0=5")  # the crashed op's id again: committed or duplicate
+    write.extend(extra_write)
     write.append("snapshot")
     commits = sum(1 for text in ops if text.startswith("commit"))
-    top = commits + 2 + 1  # the length can grow by at most the template's commits plus two
-    observe = (["audit"] + [f"read {k}" for k in KEYS]
-               + [f"readat {s} {k}" for s in range(top + 1) for k in KEYS])
-    direct = [clean(*write), clean(*observe)]
-    recover_first = [{"recover": {"k": None, "torn": False}}] + direct
-    return {"direct": direct, "recover-first": recover_first}
+    top = commits + 2 + 1 + grow  # the length grows by at most the template's commits plus two
+    direct = [clean(*write), clean(*_observation(keys, top))]
+    out = {"direct": direct, "recover-first": [{"recover": {"k": None, "torn": False}}] + direct}
+    if boot:
+        out["boot"] = [clean("checkpoint")]
+    return out
 
 
 def _compatible(head, only):
@@ -159,28 +185,38 @@ def _failing(case_id, message):
     return Case(case_id, [], {}, Start(Path("."), None, None, [message]))
 
 
-def single_crash_cases(binary, work, only=""):
-    """Yield the single-crash cases (design section 5 case 2), crashed states built lazily.
+# ----------------------------------------------------------------------------- crashed states
 
-    The crashed states live under `work` until the caller removes it. `only` keeps the cases whose
-    id starts with it.
-    """
+
+class CrashedState(NamedTuple):
+    """A crashed state of template `template` after op `index`, named by `label`
+    (`T1:op3:k2:torn:same`). `prepared` is False when the state could not be made (a failure of
+    the prefix or of the write count); `start.failures` then holds the reason."""
+    label: str
+    template: str
+    index: int
+    start: Start
+    prepared: bool = True
+
+
+def _crashed_states(binary, work, family_name, names, only):
+    """Yield the crashed state of every template op, crash point and torn value (design section 5
+    case 2), built lazily under `work` (the caller removes it). A state is built only when some
+    case id `<family_name>:<label>:...` could start with `only`."""
     binary = Path(binary)
     work = Path(work)
     counter = 0
-    for name, ops in TEMPLATES.items():
+    for name in names:
+        ops = TEMPLATES[name]
         for i, op_line in enumerate(ops):
-            head = f"single:{name}:op{i}:"
-            if not _compatible(head, only):
+            if not _compatible(f"{family_name}:{name}:op{i}:", only):
                 continue
-            follow_ups = _follow_ups(ops, i)
             for style in ("same", "fresh"):
                 prefix_dir = work / f"prefix-{name}-{i}-{style}"
                 try:
                     if style == "same":
                         prefix_trace = None
-                        scenario_ops, base_ops = ops[:i + 1], ops[:0]
-                        trace_dir = prefix_dir
+                        scenario_ops = ops[:i + 1]
                         prefix_dir.mkdir(parents=True, exist_ok=True)
                         (prefix_dir / "data").mkdir(exist_ok=True)
                         crash_at, trace_ops = i, ops[:i + 1]
@@ -188,34 +224,52 @@ def single_crash_cases(binary, work, only=""):
                         prefix = [clean(*ops[:i])] if i > 0 else []
                         prefix_trace = run_scenario(binary, prefix, prefix_dir)
                         if prefix_trace.failures:
-                            yield _failing(f"{head}{style}:prefix", prefix_trace.failures[0])
+                            yield CrashedState(f"{name}:op{i}:{style}:prefix", name, i,
+                                               Start(Path("."), None, None, [prefix_trace.failures[0]]), False)
                             continue
                         scenario_ops = [op_line]
                         crash_at, trace_ops = 0, [op_line]
                     n = trace_writes(binary, prefix_dir / "data", trace_ops, crash_at)
                 except (OSError, TraceError) as exc:
-                    yield _failing(f"{head}{style}:trace", f"infrastructure: {exc}")
+                    yield CrashedState(f"{name}:op{i}:{style}:trace", name, i,
+                                       Start(Path("."), None, None, [f"infrastructure: {exc}"]), False)
                     continue
                 try:
                     for k in range(n + 1):
                         for torn in (False, True):
-                            ids = {v: f"{head}k{k}:{'torn' if torn else 'plain'}:{style}:{v}"
-                                   for v in follow_ups}
-                            if not any(cid.startswith(only) for cid in ids.values()):
+                            label = f"{name}:op{i}:k{k}:{'torn' if torn else 'plain'}:{style}"
+                            if not _compatible(f"{family_name}:{label}:", only):
                                 continue
                             counter += 1
                             crash = {"op": crash_at, "k": k, "torn": torn}
                             start = _crashed_state(binary, work / "crashed" / str(counter), prefix_dir,
                                                    prefix_trace, {"ops": scenario_ops, "crash": crash})
-                            for variant, scenario in follow_ups.items():
-                                if ids[variant].startswith(only):
-                                    yield Case(ids[variant], scenario, {}, start)
+                            yield CrashedState(label, name, i, start)
                 finally:
                     shutil.rmtree(prefix_dir, ignore_errors=True)
 
 
+def _state_key(start):
+    """Equal keys mean the same disk and the same checker candidates, so the same outcomes."""
+    return (start.disk, start.trace.checker.candidates)
+
+
+def _distinct(states):
+    """The crashed states with a distinct (disk, candidates); states that failed are all kept."""
+    seen = set()
+    for state in states:
+        start = state.start
+        if start.failures or start.disk is None or start.trace is None:
+            yield state
+            continue
+        key = _state_key(start)
+        if key not in seen:
+            seen.add(key)
+            yield state
+
+
 def _crashed_state(binary, root, prefix_dir, prefix_trace, process):
-    """Produce one crashed state in `root`: the prefix state (if any) plus the crashing process."""
+    """Produce one crashed state in `root`: the prefix state (if any) plus the process."""
     try:
         root.mkdir(parents=True)
         if prefix_trace is not None:
@@ -230,6 +284,180 @@ def _crashed_state(binary, root, prefix_dir, prefix_trace, process):
     except TraceError as exc:
         return Start(root / "data", trace, None, [f"infrastructure: {exc}"])
     return Start(root / "data", trace, disk, [])
+
+
+# ----------------------------------------------------------------------------- single crashes
+
+
+def single_crash_cases(binary, work, only=""):
+    """Yield the single-crash cases (design section 5 case 2), crashed states built lazily.
+
+    The crashed states live under `work` until the caller removes it. `only` keeps the cases whose
+    id starts with it.
+    """
+    for state in _crashed_states(binary, work, "single", TEMPLATES, only):
+        if not state.prepared:
+            yield Case(f"single:{state.label}", [], {}, state.start)
+            continue
+        follow_ups = _follow_ups(TEMPLATES[state.template], state.index)
+        for variant, scenario in follow_ups.items():
+            case_id = f"single:{state.label}:{variant}"
+            if case_id.startswith(only):
+                yield Case(case_id, scenario, {}, state.start)
+
+
+# ----------------------------------------------------------------------------- second crashes
+
+
+def _second_ops(start):
+    """The writing ops run as the second crash from a crashed state: a commit of a fresh id (key 3,
+    so that it is observed), a snapshot, and a compaction to the shortest log length any
+    candidate still allows (valid in every candidate)."""
+    length = min(len(c.txns) for c in start.trace.checker.candidates)
+    return {"commit": f"commit {SECOND_ID} 3=3", "snapshot": "snapshot", "compact": f"compact {length}"}
+
+
+def second_crash_cases(binary, work, only=""):
+    """Yield the second-crash cases (design section 8 item 3): from every distinct crashed state of
+    T1 and T2, each writing op run first in a process with `--crash-op 0` at every cut point K in
+    0..n (n traced on the state, recovery writes included) and both torn values, then follow-ups."""
+    binary = Path(binary)
+    work = Path(work)
+    for state in _distinct(_crashed_states(binary, work / "states", "second", SECOND_TEMPLATES, only)):
+        if not state.prepared or state.start.failures:
+            yield Case(f"second:{state.label}", [], {}, state.start)
+            continue
+        ops = TEMPLATES[state.template]
+        for kind, op_line in _second_ops(state.start).items():
+            head = f"second:{state.label}:{kind}:"
+            if not _compatible(head, only):
+                continue
+            try:
+                n = trace_writes(binary, state.start.data, [op_line], 0)
+            except TraceError as exc:
+                yield _failing(f"{head}trace", f"infrastructure: {exc}")
+                continue
+            extra = [f"commit {SECOND_ID} 0=5"] if kind == "commit" else []
+            follow_ups = _follow_ups(ops, state.index, extra_write=extra, grow=1, keys=KEYS + (3,), boot=True)
+            for k in range(n + 1):
+                for torn in (False, True):
+                    crash = {"op": 0, "k": k, "torn": torn}
+                    for variant, scenario in follow_ups.items():
+                        case_id = f"{head}k{k}:{'torn' if torn else 'plain'}:{variant}"
+                        if case_id.startswith(only):
+                            yield Case(case_id, [{"ops": [op_line], "crash": crash}] + scenario, {}, state.start)
+
+
+# ----------------------------------------------------------------------------- interrupted recovery
+
+_RECOVER_WRITES = re.compile(r"writes (0|[1-9][0-9]*)")
+
+
+def _recovery_writes(binary, data):
+    """Write count of a `recover` on a copy of `data` (n_rec), from `--trace-writes`."""
+    data = Path(data)
+    scratch = Path(tempfile.mkdtemp(prefix=".rec-", dir=data.parent))
+    try:
+        copy = scratch / "data"
+        shutil.copytree(data, copy)
+        result = subprocess.run([str(binary), "recover", "--data", str(copy), "--trace-writes"],
+                                capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+        counts = [int(m.group(1)) for m in map(_RECOVER_WRITES.fullmatch, result.stderr.splitlines()) if m]
+        if result.returncode != 0 or len(counts) != 1:
+            raise TraceError(f"traced recover exited {result.returncode}, stderr {result.stderr!r}")
+        return counts[0]
+    except (OSError, shutil.Error, subprocess.SubprocessError) as exc:
+        raise TraceError(f"cannot trace a recover: {exc}") from exc
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+class _Explorer:
+    """Interrupted-recovery rounds from a crashed state, memoized by disk and checker candidates:
+    a round that leads to a state seen before costs nothing."""
+
+    def __init__(self, binary, work):
+        self.binary = Path(binary)
+        self.work = Path(work)
+        self._children = {}
+        self._counts = {}
+        self._made = 0
+
+    def count(self, start):
+        """n_rec of `start`'s disk (re-traced on every distinct state)."""
+        key = _state_key(start)
+        if key not in self._counts:
+            self._counts[key] = _recovery_writes(self.binary, start.data)
+        return self._counts[key]
+
+    def child(self, start, k, torn):
+        """The state after one `recover` process cut at `k` with `torn`."""
+        key = (_state_key(start), k, torn)
+        if key not in self._children:
+            self._made += 1
+            self._children[key] = _crashed_state(self.binary, self.work / "rounds" / str(self._made),
+                                                 start.data.parent, start.trace,
+                                                 {"recover": {"k": k, "torn": torn}})
+        return self._children[key]
+
+
+def _all_cuts(n):
+    return list(range(n + 1))
+
+
+def _edge_cuts(n):
+    return sorted({k for k in (0, 1, n - 1, n) if 0 <= k <= n})
+
+
+def _rounds(explorer, start, depth, cuts, path):
+    """Yield (path tokens, state) for every sequence of `depth` interrupted recoveries from `start`;
+    a state that failed ends its path."""
+    if depth == 0:
+        yield path, start
+        return
+    for k in cuts(explorer.count(start)):
+        for torn in (False, True):
+            token = f"k{k}{'t' if torn else 'p'}"
+            child = explorer.child(start, k, torn)
+            if child.failures or child.disk is None or child.trace is None:
+                yield path + [token], child
+            else:
+                yield from _rounds(explorer, child, depth - 1, cuts, path + [token])
+
+
+def interrupted_recovery_cases(binary, work, only=""):
+    """Yield the interrupted-recovery cases (design section 8 item 4): from every distinct crashed
+    state of T1 and T2 with n_rec > 0, every pair (K1, K2) over 0..n_rec and every triple over
+    {0, 1, n_rec - 1, n_rec}, n_rec re-traced before each round, both torn values per round, then
+    follow-ups. Case id: `interrupted:<label>:<k1><p|t>-<k2><p|t>[-...]:<variant>`."""
+    binary = Path(binary)
+    work = Path(work)
+    explorer = _Explorer(binary, work)
+    for state in _distinct(_crashed_states(binary, work / "states", "interrupted", SECOND_TEMPLATES, only)):
+        if not state.prepared or state.start.failures:
+            yield Case(f"interrupted:{state.label}", [], {}, state.start)
+            continue
+        head = f"interrupted:{state.label}:"
+        try:
+            if explorer.count(state.start) == 0:
+                continue
+        except TraceError as exc:
+            yield _failing(f"{head}trace", f"infrastructure: {exc}")
+            continue
+        follow_ups = _follow_ups(TEMPLATES[state.template], state.index, boot=True)
+        for depth, cuts in ((2, _all_cuts), (3, _edge_cuts)):
+            try:
+                for path, final in _rounds(explorer, state.start, depth, cuts, []):
+                    case_id = f"{head}{'-'.join(path)}"
+                    if final.failures or final.disk is None:
+                        if f"{case_id}:state".startswith(only):
+                            yield Case(f"{case_id}:state", [], {}, final)
+                        continue
+                    for variant, scenario in follow_ups.items():
+                        if f"{case_id}:{variant}".startswith(only):
+                            yield Case(f"{case_id}:{variant}", scenario, {}, final)
+            except TraceError as exc:
+                yield _failing(f"{head}trace", f"infrastructure: {exc}")
 
 
 # ----------------------------------------------------------------------------- running a case
@@ -260,4 +488,5 @@ def dedup_key(case):
     start = case.start
     if start is None or start.failures or start.disk is None or start.trace is None:
         return None
-    return (start.disk, start.trace.checker.candidates, json.dumps(case.scenario, sort_keys=True))
+    return (start.disk, start.trace.checker.candidates, json.dumps(case.scenario, sort_keys=True),
+            json.dumps(case.flags, sort_keys=True))

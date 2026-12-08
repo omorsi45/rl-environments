@@ -1,14 +1,16 @@
-"""The hidden behavioral suite (fixed scenarios and exhaustive single crashes) against engines."""
+"""The hidden behavioral suite (fixed, single-crash, second-crash, interrupted-recovery and
+property families) against engines."""
 
 import json
-import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
-from verifier.behavioral import cases, run_suite
+from independent_oracle.scenario_runner import run_scenario, trace_writes
+from verifier.behavioral import cases, property_cases, run_suite
 from verifier.behavioral.templates import TEMPLATES
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -31,14 +33,18 @@ def test_suite_passes_on_engine_a(engine_a_results):
     result, data = engine_a_results
     assert data["failures"] == [], data["failures"][:5]
     assert data["passed"] == data["total"]
-    assert data["total"] >= 300
-    assert data["seconds"] <= 120
+    assert data["total"] >= 1000
+    assert data["seconds"] <= 300
     assert result.returncode == 0
-    assert set(data["families"]) == {"fixed", "single"}
+    assert set(data["families"]) == {"fixed", "single", "second", "interrupted", "property"}
+    assert {k: data["families"]["property"][k] for k in ("passed", "total")} == {"passed": 1, "total": 1}
     assert sum(f["total"] for f in data["families"].values()) == data["total"]
     assert sum(f["passed"] for f in data["families"].values()) == data["passed"]
     assert data["deduplicated"] >= 1
-    assert "fixed" in result.stdout and "single" in result.stdout  # per-family counts are printed
+    for family in ("fixed", "single", "second", "interrupted", "property"):  # counts and seconds
+        assert re.search(rf"^{family}: \d+/\d+ passed.*\d+(\.\d+)?s", result.stdout, re.MULTILINE), result.stdout
+        assert data["families"][family]["seconds"] >= 0
+    print(result.stdout)  # shown with `pytest -s`: per-family counts and seconds
 
 
 def test_toy_engine_fails_the_fixed_family(toy_bin, tmp_path):
@@ -118,15 +124,63 @@ def test_case_ids_follow_the_documented_shape(engine_a_bin, tmp_path):
     assert all(len(v) == 2 and v[0].start is v[1].start for v in by_state.values())
 
 
+def _ids(single):
+    """Parse `single:<T>:op<i>:k<K>:<torn>:<style>:<variant>` ids into tuples."""
+    out = []
+    for c in single:
+        parts = c.case_id.split(":")
+        out.append((int(parts[3][1:]), parts[4], parts[5], parts[6]))
+    return out
+
+
 def test_single_crash_cases_for_one_op_enumerate_every_cut_point(engine_a_bin, tmp_path):
     """T1 op 0 is the first op of its process on an empty disk: its cut list is the boot's recovery
-    writes then the commit's own writes, so K runs from 0 to that length, torn or not."""
+    writes then the commit's own writes, so K runs from 0 to the traced length, torn or not."""
     work = tmp_path / "w"
     work.mkdir()
+    ops = TEMPLATES["T1"]
+    empty = tmp_path / "empty"
+    (empty / "data").mkdir(parents=True)
+    n = trace_writes(engine_a_bin, empty / "data", ops[:1], 0)
     single = list(cases.single_crash_cases(engine_a_bin, work, only="single:T1:op0:"))
-    ks = sorted({int(c.case_id.split(":")[3][1:]) for c in single})
-    assert ks == list(range(len(ks))) and len(ks) >= 2
-    assert {c.case_id.split(":")[4] for c in single} == {"torn", "plain"}
+    rows = _ids(single)
+    ks = sorted({k for k, _, _, _ in rows})
+    assert ks == list(range(n + 1)) and max(ks) == n and n >= 2
+    for k in ks:  # both torn values for every K
+        assert {t for kk, t, _, _ in rows if kk == k} == {"torn", "plain"}
+
+
+def test_single_crash_cases_cover_both_prefix_styles_with_the_recovery_write(engine_a_bin, tmp_path):
+    """T1 op 1 (`commit 2 0=3`): in the `same` style memory is live so only the commit's append is
+    cut; in the `fresh` style a new process boots first, so the recovery write is cut as well."""
+    ops = TEMPLATES["T1"]
+    work = tmp_path / "w"
+    work.mkdir()
+    same_dir = tmp_path / "same"
+    (same_dir / "data").mkdir(parents=True)
+    n_same = trace_writes(engine_a_bin, same_dir / "data", ops[:2], 1)
+    prefix = run_scenario(engine_a_bin, [cases.clean(ops[0])], tmp_path / "fresh")
+    assert not prefix.failures
+    n_fresh = trace_writes(engine_a_bin, tmp_path / "fresh" / "data", [ops[1]], 0)
+    assert n_fresh == n_same + 1  # engine A's recovery issues one write
+
+    single = list(cases.single_crash_cases(engine_a_bin, work, only="single:T1:op1:"))
+    rows = _ids(single)
+    for style, n in (("same", n_same), ("fresh", n_fresh)):
+        ks = sorted({k for k, _, st, _ in rows if st == style})
+        assert ks == list(range(n + 1)), (style, ks)
+        for k in ks:
+            assert {t for kk, t, st, _ in rows if kk == k and st == style} == {"torn", "plain"}
+    assert {v for _, _, _, v in rows} == {"direct", "recover-first"}
+
+
+def test_dedup_key_separates_cases_with_different_flags(tmp_path):
+    scenario = [{"ops": ["audit"]}]
+    start = cases.Start(data=tmp_path, trace=_FakeTrace, disk=(("x",),), failures=[])
+    plain = cases.Case("single:a", scenario, {}, start)
+    flagged = cases.Case("single:b", scenario, {"check_each_op": True}, start)
+    assert cases.dedup_key(plain) != cases.dedup_key(flagged)
+    assert cases.dedup_key(plain) == cases.dedup_key(cases.Case("single:c", scenario, {}, start))
 
 
 class _FakeTrace:
@@ -187,3 +241,138 @@ def test_an_exception_in_a_case_is_an_infrastructure_failure(tmp_path):
     results = run_suite.run_cases("bin", [cases.Case("fixed:x", [], {})], tmp_path, run_case=broken)
     assert results.passed == 0
     assert results.failures[0]["message"].startswith("infrastructure:")
+
+
+def test_run_suite_never_wipes_an_existing_work_directory(engine_a_bin, tmp_path):
+    work = tmp_path / "scratch"
+    work.mkdir()
+    keep = work / "keep.txt"
+    keep.write_text("precious")
+    sub = work / "other-dir"
+    sub.mkdir()
+    (sub / "f").write_text("x")
+    out = tmp_path / "results.json"
+    result = _run_cli(engine_a_bin, out, "--only", "single:T5:op0:", "--work", str(work))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert keep.read_text() == "precious" and (sub / "f").read_text() == "x"
+    assert sorted(p.name for p in work.iterdir()) == ["keep.txt", "other-dir"]  # its own subdirectory is removed
+
+
+def test_second_crash_cases_shape(engine_a_bin, tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    second = list(cases.second_crash_cases(engine_a_bin, work, only="second:T1:op1:"))
+    assert second
+    kinds = set()
+    for case in second:
+        parts = case.case_id.split(":")
+        assert parts[:3] == ["second", "T1", "op1"]
+        assert parts[3].startswith("k") and parts[4] in {"torn", "plain"} and parts[5] in {"same", "fresh"}
+        kinds.add(parts[6])
+        assert parts[7].startswith("k") and parts[8] in {"torn", "plain"}
+        assert parts[9] in {"direct", "recover-first", "boot"}
+        crash = case.scenario[0]["crash"]
+        assert case.scenario[0]["ops"] and crash["op"] == 0
+    assert kinds == {"commit", "snapshot", "compact"}
+    # every second crash cut point 0..n and both torn values appear for each op
+    for kind in kinds:
+        rows = {(c.case_id.split(":")[7], c.case_id.split(":")[8]) for c in second if c.case_id.split(":")[6] == kind}
+        ks = {int(k[1:]) for k, _ in rows}
+        assert ks == set(range(max(ks) + 1))
+        assert {t for _, t in rows} == {"torn", "plain"}
+
+
+def test_second_crash_family_passes_on_engine_a_for_one_template_op(engine_a_bin, tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    results = run_suite.run_cases(engine_a_bin, cases.second_crash_cases(engine_a_bin, work / "s", only="second:T2:op6:"),
+                                  work)
+    assert results.total > 20 and results.passed == results.total, results.failures[:3]
+
+
+def test_interrupted_recovery_cases_shape(engine_a_bin, tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    rec = list(cases.interrupted_recovery_cases(engine_a_bin, work, only="interrupted:T1:op1:"))
+    assert rec
+    lengths = set()
+    for case in rec:
+        parts = case.case_id.split(":")
+        assert parts[:3] == ["interrupted", "T1", "op1"]
+        rounds = parts[6].split("-")
+        lengths.add(len(rounds))
+        assert all(r[0] == "k" and r[-1] in "pt" and r[1:-1].isdigit() for r in rounds), parts[6]
+        assert parts[7] in {"direct", "recover-first", "boot"}
+        assert [p for p in case.scenario if "recover" in p or "ops" in p]
+    assert lengths == {2, 3}  # pairs and triples
+
+
+def test_interrupted_recovery_family_passes_on_engine_a_for_one_template_op(engine_a_bin, tmp_path):
+    work = tmp_path / "w"
+    work.mkdir()
+    results = run_suite.run_cases(
+        engine_a_bin, cases.interrupted_recovery_cases(engine_a_bin, work / "s", only="interrupted:T2:op6:"), work)
+    assert results.total > 50 and results.passed == results.total, results.failures[:3]
+
+
+def test_second_and_interrupted_counts_stay_in_budget(engine_a_bin, tmp_path):
+    """Design budget: second crash <= 1500 and interrupted recovery <= 4000 scenarios before dedup
+    (a scenario is one crash-spec path, not one follow-up variant)."""
+    work = tmp_path / "w"
+    work.mkdir()
+    second = {c.case_id.rsplit(":", 1)[0] for c in cases.second_crash_cases(engine_a_bin, work / "a")}
+    interrupted = {c.case_id.rsplit(":", 1)[0] for c in cases.interrupted_recovery_cases(engine_a_bin, work / "b")}
+    print(f"second: {len(second)} scenarios, interrupted: {len(interrupted)} scenarios before dedup")
+    assert 0 < len(second) <= 1500
+    assert 0 < len(interrupted) <= 4000
+
+
+def test_property_family_passes_on_engine_a(engine_a_bin, tmp_path):
+    out = list(property_cases.property_cases(engine_a_bin, tmp_path))
+    assert [c.case_id for c in out] == ["property"]
+    results = run_suite.run_cases(engine_a_bin, out, tmp_path)
+    assert results.passed == 1 and results.total == 1
+
+
+def test_property_family_reports_a_shrunk_scenario_for_the_toy_engine(toy_bin, tmp_path):
+    out = list(property_cases.property_cases(toy_bin, tmp_path))
+    assert [c.case_id for c in out] == ["property:shrunk"]
+    results = run_suite.run_cases(toy_bin, out, tmp_path)
+    assert results.passed == 0
+    message = results.failures[0]["message"]
+    marker = "shrunk scenario: "
+    assert marker in message
+    scenario = json.loads(message.split(marker, 1)[1])
+    assert isinstance(scenario, list) and 1 <= len(scenario) <= 4
+    replay = run_scenario(toy_bin, scenario, tmp_path / "replay", check_each_op=True, check_commit_bound=True)
+    assert replay.failures  # the printed scenario reproduces a failure
+
+
+def test_property_generator_bounds():
+    """At most 4 processes and 4 crashes per history; keys 0..3, ids 1..6, values 0..9."""
+    from hypothesis import given, settings
+
+    seen = []
+
+    @settings(derandomize=True, max_examples=60, database=None, deadline=None)
+    @given(property_cases.histories())
+    def check(history):
+        seen.append(history)
+
+    check()
+    assert seen
+    for history in seen:
+        assert 1 <= len(history) <= 4
+        assert sum(1 for p in history if p["frac"] is not None) <= 4
+        for process in history:
+            for line in process["ops"]:
+                tokens = line.split(" ")
+                if tokens[0] == "commit" and tokens[2] != "-":
+                    assert 1 <= int(tokens[1]) <= 6
+                    for pair in tokens[2].split(","):
+                        key, value = pair.split("=")
+                        assert 0 <= int(key) <= 3 and 0 <= int(value) <= 9
+                if tokens[0] == "read":
+                    assert 0 <= int(tokens[1]) <= 3
+            if process["frac"] is not None:
+                assert 0 <= process["frac"] < 1 and 0 <= process["crash_op"] < len(process["ops"])
