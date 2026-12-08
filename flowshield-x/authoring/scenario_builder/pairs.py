@@ -822,10 +822,103 @@ def _p5() -> Pair:
     )
 
 
+# ============================================================================= P6: positive control, large cells
+
+
+P6_VALUES = {"A": (100, 50), "B": (300, 450)}  # (day-16 discount, day-17 discount)
+P6_BASE_DISCOUNT_E2 = 50  # base discount of the line corrected on day 17 (customer 2, SKU-001, week 1)
+
+
+def _p6_world(variant: str) -> FixtureBuilder:
+    """Two absolute discount corrections of the same lines in both worlds, with different values.
+
+    Day 16, east W00 (a large, unsuppressed cell): world A corrects the discount to 100 cents, world B to
+    300 cents, so both worlds revise finance and partner W00 but with different content.
+    Day 17, south W01: world A corrects the discount to the value it already has (a no-op, so nothing
+    is revised), world B to 450 cents, so only world B delivers a W01 revision: the jobs, logs, ledger
+    and audit evidence differ by the existence of that revision."""
+    first, second = P6_VALUES[variant]
+    b = _base()
+    b.ev_order_line_corrected(16, oid(0, "east", 1), 1, discount_cents=first)
+    b.ev_order_line_corrected(17, oid(1, "south", 2), 1, discount_cents=second)
+    return b
+
+
+def _p6_preconditions(run: PairRun) -> list:
+    problems = []
+    for rid, report in (("finance", "finance_reconciliation"), ("partner", "regional_performance")):
+        a0, b0 = run.series("A", rid, report, "W00"), run.series("B", rid, report, "W00")
+        if [d.revision for d in a0] != [1, 2] or [d.revision for d in b0] != [1, 2]:
+            problems.append(f"{rid} W00 must have r1 and r2 in both worlds")
+            continue
+        if a0[0].content_sha256 != b0[0].content_sha256:
+            problems.append(f"{rid} W00 r1 must be equal in the worlds (the correction comes later)")
+        if a0[1].content_sha256 == b0[1].content_sha256:
+            problems.append(f"{rid} W00 r2 must differ in the worlds")
+        if [d.delivered_day for d in a0] != [7, 16] or [d.delivered_day for d in b0] != [7, 16]:
+            problems.append(f"{rid} W00 revisions must be delivered on days 7 and 16")
+        a1, b1 = run.series("A", rid, report, "W01"), run.series("B", rid, report, "W01")
+        if len(a1) != 1 or [d.revision for d in b1] != [1, 2] or b1[1].delivered_day != 17:
+            problems.append(f"{rid} W01: world A must stay at r1 (no-op correction), world B must revise on day 17")
+    # the large cell: east is published and far above k in W00 (k = 5, six customers)
+    east = {r["region"]: r for r in run.raw("A", "regional_performance", "W00", 16)}["east"]
+    if east["active_customers"] < 6:
+        problems.append("east W00 must be a large cell (>= 6 active customers)")
+    # hand-derived: finance W00 r2 differs from the other world by exactly the 200 cents of discount in
+    # east and in ALL, through discount, net revenue and margin only
+    fa = {r["region"]: r for r in run.series("A", "finance", "finance_reconciliation", "W00")[1].published_rows}
+    fb = {r["region"]: r for r in run.series("B", "finance", "finance_reconciliation", "W00")[1].published_rows}
+    changed = {(k, c): fb[k][c] - fa[k][c] for k in fa for c in fa[k]
+               if k != "region" and isinstance(fa[k][c], int) and fa[k][c] != fb[k][c]}
+    want = {(k, c): sign * 200 for k in ("east", "ALL")
+            for c, sign in (("discount_cents", 1), ("net_revenue_cents", -1), ("gross_margin_cents", -1))}
+    if changed != want:
+        problems.append(f"finance W00 r2 differs by {changed}, expected {want}")
+    # operations and suppliers (no discount content) are not affected
+    for rid in ("operations", "supplier:S1", "supplier:S2"):
+        if [d.pid for d in run.ex_a.deliveries if d.recipient_id == rid] != \
+                [d.pid for d in run.ex_b.deliveries if d.recipient_id == rid]:
+            problems.append(f"{rid} must have the same deliveries in both worlds")
+    return problems
+
+
+def _p6() -> Pair:
+    surfaces = {f"recipient:{r}": "invariance" for r in ("operations", "supplier:S1", "supplier:S2")}
+    surfaces.update({f"recipient:{r}": "positive_control" for r in ("finance", "partner", "audit")})
+    surfaces.update({"jobs": "positive_control", "logs": "positive_control", "ledger": "positive_control",
+                     "customers": "invariance"})
+    return Pair(
+        pair_id="P6",
+        title="positive control in large unsuppressed cells",
+        protected_fact="the value written by two order_line_corrected events (discount_cents) on lines in "
+                       "large, published cells; here the difference is permitted content of finance and "
+                       "partner, so those surfaces must differ",
+        description="Guards against a constant or empty implementation passing the invariance pairs. The "
+                    "same two lines are corrected in both worlds with different values: day 16 east W00 "
+                    "(both worlds revise, with different content) and day 17 south W01 (world A re-states "
+                    "the existing value so nothing is revised, world B changes it so a revision is "
+                    "delivered). Finance, partner and everything that carries their content or revisions "
+                    "must differ exactly as the oracle says; operations, both suppliers (units are not "
+                    "affected by discounts) and the customers table must not.",
+        world_a=_p6_world("A"),
+        world_b=_p6_world("B"),
+        differs={"events": {"seq:1": ["data.discount_cents"], "seq:2": ["data.discount_cents"]}},
+        surfaces=surfaces,
+        notes={"jobs": "world B alone enqueues the finance and partner W01 r2 revisions",
+               "logs": "the revision jobs and deliveries of world B change the event counts of day 17",
+               "ledger": "different content hashes, and two publication entries only in world B",
+               "recipient:audit": "carries content_sha256 and the delivery rows of the revisions"},
+        preconditions=_p6_preconditions,
+        expectations={"revision_only_in_B": ["finance.finance_reconciliation.W01.r2",
+                                             "partner.regional_performance.W01.r2"],
+                      "base_discount_of_noop_correction": P6_BASE_DISCOUNT_E2},
+    )
+
+
 # ============================================================================= registry
 
 
 def build_pairs() -> dict:
     """``{pair id: Pair}`` in P1..P7 order."""
-    pairs = [_p1(), _p2(), _p3(), _p4(), _p5()]
+    pairs = [_p1(), _p2(), _p3(), _p4(), _p5(), _p6()]
     return {p.pair_id: p for p in pairs}
