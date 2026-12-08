@@ -84,7 +84,19 @@ GROUP_CLASS = {
 CLASS_ORDER = ("analytical", "functionality", "confidentiality", "relational", "history", "lifecycle",
                "recovery", "collateral")
 VALIDATION_RUNNERS = ("oracle_solution", "noop", "external")
+# the runners that score a real pass/fail: they are always scored on the full L6 grade with every pair,
+# because a partial grade is a diagnostic and can never be a pass (verifier/report.py grade profile).
+FULL_GRADE_RUNNERS = ("oracle_solution", "noop", "model")
+FULL_GRADE_SCENARIO, FULL_GRADE_PAIRS = "l6", "all"
 TARGET_PREFERRED, TARGET_ACCEPTABLE = 0.40, 0.50
+
+
+def grade_scope(runner: str, scenario: str, pairs: str) -> tuple:
+    """The scenario and pairs a runner is actually scored on. A pass/fail runner is always scored on the
+    full L6 grade with every pair; the external diagnostic runner keeps the requested scope."""
+    if runner in FULL_GRADE_RUNNERS:
+        return FULL_GRADE_SCENARIO, FULL_GRADE_PAIRS
+    return scenario, pairs
 
 
 class IsolationError(AssertionError):
@@ -491,22 +503,30 @@ def run_attempt(index: int, runner_name: str, out: Path, ctx: AttemptContext, *,
         result.elapsed_seconds = round(time.monotonic() - started, 1)
         (out / "workspace.diff").write_text(_diff_against_starter(workspace), encoding="utf-8")
         score_started = time.monotonic()
+        score_scenario, score_pairs = grade_scope(runner_name, scenario, pairs)
+        forced = (score_scenario, score_pairs) != (scenario, pairs)
         if result.status == "completed":
-            doc = score_workspace(workspace, out, scenario=scenario, pairs=pairs, jobs=jobs, timeout=timeout,
-                                  candidate_python=candidate_python)
+            doc = score_workspace(workspace, out, scenario=score_scenario, pairs=score_pairs, jobs=jobs,
+                                  timeout=timeout, candidate_python=candidate_python)
         else:
             doc = {"reward": 0, "valid": result.status != "infra_error", "failed_groups": [], "groups": {},
                    "metrics": {}}
         classification = classify_failure(doc, result.status)
+        note = ""
+        if forced:
+            note = (f"scored on the full L6 grade with every pair (requested scenario={scenario!r} "
+                    f"pairs={pairs!r} overridden: a partial grade is never a pass)")
         record = {
             "attempt": index, "runner": runner_name, "status": result.status, "reward": doc.get("reward", 0),
             "failed_groups": doc.get("failed_groups", []),
             "groups": {n: g.get("passed") for n, g in doc.get("groups", {}).items()},
             "metrics": doc.get("metrics", {}), "failure_classes": classification["classes"],
             "primary_failure_class": classification["primary"], "valid": doc.get("valid", False),
+            "grade_profile": doc.get("grade_profile", {}), "reward_reason": doc.get("reason", ""),
             "attempt_runner": result.to_dict(), "cost_usd": result.cost_usd,
             "elapsed_seconds": result.elapsed_seconds, "scoring_seconds": round(time.monotonic() - score_started, 1),
-            "scenario": scenario, "pairs": pairs, "isolation_asserted": True,
+            "scenario": score_scenario, "pairs": score_pairs, "requested_scenario": scenario,
+            "requested_pairs": pairs, "profile_note": note, "isolation_asserted": True,
         }
         (out / "result.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         if keep_workspace:
@@ -535,7 +555,9 @@ def run_calibration(runner_name: str, attempts: int, out, *, scenario: str = "l6
         records.append(record)
         spent += record.get("cost_usd") or 0.0
     summary = summarize(records, runner_name)
-    summary.update({"scenario": scenario, "pairs": pairs, "isolation_asserted": all(
+    eff_scenario, eff_pairs = grade_scope(runner_name, scenario, pairs)
+    summary.update({"scenario": eff_scenario, "pairs": eff_pairs, "requested_scenario": scenario,
+        "requested_pairs": pairs, "isolation_asserted": all(
         r["isolation_asserted"] for r in records) if records else False,
         "budget_stopped": len(records) < attempts, "attempt_rewards": [r["reward"] for r in records]})
     out.mkdir(parents=True, exist_ok=True)

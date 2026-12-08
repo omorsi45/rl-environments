@@ -51,6 +51,28 @@ def reward_of(results: Iterable[GroupResult]) -> int:
     return 1 if all(r.passed for r in results) else 0
 
 
+def grade_complete(run: dict) -> bool:
+    """Whether the run was the full grade the reward is defined over: the L6 scenario with every pair
+    evaluated. A run without a recorded ``scenario`` (the pure-function unit tests) is not gated."""
+    scenario = run.get("scenario")
+    if scenario is None:
+        return True
+    return scenario == "l6" and bool(run.get("full_pairs"))
+
+
+def grade_profile(run: dict) -> dict:
+    """What grade was actually run: the scenario, the pairs evaluated and expected, and whether this is
+    the full grade a reward of 1 requires (scenario L6 and every pair). A partial run (``short``, a
+    subset of pairs, or no pairs) is a diagnostic and can never be a pass."""
+    return {
+        "scenario": run.get("scenario"),
+        "pairs_evaluated": list(run.get("pairs", []) or []),
+        "pairs_expected": list(run.get("expected_pairs", []) or []),
+        "full_pairs": bool(run.get("full_pairs", False)),
+        "complete": grade_complete(run),
+    }
+
+
 # ------------------------------------------------------------------ research metrics
 
 
@@ -125,9 +147,16 @@ def reward_doc(results: Iterable[GroupResult], run: dict, timing: Optional[dict]
                         "checked": dict(result.checked), "codes": sorted(result.codes()),
                         "first_findings": [f.to_dict() for f in result.findings[:FIRST_FINDINGS]]}
     reward = reward_of(results)
+    profile = grade_profile(run)
+    reason = ""
+    if reward == 1 and not profile["complete"]:
+        reward = 0  # a partial grade (not L6, or not every pair) is a diagnostic, never a pass
+        reason = "incomplete_grade"
     doc = {
         "reward": reward,
         "valid": fixture_errors == 0 and errors == 0 and "error" not in run,
+        "reason": reason,
+        "grade_profile": profile,
         "failed_groups": [n for n in ALL_GROUP_NAMES if not groups[n]["passed"]],
         "fixture_errors": fixture_errors,
         "grader_errors": errors,

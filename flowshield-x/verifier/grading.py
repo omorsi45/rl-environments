@@ -80,14 +80,15 @@ def grade(config: GradeConfig) -> GradeOutcome:
     has_faults = bool(faulted.faults)
 
     specs: list = []
+    all_pair_ids: list = []
     if config.pairs != ():
         pairs_dir = config.pairs_dir
         if pairs_dir is None:
             pairs_dir = work / "pairs"
             write_pairs(pairs_dir)
-        specs = [PairSpec.load(p) for p in pair_dirs(pairs_dir)]
-        if config.pairs is not None:
-            specs = [s for s in specs if s.pair_id in config.pairs]
+        all_specs = [PairSpec.load(p) for p in pair_dirs(pairs_dir)]
+        all_pair_ids = [s.pair_id for s in all_specs]
+        specs = all_specs if config.pairs is None else [s for s in all_specs if s.pair_id in config.pairs]
 
     candidate = config.candidate
     with ThreadPoolExecutor(max_workers=max(1, config.jobs)) as pool:
@@ -112,6 +113,7 @@ def grade(config: GradeConfig) -> GradeOutcome:
     failures = _failures_of(every_record)
     return GradeOutcome(results, {
         "scenario": config.scenario, "days": len(days), "faults": len(faulted.faults),
-        "pairs": [s.pair_id for s in specs], "candidate_failures": failures[:20],
+        "pairs": [s.pair_id for s in specs], "expected_pairs": all_pair_ids,
+        "full_pairs": config.pairs is None, "candidate_failures": failures[:20],
         "candidate_failure_count": len(failures),
     }, {"wall_seconds": round(time.monotonic() - started, 1)})

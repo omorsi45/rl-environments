@@ -49,6 +49,14 @@ def test_the_relational_group_passes_on_reference_a(pair_evidence):
     assert [p.pair_id for p in result.pair_results] == list(PAIR_IDS)
 
 
+def test_the_relational_group_fails_when_no_pair_was_evaluated():
+    """S3: zero pairs must not pass vacuously (a partial grade is a diagnostic, never a pass)."""
+    result = relational.check([])
+    assert not result.passed
+    assert "relational.no_pairs" in {f.code for f in result.findings}
+    assert result.checked["pairs"] == 0 and result.checked["pairs_evaluated"] == 0
+
+
 def test_every_declared_surface_is_exercised_in_the_right_mode(pair_evidence):
     p7 = evaluate_pair(pair_evidence["P7"])
     assert p7.surface_modes["recipient:supplier:S1"] == "positive_control"

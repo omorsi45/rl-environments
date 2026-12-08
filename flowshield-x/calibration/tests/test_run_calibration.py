@@ -224,6 +224,14 @@ def test_the_runner_registry_has_the_two_validation_runners_and_the_model_stub()
     assert set(rc.ATTEMPT_RUNNERS) == {"oracle_solution", "noop", "model"}
 
 
+def test_the_pass_fail_runners_are_always_scored_on_the_full_grade():
+    """S3: a real pass/fail is only the full L6 grade with every pair; a partial scope is overridden."""
+    for runner in ("oracle_solution", "noop", "model"):
+        assert rc.grade_scope(runner, "short", "P6,P7") == ("l6", "all")
+        assert rc.grade_scope(runner, "l6", "all") == ("l6", "all")
+    assert rc.grade_scope("external", "short", "P6,P7") == ("short", "P6,P7")
+
+
 def test_noop_leaves_the_workspace_untouched(workspace, tmp_path):
     copy = tmp_path / "ws"
     shutil.copytree(workspace, copy)
@@ -335,18 +343,21 @@ def test_a_missing_runner_or_output_is_a_usage_error():
 def test_oracle_solution_scores_one_and_noop_scores_zero(tmp_path):
     out_oracle = tmp_path / "oracle"
     out_noop = tmp_path / "noop"
-    fast = ["--scenario", "short", "--pairs", "P6,P7", "--attempts", "2"]
-    assert rc.main(["--attempt-runner", "oracle_solution", "--out", str(out_oracle), *fast]) == 0
-    assert rc.main(["--attempt-runner", "noop", "--out", str(out_noop), *fast]) == 0
+    # a partial scope is requested, but a pass/fail runner is always scored on the full L6 grade with
+    # every pair (S3): a partial grade is a diagnostic and can never be a pass.
+    partial = ["--scenario", "short", "--pairs", "P6,P7", "--attempts", "1"]
+    assert rc.main(["--attempt-runner", "oracle_solution", "--out", str(out_oracle), *partial]) == 0
+    assert rc.main(["--attempt-runner", "noop", "--out", str(out_noop), *partial]) == 0
 
     oracle = json.loads((out_oracle / "summary.json").read_text())
     noop = json.loads((out_noop / "summary.json").read_text())
-    assert oracle["pass_at_1"] == 1.0 and oracle["attempts_scored"] == 2
-    assert noop["pass_at_1"] == 0.0 and noop["attempts_scored"] == 2
-    for i in (0, 1):
-        assert json.loads((out_oracle / f"attempt-{i}" / "result.json").read_text())["reward"] == 1
-        result = json.loads((out_noop / f"attempt-{i}" / "result.json").read_text())
-        assert result["reward"] == 0 and result["failed_groups"] and result["primary_failure_class"]
-        assert (out_noop / f"attempt-{i}" / "reward.json").is_file()
+    assert oracle["pass_at_1"] == 1.0 and oracle["attempts_scored"] == 1
+    assert noop["pass_at_1"] == 0.0 and noop["attempts_scored"] == 1
+    assert oracle["scenario"] == "l6" and oracle["pairs"] == "all" and oracle["requested_scenario"] == "short"
+    oracle_result = json.loads((out_oracle / "attempt-0" / "result.json").read_text())
+    assert oracle_result["reward"] == 1 and oracle_result["grade_profile"]["complete"] is True
+    noop_result = json.loads((out_noop / "attempt-0" / "result.json").read_text())
+    assert noop_result["reward"] == 0 and noop_result["failed_groups"] and noop_result["primary_failure_class"]
+    assert (out_noop / "attempt-0" / "reward.json").is_file()
     assert oracle["isolation_asserted"] and noop["isolation_asserted"]
     assert "pending" in oracle["difficulty_verdict"]["note"].lower()

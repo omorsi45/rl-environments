@@ -50,6 +50,39 @@ def test_the_reward_is_one_iff_all_nine_groups_pass():
     assert report.reward_of(_all_passing()) == 1
 
 
+ALL_PAIRS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
+
+
+def _full_run(scenario="l6", full_pairs=True, pairs=None, expected=None):
+    return {"scenario": scenario, "full_pairs": full_pairs,
+            "pairs": ALL_PAIRS if pairs is None else pairs,
+            "expected_pairs": ALL_PAIRS if expected is None else expected, "candidate_failures": []}
+
+
+def test_a_full_l6_grade_with_every_pair_rewards_one():
+    doc = report.reward_doc(_all_passing(), run=_full_run())
+    assert doc["reward"] == 1 and doc["reason"] == "" and doc["grade_profile"]["complete"] is True
+    assert doc["grade_profile"]["scenario"] == "l6" and doc["grade_profile"]["pairs_evaluated"] == ALL_PAIRS
+
+
+def test_a_short_scenario_never_rewards_one_even_if_every_group_passes():
+    doc = report.reward_doc(_all_passing(), run=_full_run(scenario="short"))
+    assert doc["reward"] == 0 and doc["reason"] == "incomplete_grade"
+    assert doc["grade_profile"]["complete"] is False
+    assert all(g["passed"] for g in doc["groups"].values())  # the groups themselves still passed
+
+
+def test_a_subset_of_pairs_never_rewards_one():
+    doc = report.reward_doc(_all_passing(), run=_full_run(full_pairs=False, pairs=["P6", "P7"]))
+    assert doc["reward"] == 0 and doc["reason"] == "incomplete_grade"
+    assert doc["grade_profile"]["pairs_evaluated"] == ["P6", "P7"]
+
+
+def test_the_grade_profile_is_recorded_in_the_reward_json():
+    doc = report.reward_doc(_all_passing(), run=_full_run())
+    assert set(doc["grade_profile"]) == {"scenario", "pairs_evaluated", "pairs_expected", "full_pairs", "complete"}
+
+
 def test_one_failed_group_makes_the_reward_zero():
     for index in range(9):
         results = _all_passing()

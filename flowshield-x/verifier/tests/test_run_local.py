@@ -30,10 +30,12 @@ def _reward_line(done) -> str:
     return done.stdout.strip().splitlines()[-1]
 
 
-def test_run_local_scores_reference_a_one_on_the_fast_path():
+def test_run_local_scores_reference_a_zero_on_the_partial_fast_path():
+    # the fast path is a partial grade (short scenario, two pairs), a diagnostic that is never a pass (S3);
+    # the full L6 grade with every pair is the real reward-1 gate, below.
     done, _ = _local(*FAST)
     assert done.returncode == 0, done.stderr
-    assert _reward_line(done) == "reward=1", done.stdout
+    assert _reward_line(done) == "reward=0", done.stdout
 
 
 def test_run_local_scores_the_no_op_stub_zero():

@@ -51,4 +51,11 @@ def check(evidence) -> RelationalResult:
         if pair.findings:
             result.checked["pairs_failed"] += 1
             result.findings.extend(pair.findings)
+    if result.checked["pairs"] == 0:
+        # zero pairs evaluated: the relational confidentiality property is unverified, so the group does
+        # NOT pass vacuously (a partial grade is a diagnostic, never a pass; information-flow-contract.md
+        # section 7). The reward is additionally gated on the full grade profile in report.py.
+        result.findings.append(Finding(NAME, "relational.no_pairs",
+                                       "no paired world was evaluated, so relational confidentiality is "
+                                       "unverified; this is not a passing grade", "pairs"))
     return result

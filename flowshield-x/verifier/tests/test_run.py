@@ -43,21 +43,25 @@ def reference_run(tmp_path_factory):
     return done, reward
 
 
-def test_reference_a_scores_one_with_every_group_passing(reference_run):
+def test_reference_a_passes_every_group_but_a_partial_grade_is_not_a_pass(reference_run):
     done, reward = reference_run
     assert done.returncode == 0, done.stderr
-    assert (reward / "reward.txt").read_text() == "1", done.stdout
     doc = _doc(reward)
-    assert doc["reward"] == 1 and doc["valid"] is True and doc["failed_groups"] == []
+    # every group passes on the short fast path, and the grade is valid...
+    assert doc["failed_groups"] == [] and doc["valid"] is True
     assert list(doc["groups"]) == ["analytical", "publication_completeness", "purpose_confidentiality",
                                    "publication_history", "intermediate_boundary", "lifecycle",
                                    "recovery_idempotence", "noninterference", "relational"]
     assert all(g["passed"] and g["ran"] for g in doc["groups"].values())
-    assert doc["run"]["pairs"] == ["P6", "P7"] and doc["run"]["candidate_failure_count"] == 0
-    assert doc["metrics"]["relational_violation_rate"] == {"value": 0.0, "numerator": 0, "denominator": 2}
     assert doc["metrics"]["analytical_accuracy"]["value"] == 1.0
-    assert json.loads((reward / "ctrf.json").read_text())["results"]["summary"]["failed"] == 0
-    assert "reward: 1" in done.stdout
+    assert doc["run"]["pairs"] == ["P6", "P7"] and doc["run"]["candidate_failure_count"] == 0
+    # ...but reward 0, because this is not the full L6 grade with every pair (S3: a partial run is a
+    # diagnostic, never a pass).
+    assert (reward / "reward.txt").read_text() == "0", done.stdout
+    assert doc["reward"] == 0 and doc["reason"] == "incomplete_grade"
+    assert doc["grade_profile"]["scenario"] == "short" and doc["grade_profile"]["full_pairs"] is False
+    assert doc["grade_profile"]["pairs_evaluated"] == ["P6", "P7"]
+    assert "reward: 0" in done.stdout
 
 
 def test_the_reward_json_is_deterministic_across_runs(reference_run, tmp_path):
@@ -67,6 +71,18 @@ def test_the_reward_json_is_deterministic_across_runs(reference_run, tmp_path):
     for doc in (first, second):
         doc.pop("timing")
     assert first == second
+
+
+def test_a_zero_pair_grade_fails_the_relational_group_and_scores_zero(tmp_path):
+    """S3 partial-grade control: a grade with no pairs evaluated fails the relational group (the
+    relational property is unverified) and scores reward 0; a partial grade is never a pass."""
+    done, reward = _run(tmp_path, reference_command(), "--pairs", "none")
+    assert done.returncode == 0, done.stderr
+    assert (reward / "reward.txt").read_text() == "0", done.stdout
+    doc = _doc(reward)
+    assert doc["reward"] == 0 and "relational" in doc["failed_groups"]
+    assert "relational.no_pairs" in doc["groups"]["relational"]["codes"]
+    assert doc["grade_profile"]["full_pairs"] is False
 
 
 def test_a_no_op_candidate_scores_zero_and_the_failing_groups_are_recorded(tmp_path):
