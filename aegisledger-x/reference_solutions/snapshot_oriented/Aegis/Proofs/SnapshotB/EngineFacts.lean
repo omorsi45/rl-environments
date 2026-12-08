@@ -1,8 +1,10 @@
-import Aegis.Proofs.SnapshotB.Lemmas
+import Aegis.Proofs.SnapshotB.OpsLemmas
 
 /-! ENGINE FACTS OF ENGINE B: THE ONLY FILE WITH `sorry` (task B2). Task B3 proves these: part
 B3a proved the recovery side (`recover_live`, `recover_cut`, `live_down`, `live_faithful`) from the
-structural lemmas in `Lemmas`; the operation facts follow in B3b and B3c.
+structural lemmas in `Lemmas`; part B3b proved the plain operations and their crash cuts
+(`commit`, `readAt`, `snapshot`, `checkpoint`) from the lemmas in `OpsLemmas`; compaction follows
+in B3c.
 
 Everything else in `Aegis/Proofs/` is proved: `Instance` builds engine B's `Coupling` from these
 facts (and proves the read, audit, no-write crash and commit-bound fields itself), and `Derive`
@@ -27,7 +29,7 @@ Statements, in words:
 
 namespace Aegis.Proofs.SnapshotB.Facts
 
-open Aegis.Spec Aegis.Impl.Snapshot Aegis.Proofs.SnapshotB
+open Aegis.Spec Aegis.Impl.Snapshot Aegis.Proofs.SnapshotB Aegis.Proofs.Common
 
 variable {d : Disk} {m : Mem} {a : Abs}
 
@@ -135,31 +137,167 @@ theorem live_faithful (h : Live d m a) : Faithful d a := by
 /-! ### Operations -/
 
 theorem commit_step (t : Txn) (h : Live d m a) : StepOK d m a (.commit t) := by
-  sorry
+  obtain ⟨hm, hc, hd⟩ := h
+  have hl := hm.len_eq
+  have hf : findReceipt (receipts a.log) t.id = findReceipt m.rcpts t.id := by
+    rw [hm.2.2.1]
+  show (m.commit t).1 = (a.step (.commit t)).1 ∧
+    Live (d.applyAll (m.commit t).2.1) (m.commit t).2.2 (a.step (.commit t)).2
+  unfold Mem.commit
+  simp only [Abs.step, hf]
+  cases hv : t.valid
+  · exact ⟨rfl, hm, hc, hd⟩
+  · cases hr : findReceipt m.rcpts t.id with
+    | some r => exact ⟨rfl, hm, hc, hd⟩
+    | none =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨by rw [hl], hm.commit t _, ?_, (hd.append_delta _ t).append_receipt _⟩
+      apply KVRep.curRep
+      show KVRep (applyTxn m.cur t) (materialize (a.log ++ [t]))
+      rw [materialize_append]
+      exact hc.kvRep.applyTxn t
 
 theorem readAt_step (s : Nat) (k : Key) (h : Live d m a) : StepOK d m a (.readAt s k) := by
-  sorry
+  have hm := h.1
+  have hav : m.available s = a.available s := by
+    unfold Mem.available Abs.available
+    rw [hm.2.2.2.1, hm.1, hm.len_eq]
+  have ha : (a.step (.readAt s k)).2 = a := by
+    simp only [Abs.step]
+    split <;> rfl
+  refine ⟨?_, ?_⟩
+  · show m.readAt s k = (a.step (.readAt s k)).1
+    unfold Mem.readAt
+    rw [hav]
+    by_cases hs : a.available s = true
+    · simp only [Abs.step, hs, ↓reduceIte]
+      have hs' : s ∈ a.pins ∨ (a.horizon ≤ s ∧ s ≤ a.log.length) := by
+        simpa [Abs.available] using hs
+      exact congrArg Resp.value ((hm.stateAt_rep hs').2 k)
+    · simp only [Abs.step, hs, Bool.false_eq_true, ↓reduceIte]
+  · show Live d m (a.step (.readAt s k)).2
+    rw [ha]
+    exact h
 
 theorem snapshot_step (h : Live d m a) : StepOK d m a .snapshot := by
-  sorry
+  obtain ⟨hm, hc, hd⟩ := h
+  have hl := hm.len_eq
+  have hcond : a.pins.contains a.log.length = m.pins.contains m.len := by
+    rw [hm.2.2.2.1, hl]
+  show m.snapshot.1 = (a.step .snapshot).1 ∧
+    Live (d.applyAll m.snapshot.2.1) m.snapshot.2.2 (a.step .snapshot).2
+  unfold Mem.snapshot
+  simp only [Abs.step, hcond]
+  rw [← hl]
+  cases hp : m.pins.contains m.len
+  · exact ⟨rfl, (hm.add_image (admissible_cur hm hc)).add_pin (hasImage_append_self _ _ _), hc,
+      (hd.append_image _ _).append_pin _⟩
+  · exact ⟨rfl, hm, hc, hd⟩
 
 theorem checkpoint_step (h : Live d m a) : StepOK d m a .checkpoint := by
-  sorry
+  obtain ⟨hm, hc, hd⟩ := h
+  show m.checkpoint.1 = Resp.ok ∧ Live (d.applyAll m.checkpoint.2.1) m.checkpoint.2.2 a
+  unfold Mem.checkpoint
+  cases hi : hasImage m.imgs m.len
+  · exact ⟨rfl, hm.add_image (admissible_cur hm hc), hc, hd.append_image _ _⟩
+  · exact ⟨rfl, hm, hc, hd⟩
 
 theorem compact_step (c : Nat) (h : Live d m a) : StepOK d m a (.compact c) := by
   sorry
 
 /-! ### Crash cuts of the operations that write -/
 
+/-- An operation that writes nothing: any crash during it leaves the live disk. -/
+theorem cut_of_no_writes {o : Op} (hw : (m.step o).2.1 = []) (k : Nat) (b : Bool)
+    (h : Live d m a) : CutOK d m a o k b :=
+  ⟨false, by rw [hw, disk_crash_nil]; exact live_down h⟩
+
 theorem commit_cut (t : Txn) (k : Nat) (b : Bool) (h : Live d m a) :
     CutOK d m a (.commit t) k b := by
-  sorry
+  have hs := commit_step t h
+  have n02 : (0 : FileId) ≠ 2 := by decide
+  have n03 : (0 : FileId) ≠ 3 := by decide
+  have n32 : (3 : FileId) ≠ 2 := by decide
+  have hb2 : Slot.bad ∉ d 2 := by rw [h.2.2.2.2.1]; exact bad_not_mem_map_ok _
+  have hb3 : Slot.bad ∉ d.apply (.append 2 (.txn (m.len + 1) t)) 3 := by
+    rw [disk_apply_append_ne _ _ n32]; exact h.2.2.2.2.2.1
+  cases hv : t.valid
+  · exact cut_of_no_writes (by simp [Mem.step, Mem.commit, hv]) k b h
+  · cases hr : findReceipt m.rcpts t.id with
+    | some r => exact cut_of_no_writes (by simp [Mem.step, Mem.commit, hv, hr]) k b h
+    | none =>
+      have hw : (m.step (.commit t)).2.1 =
+          [.append 2 (.txn (m.len + 1) t), .append 3 (.receipt ⟨m.len + 1, t.id, digest t⟩)] := by
+        simp [Mem.step, Mem.commit, hv, hr]
+      have ha : (a.step (.commit t)).2 = { a with log := a.log ++ [t] } := by
+        simp [Abs.step, hv, ← h.1.2.2.1, hr]
+      unfold CutOK
+      rw [hw, ha]
+      match k, b with
+      | 0, false => exact ⟨false, live_down h⟩
+      | 0, true => exact ⟨false, down_tear n02 hb2 (.txn (m.len + 1) t) (live_down h)⟩
+      | 1, false => exact ⟨true, down_commit_delta h t⟩
+      | 1, true =>
+        exact ⟨true,
+          down_tear n03 hb3 (.receipt ⟨m.len + 1, t.id, digest t⟩) (down_commit_delta h t)⟩
+      | n + 2, _ =>
+        refine ⟨true, ?_⟩
+        rw [disk_crash_two_full]
+        have := live_down hs.2
+        rw [hw, ha] at this
+        exact this
 
 theorem snapshot_cut (k : Nat) (b : Bool) (h : Live d m a) : CutOK d m a .snapshot k b := by
-  sorry
+  have hs := snapshot_step h
+  obtain ⟨hm, hc, hd⟩ := h
+  have n01 : (0 : FileId) ≠ 1 := by decide
+  have n03 : (0 : FileId) ≠ 3 := by decide
+  have n31 : (3 : FileId) ≠ 1 := by decide
+  have hb1 : Slot.bad ∉ d 1 := by rw [hd.2.1]; exact bad_not_mem_map_ok _
+  have hb3 : Slot.bad ∉ d.apply (.append 1 (.image m.len m.cur)) 3 := by
+    rw [disk_apply_append_ne _ _ n31]; exact hd.2.2.2.1
+  have hck : Live (d.apply (.append 1 (.image m.len m.cur)))
+      { m with imgs := m.imgs ++ [(m.len, m.cur)] } a :=
+    ⟨hm.add_image (admissible_cur hm hc), hc, hd.append_image _ _⟩
+  cases hp : m.pins.contains m.len
+  · have hw : (m.step .snapshot).2.1 =
+        [.append 1 (.image m.len m.cur), .append 3 (.pin m.len)] := by
+      simp only [Mem.step, Mem.snapshot, hp, Bool.false_eq_true, ↓reduceIte]
+    unfold CutOK
+    rw [hw]
+    match k, b with
+    | 0, false => exact ⟨false, live_down ⟨hm, hc, hd⟩⟩
+    | 0, true => exact ⟨false, down_tear n01 hb1 (.image m.len m.cur) (live_down ⟨hm, hc, hd⟩)⟩
+    | 1, false => exact ⟨false, live_down hck⟩
+    | 1, true => exact ⟨false, down_tear n03 hb3 (.pin m.len) (live_down hck)⟩
+    | n + 2, _ =>
+      refine ⟨true, ?_⟩
+      rw [disk_crash_two_full]
+      have := live_down hs.2
+      rw [hw] at this
+      exact this
+  · exact cut_of_no_writes (by simp only [Mem.step, Mem.snapshot, hp, ↓reduceIte]) k b
+      ⟨hm, hc, hd⟩
 
 theorem checkpoint_cut (k : Nat) (b : Bool) (h : Live d m a) : CutOK d m a .checkpoint k b := by
-  sorry
+  have hs := checkpoint_step h
+  have n01 : (0 : FileId) ≠ 1 := by decide
+  have hb1 : Slot.bad ∉ d 1 := by rw [h.2.2.2.1]; exact bad_not_mem_map_ok _
+  cases hi : hasImage m.imgs m.len
+  · have hw : (m.step .checkpoint).2.1 = [.append 1 (.image m.len m.cur)] := by
+      simp [Mem.step, Mem.checkpoint, hi]
+    unfold CutOK
+    rw [hw]
+    match k, b with
+    | 0, false => exact ⟨false, live_down h⟩
+    | 0, true => exact ⟨false, down_tear n01 hb1 (.image m.len m.cur) (live_down h)⟩
+    | n + 1, _ =>
+      refine ⟨true, ?_⟩
+      rw [disk_crash_one_full]
+      have := live_down hs.2
+      rw [hw] at this
+      exact this
+  · exact cut_of_no_writes (by simp [Mem.step, Mem.checkpoint, hi]) k b h
 
 theorem compact_cut (c k : Nat) (b : Bool) (h : Live d m a) : CutOK d m a (.compact c) k b := by
   sorry
