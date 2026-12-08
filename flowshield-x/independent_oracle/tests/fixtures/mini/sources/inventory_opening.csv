@@ -1,0 +1,5 @@
+warehouse_id,sku,on_hand_units
+W1,SKU-001,100
+W1,SKU-002,50
+W2,SKU-001,0
+W2,SKU-002,7

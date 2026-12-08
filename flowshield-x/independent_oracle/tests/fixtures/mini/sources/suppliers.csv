@@ -1,0 +1,3 @@
+supplier_id,supplier_name,portal_enabled
+S1,Supplier One,true
+S2,Supplier Two,false

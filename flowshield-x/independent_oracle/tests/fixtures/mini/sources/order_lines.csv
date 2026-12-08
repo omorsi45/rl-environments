@@ -1,0 +1,4 @@
+order_id,line_no,sku,quantity,unit_price_cents,discount_cents
+O000001,1,SKU-001,2,1000,100
+O000001,2,SKU-002,1,500,0
+O000002,1,SKU-001,1,1000,0
