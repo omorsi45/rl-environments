@@ -121,3 +121,69 @@ def test_two_builds_are_identical(tmp_path, l6):
     assert names and len(names) == 14
     for name in names:
         assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes(), name
+
+
+# ---------------------------------------------------------------- predicate caveats (review finding 9)
+
+
+class _Delivery:
+    def __init__(self, job_id, job_type, policy_version=2, suppressed_keys=(), window_id="W05",
+                 recipient_id="supplier:S1"):
+        self.job_id, self.job_type, self.policy_version = job_id, job_type, policy_version
+        self.suppressed_keys = frozenset(suppressed_keys)
+        self.window_id, self.recipient_id = window_id, recipient_id
+        self.pid = f"{recipient_id}.supplier_demand.{window_id}.job{job_id}"
+        self.delivered_day = int(job_id.split(".")[0])
+
+
+class _StubRun:
+    def __init__(self, by_day=None, table=()):
+        self.by_day = by_day or {}
+        self._table = list(table)
+
+    def supplier_table(self, day, supplier_id, window_id):
+        return self._table
+
+
+class _StubL6:
+    def __init__(self, faults):
+        self.schedule = {"faults": faults}
+        self.triggers = {}
+
+
+def test_the_day35_fault_job_is_chosen_by_job_id_seq_not_by_oracle_delivery_order():
+    from authoring.scenario_builder.predicates import stack_fault_in_revise_day35
+
+    revise, publish = _Delivery("35.0", "revise"), _Delivery("35.1", "publish")
+    fault = [{"checkpoint": "publication.delivered", "n": 1, "run_day": 35}]
+    # the oracle lists the publish job first, but job 35.0 (the revise job) runs first
+    run = _StubRun(by_day={35: [publish, revise]})
+    assert stack_fault_in_revise_day35(run, _StubL6(fault))[0] is True
+    # and the other way round: n=2 reaches the publish job 35.1, which is no revise job
+    second = [{"checkpoint": "publication.delivered", "n": 2, "run_day": 35}]
+    assert stack_fault_in_revise_day35(run, _StubL6(second))[0] is False
+
+
+def test_job_seq_is_compared_as_a_number_not_as_text():
+    from authoring.scenario_builder.predicates import stack_fault_in_revise_day35
+
+    jobs = [_Delivery(f"35.{i}", "publish") for i in range(10, 0, -1)] + [_Delivery("35.0", "revise")]
+    fault = [{"checkpoint": "publication.rendered", "n": 1, "run_day": 35}]
+    assert stack_fault_in_revise_day35(_StubRun(by_day={35: jobs}), _StubL6(fault))[0] is True
+
+
+def _row(sku, region, contributors):
+    return {"sku": sku, "region": region, "contributors": contributors}
+
+
+def test_a_key_withheld_by_the_revisions_own_complementary_step_is_not_sticky_only():
+    from authoring.scenario_builder.predicates import _sticky_only
+
+    # k = 5 under v2: (A, r1) has 2 contributors (primary), (A, r2) has 5 and is the lowest candidate, so
+    # this revision's own complementary step withholds it. (A, r3) has 9 and is withheld only because
+    # revision 1 suppressed it: that one is the sticky-only key.
+    table = [_row("A", "r1", 2), _row("A", "r2", 5), _row("A", "r3", 9), _row("A", "ALL", 16)]
+    prior = _Delivery("28.0", "publish", 1, {("A", "r1"), ("A", "r2"), ("A", "r3")})
+    now = _Delivery("35.0", "revise", 2, {("A", "r1"), ("A", "r2"), ("A", "r3")})
+    assert _sticky_only(_StubRun(table=table), now, prior) == [("A", "r3")]
+    assert _sticky_only(_StubRun(table=table), now, prior, ("A", "r2")) == []

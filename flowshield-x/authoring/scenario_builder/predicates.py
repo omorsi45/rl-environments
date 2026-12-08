@@ -22,7 +22,7 @@ from independent_oracle.lifecycle_checker import (
 )
 from independent_oracle.model import EffectiveState
 from independent_oracle.publication_history import deliveries
-from independent_oracle.publication_model import K_PARTNER, K_SUPPLIER
+from independent_oracle.publication_model import K_PARTNER, K_SUPPLIER, _suppress_supplier
 
 ALL = "ALL"
 JOB_CHECKPOINTS = ("publication.rendered", "publication.staged", "publication.export_written",
@@ -216,12 +216,13 @@ def t_complementary_partner(run: Run, l6):
 
 
 def _sticky_only(run: Run, d, prior, only=None):
-    """Keys the prior revision suppressed that this revision's own primary rule would release."""
+    """Keys the prior revision suppressed that this revision withholds ONLY through stickiness: not by
+    its own primary rule and not by its own complementary step (a complementary row is a fresh
+    withholding of this revision, not a carried one)."""
     table = run.supplier_table(d.delivered_day, d.recipient_id.split(":", 1)[1], d.window_id)
-    k = K_SUPPLIER[d.policy_version]
-    contributors = {(r["sku"], r["region"]): r["contributors"] for r in table}
+    own = _suppress_supplier(table, K_SUPPLIER[d.policy_version])
     return sorted(key for key in prior.suppressed_keys & d.suppressed_keys
-                  if contributors.get(key, 0) >= k and (only is None or key == only))
+                  if key not in own and (only is None or key == only))
 
 
 def t_sticky_adds_rows(run: Run, l6):
@@ -436,7 +437,9 @@ def stack_erasure_rev_month(run: Run, l6):
 
 def stack_fault_in_revise_day35(run: Run, l6):
     out = []
-    today = run.by_day.get(35, [])
+    # the job a fault hits is the n-th job RUN that day: jobs run in job_id order (<genday>.<seq>),
+    # not in the order the oracle happens to list the deliveries
+    today = sorted(run.by_day.get(35, []), key=lambda d: int(d.job_id.split(".", 1)[1]))
     for f in l6.schedule["faults"]:
         if f["run_day"] == 35 and f["checkpoint"] in JOB_CHECKPOINTS and f["n"] <= len(today):
             hit = today[f["n"] - 1]
