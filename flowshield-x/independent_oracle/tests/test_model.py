@@ -139,8 +139,10 @@ def test_return_on_cancelled_order_is_rejected():
                   warehouse_id="W1", quantity=1),
         ],
     )
-    with pytest.raises(EventError):
+    # a clear rejection (data-catalog.md section 4 precondition), not a silent ignore
+    with pytest.raises(EventError, match="return R1 on already-cancelled order O000001"):
         state_at(fx, 11)
+    assert state_at(fx, 10).returns == []
 
 
 # ---------------------------------------------------------------- inventory

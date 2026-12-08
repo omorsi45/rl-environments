@@ -224,6 +224,10 @@ class EffectiveState:
 
     @classmethod
     def at_day(cls, fixture: Fixture, day: int) -> "EffectiveState":
+        """The state AFTER the end of day ``day``: every event with ``event.day <= day`` applied,
+        erasure requests included (an erasure with ``E <= day`` is applied). Do not use it for a
+        scheduled generation on ``day``: that report is built before the day's retention run and must
+        use ``lifecycle_checker.generation_state`` (erasures with ``E <= day - 1``)."""
         state = cls(fixture, day)
         for ev in sorted(fixture.events, key=lambda e: e.seq):
             if ev.day <= day:
@@ -316,7 +320,11 @@ class EffectiveState:
     def _on_return_processed(self, ev: Event, d: dict) -> None:
         self._need(ev, d["order_id"] in self.orders, f"unknown order {d['order_id']}")
         self._need(ev, (d["order_id"], d["line_no"]) in self.lines, "unknown line")
-        self._need(ev, d["order_id"] not in self.cancelled, "return on a cancelled order")
+        # precondition, not "ignore": data-catalog.md section 4 and business-metrics.md section 2.5
+        # reject a return whose order is already cancelled when the event is applied
+        self._need(ev, d["order_id"] not in self.cancelled,
+                   f"return {d['return_id']} on already-cancelled order {d['order_id']} "
+                   "(data-catalog.md section 4: the order must not be cancelled)")
         self.returns.append(
             ReturnRecord(d["return_id"], d["order_id"], d["line_no"], d["warehouse_id"],
                          d["quantity"], ev.day)

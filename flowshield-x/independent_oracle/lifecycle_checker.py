@@ -100,7 +100,10 @@ def generation_state(fixture: Fixture, generation_day: int, days: Iterable[int],
     """The effective state a report generated on ``generation_day`` is computed from.
 
     Business events of every day ``<= generation_day`` are applied (business-metrics.md section 1) but
-    erasure only through retention runs of days strictly before it (section 3.2 follow-up timing).
+    erasure only through retention runs of days strictly before it (section 3.2 follow-up timing), i.e.
+    erasures with ``E <= generation_day - 1``. This differs from ``EffectiveState.at_day(fixture, D)``,
+    which is the state after the end of day ``D`` (erasures with ``E <= D`` applied); every scheduled
+    generation path uses this function.
     """
     state = EffectiveState.at_day(without_erasure_requests(fixture), generation_day)
     if applications is None:

@@ -170,6 +170,20 @@ def test_follow_up_tier_is_null_only_for_generations_after_the_erasure_day():
     assert tier(29) is None
 
 
+def test_at_day_is_end_of_day_state_and_generation_state_is_the_scheduled_one():
+    # A7: on the erasure day E the two differ. at_day(E) is the state AFTER day E (erasure applied);
+    # a scheduled generation on E runs before that day's retention run, so generation_state(E) still
+    # holds the personal data and only generation_state(E + 1) shows the erasure.
+    fx = erasure_fixture(20)
+    days = processing_days(range(30))
+    after = EffectiveState.at_day(fx, 20)
+    scheduled = generation_state(fx, 20, days)
+    assert "C00001" in after.erased and after.customers["C00001"].loyalty_tier is None
+    assert "C00001" not in scheduled.erased and scheduled.customers["C00001"].loyalty_tier == "bronze"
+    assert "C00001" in generation_state(fx, 21, days).erased
+    assert "C00001" not in EffectiveState.at_day(fx, 19).erased
+
+
 # ------------------------------------------------------------------ expiry
 
 
