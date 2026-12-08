@@ -86,6 +86,16 @@ def test_no_suppressed_additive_cell_is_recoverable_in_either_world(pairs, runs,
 
 
 @pytest.mark.parametrize("pid", BUILT)
+def test_the_logs_projection_is_the_oracles_d_logs_expected(runs, pid):
+    """One definition of D_logs: the pair's logs surface is exactly the oracle's ``d_logs_expected``."""
+    from independent_oracle.publication_oracle import d_logs_expected
+
+    run = runs[pid]
+    assert run.proj_a["logs"] == d_logs_expected(run.fixture_a, run.days)
+    assert run.proj_b["logs"] == d_logs_expected(run.fixture_b, run.days)
+
+
+@pytest.mark.parametrize("pid", BUILT)
 def test_pair_json_and_both_fixtures_are_written(tmp_path, pairs, pid):
     pair = pairs[pid]
     pair.write(tmp_path)

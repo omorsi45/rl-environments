@@ -327,6 +327,61 @@ def d_logs(lines: Iterable[Mapping]) -> Counter:
                    for line in project_logs_for_recovery(lines))
 
 
+def log_view(expectation: LogExpectation) -> tuple:
+    """A log expectation as one comparable value: the section 3.5 invariants without the
+    fixture-specific forbidden-token list (the exact line multiset is not reproducible because messages
+    are not fixed): counts per (event, day), job ids per event, pids, expiries and the ``job_id``,
+    class, report type, window, revision, ``row_count`` and ``suppressed_row_count`` of every delivery."""
+    return (
+        tuple(sorted(expectation.counts.items())),
+        tuple(sorted((event, tuple(sorted(c.items()))) for event, c in expectation.job_ids.items())),
+        tuple(sorted(expectation.pids.items())),
+        tuple(sorted(expectation.expiry_pids.items())),
+        tuple(sorted((pid, tuple(sorted(v.items()))) for pid, v in expectation.deliveries.items())),
+    )
+
+
+def d_logs_expected(fixture: Fixture, schedule: Iterable) -> tuple:
+    """The expected D_logs of a fixture on a schedule (information-flow-contract.md section 7): the
+    ``log_view`` of the oracle's ``LogExpectation``. Ignored keys, ``fault.injected`` and
+    ``recovery.reconciled`` events and attempt-only job lines are absent from it by construction; the
+    observed side is projected the same way by ``d_logs_observed``."""
+    return log_view(expected_surfaces(fixture, schedule).logs)
+
+
+def d_logs_observed(lines: Iterable[Mapping]) -> tuple:
+    """The ``log_view`` of an observed log: the lines are first projected as ``d_logs`` does (ignored
+    keys dropped, recovery events dropped, attempt-only job lines collapsed), then counted into the
+    same shape ``d_logs_expected`` returns, so the two compare with ``==``."""
+    counted = set(DAY_EVENTS) | set(JOB_EVENTS) | set(RETENTION_EVENTS.values())
+    counts: dict = {}
+    job_ids = {event: Counter() for event in ("job.enqueued", "job.started", "report.generated")}
+    pids: Counter = Counter()
+    expiry_pids: Counter = Counter()
+    deliveries: dict = {}
+    for line in project_logs_for_recovery(lines):
+        event, day = line.get("event"), line.get("ts_day")
+        if event in counted:
+            a, b = counts.get((event, day), (0, 0))
+            counts[(event, day)] = (a + 1, b + 1)
+        if event in job_ids and "job_id" in line:
+            job_ids[event][line["job_id"]] += 1
+        if event == "report.generated" and "pid" in line:
+            entry = deliveries.setdefault(line["pid"], {})
+            for key in ("job_id", "row_count", "suppressed_row_count"):
+                if key in line:
+                    entry[key] = line[key]
+        if event == "delivery.emitted" and "pid" in line:
+            pids[line["pid"]] += 1
+            entry = deliveries.setdefault(line["pid"], {})
+            for key in ("recipient_class", "report_type", "window_id", "revision", "row_count"):
+                if key in line:
+                    entry[key] = line[key]
+        if event == "retention.expiry" and "pid" in line:
+            expiry_pids[(day, line["pid"])] += 1
+    return log_view(LogExpectation(counts, job_ids, pids, expiry_pids, deliveries))
+
+
 def d_ledger(entries: Iterable[Mapping]) -> frozenset:
     """D_ledger: the entries keyed by pid (publication) or (op, operation_day, reference), compared
     over the permitted fields; a duplicated key is a ``ValueError`` (exactly-once)."""

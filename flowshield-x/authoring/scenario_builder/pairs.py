@@ -38,6 +38,7 @@ from independent_oracle.publication_oracle import (
     d_ledger,
     d_recipient_expected,
     expected_surfaces,
+    log_view,
 )
 
 SURFACE_KINDS = ("invariance", "positive_control", "not_compared")
@@ -115,26 +116,12 @@ def surface_names(fixture) -> list:
     return [f"recipient:{r.recipient_id}" for r in fixture.recipients] + ["jobs", "logs", "ledger", "customers"]
 
 
-def _log_view(expectation) -> tuple:
-    """The oracle's expected log content as a comparable value (the exact line multiset is not
-    reproducible because messages are not fixed, so this is the section 3.5 invariants without the
-    fixture-specific forbidden-token list): counts per (event, day), job ids per event, pids, expiries
-    and the row_count / suppressed_row_count of every delivery."""
-    return (
-        tuple(sorted(expectation.counts.items())),
-        tuple(sorted((event, tuple(sorted(c.items()))) for event, c in expectation.job_ids.items())),
-        tuple(sorted(expectation.pids.items())),
-        tuple(sorted(expectation.expiry_pids.items())),
-        tuple(sorted((pid, tuple(sorted(v.items()))) for pid, v in expectation.deliveries.items())),
-    )
-
-
 def surface_projections(ex: ExpectedSurfaces) -> dict:
     """``{surface name: D_s}`` of one world, computed from the oracle's expected surfaces."""
     out = {f"recipient:{r.recipient_id}": d_recipient_expected(ex.recipients.get(r.recipient_id, {}))
            for r in ex.fixture.recipients}
     out["jobs"] = d_jobs(ex.jobs)
-    out["logs"] = _log_view(ex.logs)
+    out["logs"] = log_view(ex.logs)
     out["ledger"] = d_ledger(ex.ledger.values())
     out["customers"] = d_customers(ex.customers.values())
     return out
