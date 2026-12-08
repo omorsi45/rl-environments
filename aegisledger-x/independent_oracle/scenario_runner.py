@@ -11,6 +11,11 @@ A scenario is a list of process specs:
 Event mapping (section 7.4): a clean `run` feeds `op` events then a restart; a `run` that crashes
 at parsed op I feeds `op` events for the ops before I, then a `crash` event for op I; a `recover`
 is the event `crash (read 0)`.
+
+`run_scenario(..., resume=trace)` continues a scenario from the state a previous call left
+behind: the caller puts a copy of that call's `data` directory under `work`, and passes the
+earlier `Trace`; the earlier trace is not changed (its checker candidates and records are
+forked), and process numbers continue after the earlier ones.
 """
 
 import json
@@ -43,6 +48,13 @@ class Trace:
     exit_codes: list = field(default_factory=list)  # per process
     checker: Checker = field(default_factory=Checker)
     failures: list = field(default_factory=list)  # empty means the scenario passed
+
+    def fork(self):
+        """An independent copy: the checker candidates are immutable, so they are shared."""
+        checker = Checker()
+        checker.candidates = self.checker.candidates
+        return Trace([list(r) for r in self.responses], list(self.exit_codes), checker,
+                     list(self.failures))
 
 
 def entry_weight(slot_line):
@@ -93,6 +105,14 @@ def _inspect(binary, data):
             or any(not isinstance(f, list) or any(not isinstance(x, str) for x in f) for f in files)):
         raise _Fail(f"inspect printed an unexpected disk shape: {result.stdout!r}")
     return files
+
+
+def inspect_disk(binary, data):
+    """The disk of `data` as a tuple of four tuples of slot lines; raises TraceError on failure."""
+    try:
+        return tuple(tuple(f) for f in _inspect(Path(binary), Path(data)))
+    except _Fail as exc:
+        raise TraceError(str(exc)) from exc
 
 
 def _parse_lines(text):
@@ -149,21 +169,84 @@ def _bound_problem(before, after, n_pairs):
 # ----------------------------------------------------------------------------- scenario execution
 
 
-def run_scenario(binary, scenario, work, *, check_each_op=False, check_commit_bound=False):
+def _is_count(value):
+    """A non-negative integer that is not a bool."""
+    return type(value) is int and value >= 0
+
+
+def _validate(scenario):
+    """The first problem with the shape of `scenario`, or None."""
+    if not isinstance(scenario, (list, tuple)):
+        return "the scenario is not a list of process specs"
+    for p, spec in enumerate(scenario):
+        where = f"process {p}"
+        if not isinstance(spec, dict):
+            return f"{where} is not a dict"
+        if "recover" in spec:
+            if set(spec) != {"recover"}:
+                return f"{where} mixes `recover` with other keys {sorted(set(spec) - {'recover'})}"
+            rec = spec["recover"]
+            if not isinstance(rec, dict) or set(rec) != {"k", "torn"}:
+                return f"{where}: `recover` needs exactly the keys k and torn"
+            if rec["k"] is not None and not _is_count(rec["k"]):
+                return f"{where}: recover k must be a non-negative integer or None"
+            if type(rec["torn"]) is not bool:
+                return f"{where}: recover torn must be a bool"
+            if rec["torn"] and rec["k"] is None:
+                return f"{where}: torn recover needs k"
+            continue
+        unknown = set(spec) - {"ops", "crash"}
+        if unknown:
+            return f"{where} has unknown keys {sorted(map(str, unknown))}"
+        ops = spec.get("ops")
+        if not isinstance(ops, (list, tuple)) or any(not isinstance(line, str) for line in ops):
+            return f"{where}: `ops` must be a list of strings"
+        crash = spec.get("crash")
+        if crash is None:
+            continue
+        if not isinstance(crash, dict) or set(crash) != {"op", "k", "torn"}:
+            return f"{where}: `crash` needs exactly the keys op, k and torn"
+        if not _is_count(crash["op"]) or not _is_count(crash["k"]):
+            return f"{where}: crash op and k must be non-negative integers"
+        if type(crash["torn"]) is not bool:
+            return f"{where}: crash torn must be a bool"
+    return None
+
+
+def run_scenario(binary, scenario, work, *, check_each_op=False, check_commit_bound=False,
+                 resume=None):
     """Run `scenario` with `binary` in `work`; never raises. See the module docstring."""
-    trace = Trace()
-    binary = Path(binary)
-    work = Path(work)
+    problem = _validate(scenario)
+    if problem is not None:
+        trace = resume.fork() if resume is not None else Trace()
+        trace.failures.append(f"invalid scenario spec: {problem}")
+        return trace
     try:
-        data = work / "data"
-        if data.exists():
-            shutil.rmtree(data)
-        data.mkdir(parents=True)
+        return _run_scenario(Path(binary), scenario, Path(work), check_each_op, check_commit_bound,
+                             resume)
+    except Exception as exc:  # last resort: a verifier-side bug is reported, never raised
+        trace = resume.fork() if resume is not None else Trace()
+        trace.failures.append(f"infrastructure: unexpected {type(exc).__name__}: {exc}")
+        return trace
+
+
+def _run_scenario(binary, scenario, work, check_each_op, check_commit_bound, resume):
+    trace = resume.fork() if resume is not None else Trace()
+    first = len(trace.exit_codes)
+    data = work / "data"
+    try:
+        if resume is None:
+            if data.exists():
+                shutil.rmtree(data)
+            data.mkdir(parents=True)
+        elif not data.is_dir():
+            raise OSError(f"{data} does not exist")
     except OSError as exc:
         trace.failures.append(f"infrastructure: cannot prepare {work}: {exc}")
         return trace
 
-    for p, spec in enumerate(scenario):
+    for offset, spec in enumerate(scenario):
+        p = first + offset
         try:
             if "recover" in spec:
                 _recover(binary, data, spec["recover"], p, trace)
@@ -182,9 +265,7 @@ def run_scenario(binary, scenario, work, *, check_each_op=False, check_commit_bo
 
 
 def _recover(binary, data, spec, p, trace):
-    k, torn = spec.get("k"), spec.get("torn", False)
-    if torn and k is None:
-        raise _Fail("invalid scenario spec: torn recover needs k")
+    k, torn = spec["k"], spec["torn"]
     command = [binary, "recover", "--data", data]
     if k is not None:
         command += ["--crash-k", str(k)] + (["--torn"] if torn else [])
@@ -221,7 +302,7 @@ def _feed(checker, line, observed, p, i):
 
 
 def _run_process(binary, data, work, spec, p, trace, check_each_op, check_commit_bound):
-    ops = list(spec.get("ops", []))
+    ops = list(spec["ops"])
     crash = spec.get("crash")
     parsed_ops = [parse_op(line) for line in ops if line.strip(_BLANK) != ""]
     n = sum(op is not None for op in parsed_ops)
@@ -231,10 +312,13 @@ def _run_process(binary, data, work, spec, p, trace, check_each_op, check_commit
     command = [binary, "run", "--data", data]
     if crash is not None:
         command += ["--crash-op", str(crash["op"]), "--crash-k", str(crash["k"])]
-        if crash.get("torn"):
+        if crash["torn"]:
             command.append("--torn")
     need_pre = (check_each_op or check_commit_bound) and n > 0
-    scratch = Path(tempfile.mkdtemp(prefix=".scratch-", dir=work))
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix=".scratch-", dir=work))
+    except OSError as exc:
+        raise _Fail(f"infrastructure: process {p}: cannot create a scratch directory in {work}: {exc}") from exc
     try:
         pre = scratch / "pre"
         if need_pre:
@@ -290,7 +374,7 @@ def _run_process(binary, data, work, spec, p, trace, check_each_op, check_commit
                 files = snap(i + 1)
                 if not trace.checker.faithful(files):
                     raise _Fail(f"process {p} op {i}: disk not faithful after the op: {files!r}")
-            if check_commit_bound and i >= 1 and "committed" in observed:
+            if check_commit_bound and i >= 1 and op[0] == "commit":
                 _check_commit_bound(binary, pre, ops, p, i, op, snap)
             i += 1
         if position != len(responses):
@@ -307,7 +391,8 @@ def _run_process(binary, data, work, spec, p, trace, check_each_op, check_commit
 
 
 def _check_commit_bound(binary, pre, ops, p, i, op, snap):
-    """Section 9 for an acknowledged commit that is not the first op of its process."""
+    """Section 9 for a commit (whatever its answer) that is not the first op of its process: its
+    own writes are appends only and weigh at most `|writes| + 3`."""
     n_pairs = len(op[2])
     problem = _bound_problem(snap(i), snap(i + 1), n_pairs)
     if problem is not None:

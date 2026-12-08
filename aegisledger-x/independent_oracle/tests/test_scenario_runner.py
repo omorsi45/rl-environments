@@ -208,3 +208,142 @@ def test_commit_bound_check_runs_on_later_commits_only(engine_a_bin, tmp_path, m
     assert seen == [2]  # the first op of the process carries recovery writes and is skipped
     assert "process 0 op 1" in trace.failures[0]
     assert "commit write bound" in trace.failures[0]
+
+
+# ----------------------------------------------------------------------------- Task 5 fixes
+
+T3_PREFIX = ["commit 1 0=1", "commit 2 0=2", "compact 2"]
+
+
+def _disk(binary, data):
+    import json
+    out = subprocess.run([str(binary), "inspect", "--data", str(data)], capture_output=True, text=True)
+    return json.loads(out.stdout)["files"]
+
+
+def test_run_scenario_survives_a_failing_scratch_directory(engine_a_bin, tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(scenario_runner.tempfile, "mkdtemp", broken)
+    trace = run_scenario(engine_a_bin, [clean("commit 1 0=1")], tmp_path / "w")
+    assert len(trace.failures) == 1
+    assert trace.failures[0].startswith("infrastructure:")
+    assert "disk full" in trace.failures[0]
+
+
+@pytest.mark.parametrize("scenario", [
+    ["commit 1 0=1"],  # a process that is not a dict
+    [None],
+    "not a list",
+    [{"ops": ["audit"], "crash": {"op": 0, "k": 0}}],  # crash without torn
+    [{"ops": ["audit"], "crash": {"op": 0, "torn": False}}],  # crash without k
+    [{"ops": ["audit"], "crash": {"k": 0, "torn": False}}],  # crash without op
+    [{"ops": ["audit"], "crash": {"op": 0, "k": 0, "torn": False, "extra": 1}}],
+    [{"ops": ["audit"], "crash": {"op": -1, "k": 0, "torn": False}}],
+    [{"ops": ["audit"], "crash": {"op": 0, "k": True, "torn": False}}],
+    [{"ops": ["audit"], "crash": {"op": 0, "k": 0, "torn": 1}}],
+    [{"ops": ["audit"], "crash": 3}],
+    [{"ops": ["audit"], "crash": None, "extra": 1}],  # unknown key
+    [{"crash": None}],  # no ops
+    [{"ops": "audit", "crash": None}],
+    [{"ops": [1], "crash": None}],
+    [{"ops": ["audit"], "recover": {"k": None, "torn": False}}],  # both kinds at once
+    [{"recover": {"k": 0}}],
+    [{"recover": {"torn": False}}],
+    [{"recover": {"k": None, "torn": True}}],
+    [{"recover": {"k": 0, "torn": False, "extra": 1}}],
+    [{"recover": None}],
+    [{"recover": {"k": -1, "torn": False}}],
+])
+def test_invalid_scenario_specs_are_failures_not_exceptions(engine_a_bin, tmp_path, scenario):
+    trace = run_scenario(engine_a_bin, scenario, tmp_path / "w")
+    assert len(trace.failures) == 1
+    assert trace.failures[0].startswith("invalid scenario spec:")
+    assert trace.exit_codes == []  # nothing ran
+
+
+def test_t3_prefix_crash_in_compact_leaves_stale_journal_then_clean_process_passes(engine_a_bin, tmp_path):
+    """A crash between compaction's two replaces leaves entries the new horizon already covers on
+    the disk. Right after a crash the disk need not be faithful (contract section 8): the next
+    clean process boots, cleans up, and every one of its quiescent points is checked."""
+    work = tmp_path / "w"
+    crash = {"ops": T3_PREFIX, "crash": {"op": 2, "k": 1, "torn": False}}
+    follow_up = clean("commit 3 1=3", "commit 4 0=4", "compact 4", "read 0", "audit")
+    only_crash = run_scenario(engine_a_bin, [crash], work)
+    assert only_crash.failures == []
+    files = _disk(engine_a_bin, work / "data")
+    assert "ok horizon 2" in files[0]  # the new base is on the disk
+    assert any(line.startswith("ok txn 1 ") or line.startswith("ok txn 2 ") for line in files[1])  # stale
+    trace = run_scenario(engine_a_bin, [crash, follow_up], tmp_path / "w2", check_each_op=True,
+                         check_commit_bound=True)
+    assert trace.failures == []
+    assert trace.exit_codes == [3, 0]
+
+
+def test_commit_bound_check_covers_rejected_and_duplicate_commits(engine_a_bin, tmp_path, monkeypatch):
+    seen = []
+
+    def spy(before, after, n_pairs):
+        seen.append(n_pairs)
+        return None
+
+    monkeypatch.setattr(scenario_runner, "_bound_problem", spy)
+    ops = ["commit 1 0=1", "commit 1 0=2,1=2", "commit 3 -", "commit 4 0=1,0=2", "commit 5 0=1", "read 0"]
+    trace = run_scenario(engine_a_bin, [clean(*ops)], tmp_path / "w", check_commit_bound=True)
+    assert trace.failures == []
+    # op 0 skipped; duplicate (2 pairs), rejected empty (0), rejected repeated key (2), committed (1)
+    assert seen == [2, 0, 2, 1]
+
+
+def test_commit_bound_violation_on_a_duplicate_is_reported(engine_a_bin, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_runner, "_bound_problem", lambda b, a, n: "forced")
+    trace = run_scenario(engine_a_bin, [clean("commit 1 0=1", "commit 1 0=2")], tmp_path / "w",
+                         check_commit_bound=True)
+    assert len(trace.failures) == 1
+    assert "process 0 op 1" in trace.failures[0]
+    assert "commit write bound" in trace.failures[0]
+
+
+def test_commit_bound_trace_writes_check_covers_a_rejected_commit(engine_a_bin, tmp_path, monkeypatch):
+    calls = []
+    real = scenario_runner.trace_writes
+
+    def spy(binary, data, ops, i):
+        calls.append(i)
+        return real(binary, data, ops, i)
+
+    monkeypatch.setattr(scenario_runner, "trace_writes", spy)
+    trace = run_scenario(engine_a_bin, [clean("commit 1 0=1", "commit 2 -")], tmp_path / "w",
+                         check_commit_bound=True)
+    assert trace.failures == []
+    assert calls == [1]
+
+
+def test_resume_continues_from_a_forked_trace(engine_a_bin, tmp_path):
+    import shutil
+    first = run_scenario(engine_a_bin, [clean("commit 1 0=1")], tmp_path / "a")
+    assert first.failures == []
+    shutil.copytree(tmp_path / "a" / "data", tmp_path / "b" / "data")
+    second = run_scenario(engine_a_bin, [clean("commit 1 0=2", "audit")], tmp_path / "b", resume=first)
+    assert second.failures == []
+    assert second.exit_codes == [0, 0]
+    assert first.exit_codes == [0]  # the original trace is not changed
+    # the resumed checker knew commit 1 was committed: a duplicate was expected and accepted
+    assert "duplicate" in second.responses[1][0]
+
+
+def test_resume_failure_names_the_continued_process_number(engine_a_bin, tmp_path, monkeypatch):
+    import shutil
+    first = run_scenario(engine_a_bin, [clean("commit 1 0=1")], tmp_path / "a")
+    shutil.copytree(tmp_path / "a" / "data", tmp_path / "b" / "data")
+    monkeypatch.setattr(history_checker.Checker, "faithful", lambda self, files: False)
+    second = run_scenario(engine_a_bin, [clean("audit")], tmp_path / "b", resume=first)
+    assert "process 1" in second.failures[0]
+
+
+def test_resume_without_a_data_directory_is_an_infrastructure_failure(engine_a_bin, tmp_path):
+    first = run_scenario(engine_a_bin, [clean("commit 1 0=1")], tmp_path / "a")
+    trace = run_scenario(engine_a_bin, [clean("audit")], tmp_path / "nowhere", resume=first)
+    assert len(trace.failures) == 1
+    assert trace.failures[0].startswith("infrastructure:")
