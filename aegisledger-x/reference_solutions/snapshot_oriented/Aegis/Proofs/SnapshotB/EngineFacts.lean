@@ -1,10 +1,10 @@
-import Aegis.Proofs.SnapshotB.OpsLemmas
+import Aegis.Proofs.SnapshotB.CompactLemmas
 
-/-! ENGINE FACTS OF ENGINE B: THE ONLY FILE WITH `sorry` (task B2). Task B3 proves these: part
-B3a proved the recovery side (`recover_live`, `recover_cut`, `live_down`, `live_faithful`) from the
-structural lemmas in `Lemmas`; part B3b proved the plain operations and their crash cuts
-(`commit`, `readAt`, `snapshot`, `checkpoint`) from the lemmas in `OpsLemmas`; compaction follows
-in B3c.
+/-! ENGINE FACTS OF ENGINE B (stated in task B2, proved in task B3). Part B3a proved the recovery
+side (`recover_live`, `recover_cut`, `live_down`, `live_faithful`) from the structural lemmas in
+`Lemmas`; part B3b proved the plain operations and their crash cuts (`commit`, `readAt`,
+`snapshot`, `checkpoint`) from the lemmas in `OpsLemmas`; part B3c proved compaction and its
+crash cuts from the lemmas in `CompactLemmas` (`compact_cut` follows).
 
 Everything else in `Aegis/Proofs/` is proved: `Instance` builds engine B's `Coupling` from these
 facts (and proves the read, audit, no-write crash and commit-bound fields itself), and `Derive`
@@ -203,7 +203,14 @@ theorem checkpoint_step (h : Live d m a) : StepOK d m a .checkpoint := by
   · exact ⟨rfl, hm, hc, hd⟩
 
 theorem compact_step (c : Nat) (h : Live d m a) : StepOK d m a (.compact c) := by
-  sorry
+  unfold StepOK
+  show (m.compact c).1 = _ ∧ Live (d.applyAll (m.compact c).2.1) (m.compact c).2.2 _
+  by_cases hc : a.horizon ≤ c ∧ c ≤ a.log.length
+  · obtain ⟨hc1, hc2⟩ := hc
+    rw [compact_eq h.1 hc1 hc2, abs_compact_eq hc1 hc2, disk_applyAll_append]
+    exact ⟨rfl, compactTail_live (live_withImage h hc1 hc2) (hasImage_withImage m c) hc1 hc2⟩
+  · rw [compact_rejected h.1 hc, abs_compact_rejected hc]
+    exact ⟨rfl, h⟩
 
 /-! ### Crash cuts of the operations that write -/
 
