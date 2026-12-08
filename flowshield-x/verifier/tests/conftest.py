@@ -144,3 +144,45 @@ def l6_faulted(tmp_path_factory, candidate, l6_fixture_dir, l6_schedule_json, l6
     record = _cached_run("l6_faulted", build)
     record.baseline = l6_clean
     return record
+
+
+# ------------------------------------------------------------------ the paired worlds
+
+
+def _run_pairs(candidate, pairs_dir, workdir):
+    from verifier.relational import run_pairs
+
+    return run_pairs(candidate, pairs_dir, workdir, jobs=4)
+
+
+@pytest.fixture(scope="session")
+def pairs_dir(tmp_path_factory):
+    from authoring.scenario_builder.pairs import write_pairs
+
+    directory = tmp_path_factory.mktemp("pairs")
+    write_pairs(directory)
+    return directory
+
+
+@pytest.fixture(scope="session")
+def pair_evidence(tmp_path_factory, candidate, pairs_dir):
+    """Reference A driven on both worlds of every pair: ``{pair id: PairEvidence}``."""
+    evidence = _run_pairs(candidate, pairs_dir, tmp_path_factory.mktemp("pair_runs"))
+    return {e.spec.pair_id: e for e in evidence}
+
+
+@pytest.fixture(scope="session")
+def noop_candidate():
+    from verifier.driver import Candidate
+
+    return Candidate.parse(f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'verifier' / 'trusted' / 'noop_candidate.py'))}",
+                           cwd=ROOT)
+
+
+@pytest.fixture(scope="session")
+def noop_pair_evidence(tmp_path_factory, noop_candidate, pairs_dir):
+    """The no-op stub candidate on the P6 and P7 pairs (enough to prove a constant answer fails)."""
+    from verifier.relational import run_pairs
+
+    return run_pairs(noop_candidate, pairs_dir, tmp_path_factory.mktemp("noop_pair_runs"), jobs=4,
+                     only=("P6", "P7"))
