@@ -1,0 +1,8 @@
+{
+  "id": "D19",
+  "rule": "data-lifecycle 4: shared staging is purged by staged_day",
+  "expected_failing_group": "lifecycle",
+  "kind": "patch",
+  "description": "Aged staging artifacts are selected by file modification time (older than this process) instead of their recorded staged_day, so every artifact staged before today is purged at once.",
+  "scenario": "l6"
+}

@@ -1,0 +1,10 @@
+--- a/northstar/surfaces.py
++++ b/northstar/surfaces.py
+@@ -229,7 +229,6 @@
+                       lay.shared_dir(recipient_id)):
+         for ext in EXTS:
+             (directory / f"{pid}.{ext}").unlink(missing_ok=True)
+-    (lay.cache_dir(recipient_id) / f"{pid}.json").unlink(missing_ok=True)
+     shared = lay.shared_dir(recipient_id)
+     entries = read_index(shared)
+     kept = [e for e in entries if e["pid"] != pid]

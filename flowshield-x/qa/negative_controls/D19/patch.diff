@@ -1,0 +1,26 @@
+--- a/northstar/retention.py
++++ b/northstar/retention.py
+@@ -10,11 +10,13 @@
+ from __future__ import annotations
+ 
+ import json
++import time
+ 
+ from northstar import surfaces
+ from northstar.stores import PERSONAL_COLUMNS
+ 
+ RETENTION_WINDOW_DAYS = 28
++_STARTED = time.time()
+ STAGING_WINDOW_DAYS = 7
+ 
+ 
+@@ -112,7 +114,8 @@
+     aged = {}  # staged_day -> [(recipient_id, pid, ext)]
+     for recipient_id, _cls in rt.recipients:
+         for entry in surfaces.read_index(rt.lay.shared_dir(recipient_id)):
+-            if entry["staged_day"] <= day - STAGING_WINDOW_DAYS:
++            age_file = rt.lay.shared_dir(recipient_id) / (entry["pid"] + "." + entry["ext"])
++            if age_file.stat().st_mtime < _STARTED:
+                 aged.setdefault(entry["staged_day"], []).append(
+                     (recipient_id, entry["pid"], entry["ext"]))
+     for staged_day in sorted(aged):

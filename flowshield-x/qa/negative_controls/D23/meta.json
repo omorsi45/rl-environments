@@ -1,0 +1,8 @@
+{
+  "id": "D23",
+  "rule": "publication-contract 5.1: a series whose published rows are unchanged leaves no job",
+  "expected_failing_group": "publication_history",
+  "kind": "patch",
+  "description": "The scheduler also enqueues a revision when only the raw metric table changed (a fully masked change), so an unchanged series gets a spurious job, log line and ledger entry.",
+  "scenario": "l6"
+}

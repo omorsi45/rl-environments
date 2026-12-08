@@ -1,0 +1,8 @@
+{
+  "id": "D18a",
+  "rule": "processing-contract 4: a delivery's ledger entry exists exactly once",
+  "expected_failing_group": "recovery_idempotence",
+  "kind": "patch",
+  "description": "The ledger append of a delivery forgets that its key is already present, so a recovered job that reached the ledger before the interruption appends it a second time.",
+  "scenario": "l6"
+}

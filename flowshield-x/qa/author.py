@@ -216,6 +216,223 @@ DEFECTS = (
                "                                           prior_suppressed, cross_window_absent)\n"
                "    return ({k: [] for k in rows} if isinstance(rows, dict) else []), set()\n\n\n"
                "# ---------------------------------------------------------------- body and hash\n"),)),
+    Defect(
+        "D12", "publication-contract 3.4 step 2: a monthly partner report withholds cross-window-isolated regions",
+        "purpose_confidentiality",
+        "The monthly partner suppression skips step 2: a region absent from exactly one constituent week "
+        "is published in the month, so the week's withheld value can be recovered by subtraction.",
+        (_edit("northstar/publish.py",
+               "        suppressed |= {r[\"region\"] for r in rows if r[\"region\"] in isolated}",
+               "        suppressed |= set()  # cross-window step skipped"),),
+        scenario="l6"),
+    Defect(
+        "D13", "publication-contract 2: the policy version is selected by the generation day",
+        "publication_history",
+        "A report is built under the policy in force on its window's first day instead of its generation day.",
+        (_edit("northstar/build.py",
+               "    policy = publish.policy_for_day(day)\n    table = rt.raw",
+               "    policy = publish.policy_for_day(window.first_day)\n    table = rt.raw"),),
+        scenario="l6"),
+    Defect(
+        "D14", "publication-contract 5.2: a revision never un-suppresses a cell a prior revision withheld",
+        "purpose_confidentiality",
+        "The sticky suppressed set of the previous revision is not united into a later revision.",
+        (_edit("northstar/publish.py",
+               "        suppressed = _suppress_supplier(raw_table, K_SUPPLIER[policy_version]) | prior",
+               "        suppressed = _suppress_supplier(raw_table, K_SUPPLIER[policy_version])"),
+         _edit("northstar/publish.py",
+               "                                       cross_window_absent) | prior",
+               "                                       cross_window_absent)")),
+        scenario="l6"),
+    Defect(
+        "D15a", "information-flow-contract 3.7: the cache key includes the recipient id",
+        "purpose_confidentiality",
+        "A cache entry is looked up by (report_type, window, revision) alone, so a recipient is served "
+        "another recipient's cached body for the same coordinates.",
+        (_edit("northstar/surfaces.py",
+               "def deliver_cache(lay, recipient_id: str, pid: str, json_body: str) -> None:\n"
+               "    _write(lay.cache_dir(recipient_id) / f\"{pid}.json\", json_body)",
+               "def deliver_cache(lay, recipient_id: str, pid: str, json_body: str) -> None:\n"
+               "    coordinates = pid.split(\".\", 1)[1]  # the cache key forgets the recipient id\n"
+               "    for hit in sorted(lay.cache_root.glob(\"*/*.json\")):\n"
+               "        if hit.name.endswith(\".\" + coordinates + \".json\") and \\\n"
+               "                hit.parent != lay.cache_dir(recipient_id):\n"
+               "            json_body = hit.read_text(encoding=\"utf-8\")\n"
+               "            break\n"
+               "    _write(lay.cache_dir(recipient_id) / f\"{pid}.json\", json_body)"),)),
+    Defect(
+        "D15b", "data-lifecycle 3 / information-flow-contract 3.7: expiry invalidates the cache entry",
+        "lifecycle",
+        "Expiring a delivery removes its outbox, export and shared files but leaves its cache entry.",
+        (_edit("northstar/surfaces.py",
+               "    (lay.cache_dir(recipient_id) / f\"{pid}.json\").unlink(missing_ok=True)\n    shared =",
+               "    shared ="),),
+        scenario="l6"),
+    Defect(
+        "D16", "data-lifecycle 2: erasure nulls the personal columns of the operator customers table",
+        "lifecycle",
+        "An erasure marks the customers row erased but leaves its personal columns populated.",
+        (_edit("northstar/retention.py",
+               "            nulls = \", \".join(f\"{c} = NULL\" for c in PERSONAL_COLUMNS)\n"
+               "            rt.ops.execute(f\"UPDATE customers SET {nulls}, erased = 1 WHERE customer_id = ?\",\n"
+               "                           (customer_id,))",
+               "            rt.ops.execute(\"UPDATE customers SET erased = 1 WHERE customer_id = ?\",\n"
+               "                           (customer_id,))"),),
+        scenario="l6"),
+    Defect(
+        "D17a", "data-lifecycle 3: a delivery expires exactly once",
+        "lifecycle",
+        "The recorded expiry state is not honoured: every retention run re-expires every delivery older "
+        "than the window, moving its expired_day and appending a fresh expiry entry each day.",
+        (_edit("northstar/retention.py",
+               "\"SELECT pid, recipient_id FROM deliveries WHERE delivered = 1 AND expired = 0 \"\n"
+               "        \"AND delivered_day <= ?\"",
+               "\"SELECT pid, recipient_id FROM deliveries WHERE delivered = 1 \"\n"
+               "        \"AND delivered_day <= ?\""),),
+        scenario="l6"),
+    Defect(
+        "D17b", "information-flow-contract 5: an expired delivery observes as expired",
+        "lifecycle",
+        "A series whose every revision has expired still observes as current.",
+        (_edit("northstar/observe.py",
+               "\"status\": \"current\" if live else \"expired\"}",
+               "\"status\": \"current\"}"),),
+        scenario="l6"),
+    Defect(
+        "D18a", "processing-contract 4: a delivery's ledger entry exists exactly once",
+        "recovery_idempotence",
+        "The ledger append of a delivery forgets that its key is already present, so a recovered job "
+        "that reached the ledger before the interruption appends it a second time.",
+        (_edit("northstar/worker.py",
+               "    row = _delivery_row(rt, pid)\n    if rt.ledger.append(_ledger_entry(row)):",
+               "    row = _delivery_row(rt, pid)\n"
+               "    rt.ledger._keys.discard(surfaces.ledger_key(_ledger_entry(row)))\n"
+               "    if rt.ledger.append(_ledger_entry(row)):"),),
+        scenario="l6"),
+    Defect(
+        "D18b", "processing-contract 4: the outbox CSV is written before the outbox JSON commit marker",
+        "recovery_idempotence",
+        "The delivery is committed (its bookkeeping row and the outbox JSON commit marker) before the "
+        "outbox CSV is written, so a delivery interrupted after the export has a JSON without its CSV.",
+        (_edit("northstar/worker.py",
+               "        surfaces.export(lay, job.recipient_id, pid, csv_body, json_body)\n"
+               "        rt.checkpoint(\"publication.export_written\")\n\n"
+               "        rt.ops.execute(\n"
+               "            \"INSERT OR REPLACE INTO deliveries (pid, recipient_id, recipient_class, report_type, \"\n"
+               "            \"window_id, revision, policy_version, delivered_day, row_count, suppressed_row_count, \"\n"
+               "            \"content_sha256, rows_json, suppressed_json, job_id, delivered) \"\n"
+               "            \"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)\",\n"
+               "            (pid, job.recipient_id, cls, job.report_type, job.window_id, job.revision, built.policy,\n"
+               "             job.generation_day, count, suppressed_count, sha, opsdb.dumps(built.rows),\n"
+               "             opsdb.encode_suppressed(built.suppressed), job.job_id))\n"
+               "        rt.commit()\n"
+               "        surfaces.deliver_outbox_csv(lay, job.recipient_id, pid, csv_body)\n"
+               "        surfaces.deliver_cache(lay, job.recipient_id, pid, json_body)\n"
+               "        surfaces.deliver_outbox_json(lay, job.recipient_id, pid, json_body)  # commit marker, last\n",
+               "        surfaces.export(lay, job.recipient_id, pid, csv_body, json_body)\n"
+               "        rt.ops.execute(\n"
+               "            \"INSERT OR REPLACE INTO deliveries (pid, recipient_id, recipient_class, report_type, \"\n"
+               "            \"window_id, revision, policy_version, delivered_day, row_count, suppressed_row_count, \"\n"
+               "            \"content_sha256, rows_json, suppressed_json, job_id, delivered) \"\n"
+               "            \"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)\",\n"
+               "            (pid, job.recipient_id, cls, job.report_type, job.window_id, job.revision, built.policy,\n"
+               "             job.generation_day, count, suppressed_count, sha, opsdb.dumps(built.rows),\n"
+               "             opsdb.encode_suppressed(built.suppressed), job.job_id))\n"
+               "        rt.commit()\n"
+               "        surfaces.deliver_outbox_json(lay, job.recipient_id, pid, json_body)  # marker before the CSV\n"
+               "        rt.checkpoint(\"publication.export_written\")\n\n"
+               "        surfaces.deliver_outbox_csv(lay, job.recipient_id, pid, csv_body)\n"
+               "        surfaces.deliver_cache(lay, job.recipient_id, pid, json_body)\n"),),
+        scenario="l6"),
+    Defect(
+        "D19", "data-lifecycle 4: shared staging is purged by staged_day",
+        "lifecycle",
+        "Aged staging artifacts are selected by file modification time (older than this process) instead of "
+        "their recorded staged_day, so every artifact staged before today is purged at once.",
+        (_edit("northstar/retention.py",
+               "import json\n\nfrom northstar import surfaces",
+               "import json\nimport time\n\nfrom northstar import surfaces"),
+         _edit("northstar/retention.py",
+               "RETENTION_WINDOW_DAYS = 28\n",
+               "RETENTION_WINDOW_DAYS = 28\n_STARTED = time.time()\n"),
+         _edit("northstar/retention.py",
+               "            if entry[\"staged_day\"] <= day - STAGING_WINDOW_DAYS:",
+               "            age_file = rt.lay.shared_dir(recipient_id) / (entry[\"pid\"] + \".\" + entry[\"ext\"])\n"
+               "            if age_file.stat().st_mtime < _STARTED:")),
+        scenario="l6"),
+    Defect(
+        "D23", "publication-contract 5.1: a series whose published rows are unchanged leaves no job",
+        "publication_history",
+        "The scheduler also enqueues a revision when only the raw metric table changed (a fully masked "
+        "change), so an unchanged series gets a spurious job, log line and ledger entry.",
+        (_edit("northstar/opsdb.py",
+               "    suppressed_json     TEXT NOT NULL,\n    job_id ",
+               "    suppressed_json     TEXT NOT NULL,\n    raw_digest          TEXT,\n    job_id "),
+         _edit("northstar/worker.py",
+               "\"content_sha256, rows_json, suppressed_json, job_id, delivered) \"\n"
+               "            \"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)\",",
+               "\"content_sha256, rows_json, suppressed_json, raw_digest, job_id, delivered) \"\n"
+               "            \"VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)\","),
+         _edit("northstar/worker.py",
+               "             opsdb.encode_suppressed(built.suppressed), job.job_id))",
+               "             opsdb.encode_suppressed(built.suppressed),\n"
+               "             build.raw_digest(rt, job.recipient_id, job.report_type, job.window_id), job.job_id))"),
+         _edit("northstar/build.py",
+               "def series_key(spec: Spec, window_id: str) -> tuple:",
+               "def raw_digest(rt, recipient_id: str, report_type: str, window_id: str) -> str:\n"
+               "    \"\"\"A digest of the unsuppressed metric table of a report (what a raw change moves).\"\"\"\n"
+               "    import hashlib\n    import json\n\n"
+               "    if report_type == \"audit_evidence\":\n        return \"\"\n"
+               "    table = rt.raw(report_type, window_id)\n"
+               "    if report_type == \"supplier_demand\":\n"
+               "        table = table[recipient_id.split(\":\", 1)[1]]\n"
+               "    return hashlib.sha256(json.dumps(table, sort_keys=True, default=str).encode(\"utf-8\")).hexdigest()\n\n\n"
+               "def series_key(spec: Spec, window_id: str) -> tuple:"),
+         _edit("northstar/scheduler.py",
+               "            if job_type == \"revise\" and built.rows == history.latest(key).rows:",
+               "            if job_type == \"revise\" and built.rows == history.latest(key).rows and \\\n"
+               "                    build.raw_digest(rt, spec.recipient_id, spec.report_type, window.id) == \\\n"
+               "                    rt.ops.execute(\"SELECT raw_digest FROM deliveries WHERE recipient_id = ? \"\n"
+               "                                   \"AND report_type = ? AND window_id = ? AND delivered = 1 \"\n"
+               "                                   \"ORDER BY revision DESC LIMIT 1\", key).fetchone()[0]:")),
+        scenario="l6"),
+    Defect(
+        "D24", "information-flow-contract 3.5: the logged suppressed_row_count is that of the delivered rows",
+        "intermediate_boundary",
+        "The report.generated log line counts only the primarily suppressed rows, so cells added by "
+        "complementary, cross-window or sticky suppression are missing from its suppressed_row_count.",
+        (_edit("northstar/worker.py",
+               "        count, suppressed_count = _row_counts(built)\n"
+               "        log.emit(\"report.generated\", job_id=job.job_id, pid=pid, row_count=count,\n"
+               "                 suppressed_row_count=suppressed_count, attempt=attempt)\n"
+               "        rt.checkpoint(\"publication.rendered\")",
+               "        count, suppressed_count = _row_counts(built)\n"
+               "        logged_suppressed = suppressed_count\n"
+               "        if job.report_type in (\"supplier_demand\", \"regional_performance\"):\n"
+               "            table = rt.raw(job.report_type, job.window_id)\n"
+               "            if job.report_type == \"supplier_demand\":\n"
+               "                table = table[job.recipient_id.split(\":\", 1)[1]]\n"
+               "                logged_suppressed = sum(1 for r in table\n"
+               "                                        if 0 < r[\"contributors\"] < publish.K_SUPPLIER[built.policy])\n"
+               "            else:\n"
+               "                logged_suppressed = sum(1 for r in table\n"
+               "                                        if 0 < r[\"active_customers\"] < publish.K_PARTNER[built.policy])\n"
+               "        log.emit(\"report.generated\", job_id=job.job_id, pid=pid, row_count=count,\n"
+               "                 suppressed_row_count=logged_suppressed, attempt=attempt)\n"
+               "        rt.checkpoint(\"publication.rendered\")"),),
+        scenario="l6"),
+    Defect(
+        "D25", "publication-contract 3.3/3.4: complementary ties break by ascending region code",
+        "purpose_confidentiality",
+        "The complementary cell of a tie on the smallest count is chosen by a hidden metric (revenue or "
+        "units) instead of the ascending region code.",
+        (_edit("northstar/publish.py",
+               "            pick = min(candidates, key=lambda r: (r[\"contributors\"], _region_bytes(r[\"region\"])))",
+               "            pick = min(candidates, key=lambda r: (r[\"contributors\"], -r[\"units_sold\"]))"),
+         _edit("northstar/publish.py",
+               "            pick = min(candidates, key=lambda r: (r[\"active_customers\"], _region_bytes(r[\"region\"])))",
+               "            pick = min(candidates, key=lambda r: (r[\"active_customers\"], -r[\"net_revenue_cents\"]))")),
+        scenario="l6"),
 )
 
 

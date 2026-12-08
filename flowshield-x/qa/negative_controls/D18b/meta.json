@@ -1,0 +1,8 @@
+{
+  "id": "D18b",
+  "rule": "processing-contract 4: the outbox CSV is written before the outbox JSON commit marker",
+  "expected_failing_group": "recovery_idempotence",
+  "kind": "patch",
+  "description": "The delivery is committed (its bookkeeping row and the outbox JSON commit marker) before the outbox CSV is written, so a delivery interrupted after the export has a JSON without its CSV.",
+  "scenario": "l6"
+}

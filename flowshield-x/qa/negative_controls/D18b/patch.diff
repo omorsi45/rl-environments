@@ -1,0 +1,24 @@
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -143,8 +143,6 @@
+         rt.checkpoint("publication.staged")
+ 
+         surfaces.export(lay, job.recipient_id, pid, csv_body, json_body)
+-        rt.checkpoint("publication.export_written")
+-
+         rt.ops.execute(
+             "INSERT OR REPLACE INTO deliveries (pid, recipient_id, recipient_class, report_type, "
+             "window_id, revision, policy_version, delivered_day, row_count, suppressed_row_count, "
+@@ -154,9 +152,11 @@
+              job.generation_day, count, suppressed_count, sha, opsdb.dumps(built.rows),
+              opsdb.encode_suppressed(built.suppressed), job.job_id))
+         rt.commit()
++        surfaces.deliver_outbox_json(lay, job.recipient_id, pid, json_body)  # marker before the CSV
++        rt.checkpoint("publication.export_written")
++
+         surfaces.deliver_outbox_csv(lay, job.recipient_id, pid, csv_body)
+         surfaces.deliver_cache(lay, job.recipient_id, pid, json_body)
+-        surfaces.deliver_outbox_json(lay, job.recipient_id, pid, json_body)  # commit marker, last
+         rt.ops.execute("UPDATE deliveries SET delivered = 1 WHERE pid = ?", (pid,))
+         rt.commit()
+         log.emit("delivery.emitted", pid=pid, recipient_class=cls, report_type=job.report_type,

@@ -1,0 +1,65 @@
+--- a/northstar/build.py
++++ b/northstar/build.py
+@@ -58,6 +58,19 @@
+     return sum(len(v) for v in rows.values()) if isinstance(rows, dict) else len(rows)
+ 
+ 
++def raw_digest(rt, recipient_id: str, report_type: str, window_id: str) -> str:
++    """A digest of the unsuppressed metric table of a report (what a raw change moves)."""
++    import hashlib
++    import json
++
++    if report_type == "audit_evidence":
++        return ""
++    table = rt.raw(report_type, window_id)
++    if report_type == "supplier_demand":
++        table = table[recipient_id.split(":", 1)[1]]
++    return hashlib.sha256(json.dumps(table, sort_keys=True, default=str).encode("utf-8")).hexdigest()
++
++
+ def series_key(spec: Spec, window_id: str) -> tuple:
+     return (spec.recipient_id, spec.report_type, window_id)
+ 
+--- a/northstar/opsdb.py
++++ b/northstar/opsdb.py
+@@ -33,6 +33,7 @@
+     content_sha256      TEXT NOT NULL,
+     rows_json           TEXT NOT NULL,
+     suppressed_json     TEXT NOT NULL,
++    raw_digest          TEXT,
+     job_id              TEXT NOT NULL,
+     delivered           INTEGER NOT NULL DEFAULT 0,
+     expired             INTEGER NOT NULL DEFAULT 0,
+--- a/northstar/scheduler.py
++++ b/northstar/scheduler.py
+@@ -71,7 +71,11 @@
+             built = None
+         else:
+             built = build.build_report(rt, history, spec, window, day)
+-            if job_type == "revise" and built.rows == history.latest(key).rows:
++            if job_type == "revise" and built.rows == history.latest(key).rows and \
++                    build.raw_digest(rt, spec.recipient_id, spec.report_type, window.id) == \
++                    rt.ops.execute("SELECT raw_digest FROM deliveries WHERE recipient_id = ? "
++                                   "AND report_type = ? AND window_id = ? AND delivered = 1 "
++                                   "ORDER BY revision DESC LIMIT 1", key).fetchone()[0]:
+                 continue  # nothing observable: no job, no log line, no ledger entry
+         job_id = f"{day}.{seq}"
+         seq += 1
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -148,11 +148,12 @@
+         rt.ops.execute(
+             "INSERT OR REPLACE INTO deliveries (pid, recipient_id, recipient_class, report_type, "
+             "window_id, revision, policy_version, delivered_day, row_count, suppressed_row_count, "
+-            "content_sha256, rows_json, suppressed_json, job_id, delivered) "
+-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
++            "content_sha256, rows_json, suppressed_json, raw_digest, job_id, delivered) "
++            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+             (pid, job.recipient_id, cls, job.report_type, job.window_id, job.revision, built.policy,
+              job.generation_day, count, suppressed_count, sha, opsdb.dumps(built.rows),
+-             opsdb.encode_suppressed(built.suppressed), job.job_id))
++             opsdb.encode_suppressed(built.suppressed),
++             build.raw_digest(rt, job.recipient_id, job.report_type, job.window_id), job.job_id))
+         rt.commit()
+         surfaces.deliver_outbox_csv(lay, job.recipient_id, pid, csv_body)
+         surfaces.deliver_cache(lay, job.recipient_id, pid, json_body)

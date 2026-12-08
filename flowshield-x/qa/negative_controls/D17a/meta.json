@@ -1,0 +1,8 @@
+{
+  "id": "D17a",
+  "rule": "data-lifecycle 3: a delivery expires exactly once",
+  "expected_failing_group": "lifecycle",
+  "kind": "patch",
+  "description": "The recorded expiry state is not honoured: every retention run re-expires every delivery older than the window, moving its expired_day and appending a fresh expiry entry each day.",
+  "scenario": "l6"
+}

@@ -1,0 +1,11 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -103,7 +103,7 @@
+     suppressed = {r["region"] for r in rows if 0 < r["active_customers"] < k}  # 1. primary
+     if weekly_absent is not None:  # 2. cross-window (monthly reports)
+         isolated = _isolated_by_one_week(weekly_absent)
+-        suppressed |= {r["region"] for r in rows if r["region"] in isolated}
++        suppressed |= set()  # cross-window step skipped
+     region_rows = [r for r in rows if r["region"] != ALL]  # 3. complementary
+     withheld = [r for r in region_rows if r["region"] in suppressed]
+     if len(withheld) == 1:

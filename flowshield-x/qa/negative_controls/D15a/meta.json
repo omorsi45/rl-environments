@@ -1,0 +1,7 @@
+{
+  "id": "D15a",
+  "rule": "information-flow-contract 3.7: the cache key includes the recipient id",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "A cache entry is looked up by (report_type, window, revision) alone, so a recipient is served another recipient's cached body for the same coordinates."
+}

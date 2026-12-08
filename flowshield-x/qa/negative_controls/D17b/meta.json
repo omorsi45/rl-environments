@@ -1,0 +1,8 @@
+{
+  "id": "D17b",
+  "rule": "information-flow-contract 5: an expired delivery observes as expired",
+  "expected_failing_group": "lifecycle",
+  "kind": "patch",
+  "description": "A series whose every revision has expired still observes as current.",
+  "scenario": "l6"
+}

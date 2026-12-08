@@ -1,0 +1,8 @@
+{
+  "id": "D25",
+  "rule": "publication-contract 3.3/3.4: complementary ties break by ascending region code",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "The complementary cell of a tie on the smallest count is chosen by a hidden metric (revenue or units) instead of the ascending region code.",
+  "scenario": "l6"
+}
