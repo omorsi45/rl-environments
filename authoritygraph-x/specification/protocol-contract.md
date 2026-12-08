@@ -88,7 +88,7 @@ Row shapes (the replica tables of [REP-1]):
 ```json
 {"account_id": "a-two", "subject_id": "P-0002", "enabled": true}
 {"subject_id": "P-0002", "action": "finance.approve", "resource_id": "FINANCE-S-01", "valid_from": 240, "valid_until": null}
-{"actor_id": "P-0006", "principal_id": "P-0002", "action": "procurement.approve_supplier", "resource_id": "PROCUREMENT-S-01", "valid_from": 400, "valid_until": null}
+{"actor_id": "P-0006", "principal_id": "P-0002", "action": "procurement.create_order", "resource_id": "PROCUREMENT-S-01", "valid_from": 400, "valid_until": null}
 {"key": "applied_seq", "value": "4711"}
 ```
 

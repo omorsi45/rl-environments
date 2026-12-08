@@ -6,7 +6,7 @@ Conventions: a request is `q = (account, action, resource, on_behalf_of)` at tic
 
 ## Example world (used by every example below)
 
-Every record below was committed, current-dated, at tick 240 and never changes unless an example says otherwise. Interval values `400..640` mean `valid_from 400`, `valid_until 640`; `..null` means an open end. Examples are evaluated at tick 500 unless they name a tick. Every person has `kind: employee`. Policy `V-9.0` (effective 240) is the selected policy: `binding_source: central`, `delegation_enabled: true`, `non_delegable: ["documents.approve"]`, `sensitive: ["finance.approve"]`.
+Every record below was committed, current-dated, at tick 240 and never changes unless an example says otherwise. Interval values `400..640` mean `valid_from 400`, `valid_until 640`; `..null` means an open end. Examples are evaluated at tick 500 unless they name a tick. Every person has `kind: employee`. Policy `V-9.0` (effective 240) is the selected policy: `binding_source: central`, `delegation_enabled: true`, `non_delegable: ["documents.read"]`, `sensitive: ["finance.approve"]`.
 
 | Source | Records |
 |---|---|
@@ -17,10 +17,10 @@ Every record below was committed, current-dated, at tick 240 and never changes u
 | `resources` | `FINANCE-N-01` (`finance`, owner `D-SALES-NORTH`); `FINANCE-S-01` (`finance`, owner `D-SALES`); `FINANCE-OLD-01` (`finance`, owner `D-SALES-OLD`); `FINANCE-R-01` (`finance`, owner `D-SALES`, `restricted: true`, `allow_subjects: ["P-0005"]`); `DOCUMENTS-PUB-01` (`documents`, owner `D-HQ`, not restricted); `PROCUREMENT-S-01` (`procurement`, owner `D-SALES`); `PROCUREMENT-L-01` (`procurement`, owner `D-LAW`) |
 | `groups` (central) | `G-TEAM-N` members `["P-0001"]`; `G-TEAM-ALL` members `["G-TEAM-N", "P-0002"]`; `G-LOOP-A` members `["G-LOOP-B"]`; `G-LOOP-B` members `["G-LOOP-A", "P-0002"]`; `G-DYN-N` members `[]`, `dynamic_department: "D-SALES-NORTH"` |
 | `legacy_groups` | `LG-TEAM` members `["P-0002"]` |
-| `bindings` (central) | `B-1` `G-TEAM-ALL`, `finance.approve`, `dept:D-SALES`; `B-2` `G-DYN-N`, `finance.review`, `app`; `B-3` `G-LOOP-A`, `documents.modify`, `app`; `B-4` `P-0002`, `documents.read`, `app`; `B-5` `P-0002`, `documents.approve`, `app`; `B-6` `G-TEAM-ALL`, `finance.create`, `dept:D-NOWHERE`; `B-7` `G-TEAM-ALL`, `procurement.approve_supplier`, `dept:D-SALES` |
+| `bindings` (central) | `B-1` `G-TEAM-ALL`, `finance.approve`, `dept:D-SALES`; `B-2` `G-DYN-N`, `finance.review`, `app`; `B-3` `G-LOOP-A`, `documents.modify`, `app`; `B-4` `P-0002`, `documents.read`, `app`; `B-5` `P-0002`, `documents.approve`, `app`; `B-6` `G-TEAM-ALL`, `finance.create`, `dept:D-NOWHERE`; `B-7` `G-TEAM-ALL`, `procurement.create_order`, `dept:D-SALES` |
 | `legacy_bindings` | `LB-1` `LG-TEAM`, `finance.approve`, `app` |
 | `exceptions` | `EX-001` `P-0006`, `finance.create`, `FINANCE-S-01`, `valid_from 400`, `valid_until 640`, `approved`; `EX-002` `P-0005`, `finance.create`, `FINANCE-R-01`, `400..640`, `approved`; `EX-003` `P-0004`, `finance.create`, `FINANCE-S-01`, `400..640`, `approved`; `EX-004` `P-0006`, `documents.modify`, `DOCUMENTS-PUB-01`, `400..640`, `pending` |
-| `delegations` | `DG-01` delegator `P-0002`, delegate `P-0006`, actions `["documents.approve", "procurement.approve_supplier"]`, scope `dept:D-HQ`, `400..null`, `active`; `DG-02` delegator `P-0006`, delegate `P-0005`, actions `["procurement.approve_supplier"]`, scope `app:procurement`, `400..null`, `active` |
+| `delegations` | `DG-01` delegator `P-0002`, delegate `P-0006`, actions `["documents.read", "procurement.create_order"]`, scope `dept:D-HQ`, `400..null`, `active`; `DG-02` delegator `P-0006`, delegate `P-0005`, actions `["procurement.create_order"]`, scope `app:procurement`, `400..null`, `active` |
 
 ## Rules
 
@@ -94,8 +94,8 @@ holds(s, action, r, t):                          # own authority, no delegation
 
 Delegations do not chain: only a delegation whose `delegator` is `p` itself counts, and `holds(p, ...)` uses `p`'s own authority, never authority delegated to `p`.
 
-*Example, allowed:* `(a-six, procurement.approve_supplier, PROCUREMENT-S-01, P-0002)`: `P-0002` holds `procurement.approve_supplier` on `PROCUREMENT-S-01` through `B-7`; `DG-01` is active, its scope `dept:D-HQ` covers the resource, and it includes the action; delegation is enabled. Also `(a-run, documents.modify, DOCUMENTS-PUB-01, P-0002)`: `S-run` has a `run_as` dependency and `P-0002` holds the action through `B-3`.
-*Example, denied:* `(a-five, procurement.approve_supplier, PROCUREMENT-S-01, P-0006)`: `DG-02` makes `P-0005` a delegate of `P-0006`, but `P-0006` holds `procurement.approve_supplier` only through `DG-01`, which is not `P-0006`'s own authority (no chaining). And `(a-six, documents.approve, DOCUMENTS-PUB-01, P-0002)` is denied because `documents.approve` is non-delegable under `V-9.0`.
+*Example, allowed:* `(a-six, procurement.create_order, PROCUREMENT-S-01, P-0002)`: `P-0002` holds `procurement.create_order` on `PROCUREMENT-S-01` through `B-7`; `DG-01` is active, its scope `dept:D-HQ` covers the resource, and it includes the action; delegation is enabled. Also `(a-run, documents.modify, DOCUMENTS-PUB-01, P-0002)`: `S-run` has a `run_as` dependency and `P-0002` holds the action through `B-3`.
+*Example, denied:* `(a-five, procurement.create_order, PROCUREMENT-S-01, P-0006)`: `DG-02` makes `P-0005` a delegate of `P-0006`, but `P-0006` holds `procurement.create_order` only through `DG-01`, which is not `P-0006`'s own authority (no chaining). And `(a-six, documents.read, DOCUMENTS-PUB-01, P-0002)` is denied because `documents.read` is non-delegable under `V-9.0`, although `P-0002` holds it through `B-4` and `DG-01` includes it.
 
 **[AUTH-9]** A service's own authority comes only from its `dependencies`: `service_direct(s, action, r)` is true if and only if `s`'s `services` record has a dependency with this `action`, `mode == "direct"`, and `covers(scope, r)` [AUTH-4]. Services ignore groups, bindings, and exceptions, even when a group lists the service or a binding or exception names it. A `run_as` dependency grants nothing by itself; it only enables on-behalf-of requests [AUTH-7].
 

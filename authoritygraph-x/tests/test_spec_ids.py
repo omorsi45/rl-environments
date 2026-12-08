@@ -189,7 +189,7 @@ def test_report_schema_category_enum_is_the_whole_taxonomy_in_order():
 
 
 def test_report_schema_category_tables_cover_all_thirteen_in_order():
-    # Taxonomy, correction semantics, and qualifying refs: every category, phrased alike, none singled out.
+    # Taxonomy, correction semantics, and qualifying refs: every category, in order, none singled out.
     tables = _table_first_cell_categories((SPEC / "report-schema.md").read_text(encoding="utf-8"))
     assert len(tables) >= 3
     assert all(table == TAXONOMY for table in tables)

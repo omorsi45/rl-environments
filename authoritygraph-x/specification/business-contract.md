@@ -37,7 +37,7 @@ Approval rules, for the three approval actions. An **accepted** approval is a re
 - An approval of an already approved key is rejected.
 - The **creator** of a key is: none for a document; the finance record's `creator`; for a supplier key, the `creator` of the earliest order on that resource naming that supplier.
 - Separation of duties [AUTH-8] applies to every approval, whatever the sensitivity of its action.
-- A key becomes approved, permanently, when an approval is accepted and the number of accepted approvals of the key, including it, reaches that approval's threshold: 2 if its action is in the `sensitive` list of the policy selected at its tick [AUTH-10], else 1.
+- A key becomes approved, permanently, when an approval is accepted and the number of accepted approvals of the key, including it, is at least that approval's threshold: 2 if its action is in the `sensitive` list of the policy selected at its tick [AUTH-10], else 1.
 
 Workflow runs. When `workflow.run` with rid `X` is allowed at tick `t` in region `g`:
 
@@ -50,6 +50,6 @@ Workflow runs. When `workflow.run` with rid `X` is allowed at tick `t` in region
 **[AUTH-8]** Separation of duties, enforced by the business layer and not by `allowed` [AUTH-0]. An approval's **participants** are the acting subject `s` if `s` is a person, plus the principal. Every accepted approval records its participants, whatever the sensitivity of its action, and an approval is rejected if any of its participants is the key's creator or a participant of an earlier accepted approval of the same key. Sensitivity sets only the number of accepted approvals a key needs [BIZ-3].
 
 *Example, allowed:* `finance.approve` is sensitive and every request below is authorized. `P-0001` creates finance record `FR-1` (creator `P-0001`). `P-0002` approves directly: participants `{P-0002}`, accepted. `P-0005` approves directly: participants `{P-0005}`, accepted, and `FR-1` is now approved.
-*Example, rejected:* `P-0001` approving `FR-1` is rejected (creator). After `P-0002`'s accepted approval, `P-0006` approving on behalf of `P-0002` is rejected: its participants `{P-0006, P-0002}` include a participant of an earlier accepted approval. A workflow step approving on behalf of the owner has participants `{owner}`, because `S-wf-runner` is not a person. If `procurement.approve_supplier` is not sensitive, the creator of a supplier key approving it is still rejected, and the first accepted approval by anyone else approves the key.
+*Example, rejected:* `P-0001` approving `FR-1` is rejected (creator). After `P-0002`'s accepted approval, a second approval of `FR-1` by `P-0002` is rejected: its participants `{P-0002}` include a participant of an earlier accepted approval. If `procurement.approve_supplier` is not sensitive, the creator of a supplier key approving it is still rejected, and the first accepted approval by anyone else approves the key.
 
 **[BIZ-4]** Every request, whatever its outcome, writes exactly one audit record carrying its rid, tick, region, app, tuple, `params`, `origin`, and outcome. Its format and the retention of the audit evidence are in `operations.md`.
