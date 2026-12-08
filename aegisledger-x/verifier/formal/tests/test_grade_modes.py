@@ -9,6 +9,7 @@ slow.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -168,6 +169,7 @@ def test_the_build_runs_in_a_clean_environment(offline, monkeypatch):
     for argv, _, step_env, _ in calls:
         assert "AEGIS_KEEP_LAKE" not in step_env
         assert "--overlay" not in argv and "--keep-lake" not in argv
+    shutil.rmtree(work)  # kept for the checks above (--keep-work)
 
 
 def test_trusted_files_changed_after_assembly_stop_the_grade(offline, monkeypatch):
