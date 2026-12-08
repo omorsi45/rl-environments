@@ -1,7 +1,21 @@
 """The grader: one submission in, `reward.json` out (design sections 2, 5, 8 and 9).
 
     python -m verifier.formal.grade --submission DIR --out-dir DIR [--fingerprint PATH]
+                                    [--trust-mode isolated|local-authoring] [--run-as USER]
                                     [--budget-seconds N] [--skip-policy] [--keep-work]
+
+Trust modes (design section 8 item 12):
+* `local-authoring` (the default): for author-controlled submissions only; every step runs as the
+  grader's own user and `reward.json` carries `"untrusted_local": true`.
+* `isolated`: for model submissions, inside the verifier container, where the toolchain,
+  `specification/`, `verifier/`, the fingerprint and the audit binary are root-owned and read-only
+  to USER. It requires `--run-as USER` and `--fingerprint`, refuses `--skip-policy`, and uses the
+  audit binary as installed (it is not rebuilt).
+`--run-as USER` (Linux, as root): the build, the audit and the behavioral suite run through
+`runuser -u USER --` with exactly the step's environment (`env -i`), every process of USER is
+killed (`pkill -KILL -u USER`) after each of them, and USER can write only the directories those
+steps need (`.lake` of the project, the step outputs, HOME, TMPDIR and the Lake cache directory of
+the grade). On macOS the option is refused: there is no `runuser`.
 
 Pipeline, in order (a failed step skips the steps that depend on it; every step is recorded):
 
@@ -14,9 +28,13 @@ Pipeline, in order (a failed step skips the steps that depend on it; every step 
    an infrastructure error.
 3. `policy-python`: the textual policy scan of the assembled solver files. A violation stops the
    grade: nothing is built (`build_ok` null).
-4. `build`: `lake build` in the assembled project with a clean environment (only `PATH`, `HOME`
-   and `TMPDIR` in the grade directory, `ELAN_HOME`, `LANG`). The full output is `build.log`.
-5. `audit`: `aegis-audit audit` (`audit.json`).
+4. `build`: `lake build` in the assembled project with a clean environment: only `PATH`, `HOME`
+   and `TMPDIR` in the grade directory, `ELAN_HOME`, `LANG`, and Lake's artifact cache switched off
+   (`LAKE_ARTIFACT_CACHE=false`: by default Lake v4.36 reads cached artifacts, `Lake/Config/Monad.lean`
+   `Package.isArtifactCacheReadable`; `LAKE_CACHE_DIR` set to an empty directory of the grade;
+   `LAKE_NO_CACHE=true`, no cloud build caches). Timeout `BUILD_TIMEOUT_SECONDS` (1200 s). The full
+   output is `build.log`.
+5. `audit`: `aegis-audit audit` (`audit.json`), timeout `AUDIT_TIMEOUT_SECONDS` (900 s).
 6. `behavioral`: `python -m verifier.behavioral.run_suite` on the built binary, only when the audit
    gates `modules_ok`, `trusted_equal`, `replay_ok`, `engine_ok`, `main_ok` and `dependency_ok`
    all hold (never run native code of a submission the audit rejected).
@@ -41,6 +59,7 @@ ran). `reward.json` fields:
   defect_witness_valid  the audit's `defect_witness.valid` (null without an audit)
   seconds               wall time of the grade
   untrusted_local       true: graded in local-authoring mode, for author-controlled submissions
+                        (false in isolated mode)
   resource_timeout      a build or audit timeout, a replay `deep_recursion`, or a behavioral
                         `resource:` or `timeout:` failure
   infrastructure_error  a verifier-side fault (the audit tool crashed, the trusted-file hash
@@ -75,6 +94,11 @@ REPO = Path(__file__).resolve().parents[2]
 SPEC = REPO / "specification"
 OBLIGATIONS = SPEC / "obligations.json"
 ASSEMBLER = REPO / "verifier" / "formal" / "assemble.py"
+
+LOCAL = "local-authoring"
+ISOLATED = "isolated"
+BUILD_TIMEOUT_SECONDS = 1200
+AUDIT_TIMEOUT_SECONDS = 900
 
 GATES = ("modules_ok", "trusted_equal", "replay_ok", "engine_ok", "main_ok", "dependency_ok")
 REFINEMENT = ("o03", "o04", "o05", "o06")
@@ -153,12 +177,24 @@ def base_env(work: Path) -> dict:
 
 
 def build_env(work: Path) -> dict:
-    """The environment of the grading build (design section 2)."""
-    return base_env(work)
+    """The environment of the grading build (design section 2): `base_env` plus Lake's artifact
+    cache switched off. Lake v4.36 (`Lake/Config/Env.lean`, `Lake/Config/Monad.lean`) reads
+    `LAKE_ARTIFACT_CACHE` as the workspace default of `enableArtifactCache?`; the trusted lakefile
+    does not set the package option, so `false` turns off both reading (default: on) and writing
+    the cache. `LAKE_CACHE_DIR` points at an empty directory of this grade (no shared cache
+    directory, such as the toolchain's, is ever consulted), and `LAKE_NO_CACHE=true` disables
+    downloads of cloud build caches."""
+    return {**base_env(work), "LAKE_ARTIFACT_CACHE": "false", "LAKE_CACHE_DIR": str(work / "lake-cache"),
+            "LAKE_NO_CACHE": "true"}
 
 
 def build_command() -> list:
     return ["lake", "build"]
+
+
+def audit_argv(project, fingerprint, out, binary) -> list:
+    """The audit command (a function, so tests can replace it)."""
+    return audit_tool.audit_command(project, fingerprint, OBLIGATIONS, out, binary=binary)
 
 
 def grader_env() -> dict:
@@ -234,7 +270,7 @@ def ensure_trusted_reference(binary: Path) -> Path:
     try:
         project = staging / "project"
         shutil.copytree(SPEC, project, ignore=shutil.ignore_patterns(".lake"))
-        for sub in ("home", "tmp"):
+        for sub in ("home", "tmp", "lake-cache"):
             (staging / sub).mkdir()
         built = run_process(["lake", "build", "Aegis.Spec", "Aegis.Runtime"], project, build_env(staging))
         if built.returncode != 0:
@@ -250,17 +286,54 @@ def ensure_trusted_reference(binary: Path) -> Path:
     return root
 
 
+def run_as_problem(user: str) -> Optional[str]:
+    """Why `--run-as USER` cannot be used on this host (None when it can)."""
+    if sys.platform == "darwin":
+        return ("--run-as needs Linux (runuser and pkill -u) and is not available on macOS; "
+                "it is exercised in the verifier container")
+    if not sys.platform.startswith("linux"):
+        return f"--run-as needs Linux (runuser and pkill -u), not {sys.platform}"
+    if os.geteuid() != 0:
+        return "--run-as needs root (runuser switches to USER)"
+    for tool in ("runuser", "pkill"):
+        if shutil.which(tool) is None:
+            return f"--run-as needs {tool} on PATH"
+    import pwd
+    try:
+        entry = pwd.getpwnam(user)
+    except KeyError:
+        return f"--run-as: no such user {user}"
+    if entry.pw_uid == 0:
+        return "--run-as must name an unprivileged user"
+    return None
+
+
+def _chown_tree(path: Path, uid: int, gid: int) -> None:
+    os.chown(path, uid, gid, follow_symlinks=False)
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            os.chown(os.path.join(root, name), uid, gid, follow_symlinks=False)
+
+
 class Grade:
     """One grading run: the reward fields, the step log and the paths."""
+
+    # directories of the grade that the steps run as USER may write
+    USER_DIRS = ("home", "tmp", "behavioral", "lake-cache", "user-out")
 
     def __init__(self, args, submission: Path, out_dir: Path, fingerprint: Optional[Path]):
         self.args = args
         self.submission = submission
         self.out_dir = out_dir
         self.fingerprint = fingerprint
+        self.fingerprint_data = None
+        self.audit_binary = None
+        self.trust_mode = args.trust_mode
+        self.run_as = args.run_as
         self.started = time.monotonic()
         self.work = aegis_build() / f"grade-{uuid.uuid4().hex[:12]}"
         self.project = self.work / "project"
+        self.user_out = self.work / "user-out"
         self.binary = self.project / ".lake" / "build" / "bin" / "aegis"
         self.steps = []
         self.ids = obligation_ids()
@@ -270,7 +343,8 @@ class Grade:
             "obligations_proven": 0, "refinement_proven": 0, **{oid: False for oid in self.ids},
             "behavioral_passed": None, "behavioral_total": None, "behavioral_infrastructure_failures": None,
             "defect_claimed": None, "defect_witness_valid": None, "seconds": 0.0,
-            "untrusted_local": True, "resource_timeout": False, "infrastructure_error": False,
+            "untrusted_local": self.trust_mode == LOCAL, "resource_timeout": False,
+            "infrastructure_error": False,
         }
 
     # ---- the log ---------------------------------------------------------------------------
@@ -282,17 +356,26 @@ class Grade:
     def skip(self, step, reason):
         self.record(step, "skipped", output=reason)
 
-    def run(self, step, argv, cwd, env, timeout=None) -> ProcessResult:
+    def run(self, step, argv, cwd, env, timeout=None, as_user=False) -> ProcessResult:
+        """Run one step. With `--run-as` and `as_user`, the step runs as USER with exactly `env`,
+        and every process of USER is killed afterwards."""
+        argv = [str(a) for a in argv]
+        if as_user and self.run_as:
+            argv = ["runuser", "-u", self.run_as, "--", "/usr/bin/env", "-i",
+                    *[f"{k}={v}" for k, v in env.items()], *argv]
+            env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
         result = run_process(argv, cwd, env, timeout)
         status = "timeout" if result.timed_out else ("ok" if result.returncode == 0 else "failed")
-        self.record(step, status, [str(a) for a in argv], result.returncode, result.seconds, result.output)
+        self.record(step, status, argv, result.returncode, result.seconds, result.output)
+        if as_user and self.run_as:
+            run_process(["pkill", "-KILL", "-u", self.run_as], cwd, env)
         return result
 
     # ---- the pipeline ----------------------------------------------------------------------
 
     def execute(self):
         self.work.mkdir(parents=True)
-        for sub in ("home", "tmp", "behavioral"):
+        for sub in self.USER_DIRS:
             (self.work / sub).mkdir()
         if not self.assemble():
             return self.skip_rest("policy-python", "build", "audit", "behavioral")
@@ -300,6 +383,7 @@ class Grade:
             return self.skip_rest("policy-python", "build", "audit", "behavioral")
         if not self.run_policy():
             return self.skip_rest("build", "audit", "behavioral", reason="the policy check failed")
+        self.grant_user()
         if not self.build():
             return self.skip_rest("audit", "behavioral", reason="the build failed")
         audit = self.audit()
@@ -313,6 +397,17 @@ class Grade:
     def skip_rest(self, *steps, reason="an earlier step failed"):
         for step in steps:
             self.skip(step, reason)
+
+    def grant_user(self):
+        """With `--run-as`: USER may write the project's `.lake` and the grade's own directories,
+        nothing else (the assembled sources stay the grader's)."""
+        if not self.run_as:
+            return
+        import pwd
+        entry = pwd.getpwnam(self.run_as)
+        (self.project / ".lake").mkdir(exist_ok=True)
+        for path in [self.project / ".lake", *(self.work / sub for sub in self.USER_DIRS)]:
+            _chown_tree(path, entry.pw_uid, entry.pw_gid)
 
     def assemble(self) -> bool:
         argv = [sys.executable, ASSEMBLER, "--trusted", SPEC, "--submission", self.submission,
@@ -357,17 +452,25 @@ class Grade:
         return result["ok"]
 
     def build(self) -> bool:
-        result = self.run("build", build_command(), self.project, build_env(self.work))
+        result = self.run("build", build_command(), self.project, build_env(self.work),
+                          timeout=BUILD_TIMEOUT_SECONDS, as_user=True)
         (self.out_dir / "build.log").write_text(result.output)
+        if result.timed_out:
+            self.reward["resource_timeout"] = True
         ok = result.returncode == 0 and self.binary.is_file()
         self.reward["build_ok"] = ok
         return ok
 
     def audit(self) -> Optional[dict]:
-        out = self.work / "audit.json"
-        argv = audit_tool.audit_command(self.project, self.fingerprint, OBLIGATIONS, out,
-                                        binary=self.audit_binary)
-        result = self.run("audit", argv, self.work, base_env(self.work))
+        out = self.user_out / "audit.json"
+        argv = audit_argv(self.project, self.fingerprint, out, self.audit_binary)
+        result = self.run("audit", argv, self.work, base_env(self.work), timeout=AUDIT_TIMEOUT_SECONDS,
+                          as_user=True)
+        if result.timed_out:
+            # a solver failure (a proof too large to replay in time), separable in calibration
+            self.reward["resource_timeout"] = True
+            self.reward["audit_ok"] = False
+            return None
         if result.returncode != 0 or not out.is_file():
             # the tool itself failed (a crash, a bad input): not a solver failure
             self.reward["infrastructure_error"] = True
@@ -388,12 +491,12 @@ class Grade:
         return audit
 
     def behavioral(self):
-        out = self.work / "behavioral.json"
+        out = self.user_out / "behavioral.json"
         budget = self.args.budget_seconds
         argv = [sys.executable, "-m", "verifier.behavioral.run_suite", "--bin", self.binary,
                 "--out", out, "--work", self.work / "behavioral", "--budget-seconds", str(budget)]
         result = self.run("behavioral", argv, REPO, base_env(self.work),
-                          timeout=budget + BEHAVIORAL_MARGIN_SECONDS)
+                          timeout=budget + BEHAVIORAL_MARGIN_SECONDS, as_user=True)
         if result.timed_out:
             self.reward["resource_timeout"] = True
             return
@@ -424,7 +527,7 @@ class Grade:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         (self.out_dir / "policy.json").write_text(json.dumps(self.policy, indent=1, ensure_ascii=False) + "\n")
         log = {"submission": str(self.submission), "out_dir": str(self.out_dir), "work_dir": str(self.work),
-               "trust_mode": "local-authoring", "fingerprint": str(self.fingerprint),
+               "trust_mode": self.trust_mode, "run_as": self.run_as, "fingerprint": str(self.fingerprint),
                "steps": self.steps}
         (self.out_dir / "grade-log.json").write_text(json.dumps(log, indent=1, ensure_ascii=False) + "\n")
         (self.out_dir / "reward.json").write_text(json.dumps(r, indent=1) + "\n")
@@ -436,16 +539,33 @@ def parse_args(argv):
     parser.add_argument("--submission", required=True, help="the submission directory (its Aegis/ tree)")
     parser.add_argument("--out-dir", required=True, help="where reward.json and the logs go")
     parser.add_argument("--fingerprint", help="trusted fingerprint (default: build one under $AEGIS_BUILD/trusted-ref)")
+    parser.add_argument("--trust-mode", choices=(ISOLATED, LOCAL), default=LOCAL,
+                        help="isolated (model submissions, needs --run-as and --fingerprint) or "
+                             "local-authoring (the default; author-controlled submissions only)")
+    parser.add_argument("--run-as", metavar="USER",
+                        help="Linux only, as root: run the build, the audit and the behavioral suite as USER")
     parser.add_argument("--budget-seconds", type=float, default=DEFAULT_BUDGET_SECONDS,
                         help="wall-clock budget of the behavioral suite (default 900)")
-    parser.add_argument("--skip-policy", action="store_true", help="tests only: skip the policy check")
+    parser.add_argument("--skip-policy", action="store_true",
+                        help="tests only: skip the policy check (refused in isolated mode)")
     parser.add_argument("--keep-work", action="store_true", help="keep $AEGIS_BUILD/grade-<id>/")
     return parser.parse_args(argv)
 
 
 def prepare(args):
-    """Validate the arguments and the fingerprint; returns (submission, out_dir, fingerprint path
-    or None, fingerprint data or None). Raises Refused."""
+    """Validate the arguments, the trust mode and the fingerprint; returns (submission, out_dir,
+    fingerprint path or None, fingerprint data or None). Raises Refused."""
+    if args.trust_mode == ISOLATED:
+        if args.skip_policy:
+            raise Refused("--skip-policy is for tests only and is refused in isolated mode")
+        if not args.run_as:
+            raise Refused("isolated mode requires --run-as USER (solver code never runs as the grader)")
+        if not args.fingerprint:
+            raise Refused("isolated mode requires --fingerprint (the installed trusted reference)")
+    if args.run_as:
+        problem = run_as_problem(args.run_as)
+        if problem:
+            raise Refused(problem)
     submission = Path(args.submission).resolve()
     if not submission.is_dir():
         raise Refused(f"the submission {args.submission} is not a directory")
@@ -476,7 +596,13 @@ def main(argv=None) -> int:
     grade.fingerprint_data = data
     status = 0
     try:
-        grade.audit_binary = audit_tool.build_audit()
+        if args.trust_mode == ISOLATED:
+            # the installed binary; an isolated grade never rebuilds the verifier
+            if not audit_tool.AUDIT_BINARY.is_file():
+                raise RuntimeError(f"the audit binary is not installed: {audit_tool.AUDIT_BINARY}")
+            grade.audit_binary = audit_tool.AUDIT_BINARY
+        else:
+            grade.audit_binary = audit_tool.build_audit()
         if grade.fingerprint is None:
             reference = ensure_trusted_reference(grade.audit_binary)
             grade.fingerprint = reference / "trusted-fingerprint.json"

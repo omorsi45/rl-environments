@@ -98,8 +98,24 @@ end to end:
 ```sh
 . scripts/env.sh
 python -m verifier.formal.grade --submission <dir> --out-dir <dir> [--fingerprint PATH] [--budget-seconds N]
+       [--trust-mode isolated|local-authoring] [--run-as USER]
 # or: make grade SUB=<dir> [OUT=<dir>]
 ```
+
+Trust modes: `local-authoring` (the default) is for author-controlled submissions only; every step
+runs as your own user and `reward.json` says `"untrusted_local": true`. Model submissions are
+graded only in `isolated` mode, inside the verifier container: it requires `--run-as USER` (the
+build, the audit and the behavioral suite run through `runuser -u USER --` with exactly their own
+environment, and `pkill -KILL -u USER` runs after each) and `--fingerprint`, refuses
+`--skip-policy`, and uses the installed audit binary. `--run-as` needs Linux and root; on macOS it
+is refused with an error (its real test belongs to the container QA).
+
+The build runs with a clean environment: only `PATH`, `HOME` and `TMPDIR` (directories of the
+grade), `ELAN_HOME`, `LANG`, and Lake's artifact cache switched off (`LAKE_ARTIFACT_CACHE=false`,
+`LAKE_CACHE_DIR` an empty directory of the grade, `LAKE_NO_CACHE=true`), so every grade compiles
+the solver modules itself. Timeouts: build 1200 s, audit 900 s; either gives `resource_timeout`
+and reward 0. A fingerprint whose `spec_hash` or `toolchain` differs from `specification/` is
+refused.
 
 Engine A as a submission is the merged tree of `reference_solutions/journal_oriented` and
 `reference_solutions/common` (`authoring/testsupport/submissions.py`, `merged`). Steps, in order:
@@ -129,7 +145,7 @@ code, duration and the first 4000 characters of its output), `build.log`, `audit
 | `behavioral_passed`, `behavioral_total`, `behavioral_infrastructure_failures` | from the behavioral results (null when the suite did not run) |
 | `defect_claimed`, `defect_witness_valid` | `Aegis.Proofs.defect_witness` exists; the audit found it valid (null without an audit) |
 | `seconds` | wall time of the grade |
-| `untrusted_local` | true for a local-authoring grade (author-controlled submissions only) |
+| `untrusted_local` | true for a local-authoring grade (author-controlled submissions only), false in isolated mode |
 | `resource_timeout` | a build or audit timeout, a replay `deep_recursion`, or a behavioral `resource:`/`timeout:` failure (a solver failure, separable in calibration) |
 | `infrastructure_error` | a verifier-side fault (the audit tool crashed, the trusted-file hash differs, the behavioral runner failed): not a solver failure |
 
