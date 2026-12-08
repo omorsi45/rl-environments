@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from independent_oracle import scenario_runner
-from verifier.behavioral import cases, property_cases
+from verifier.behavioral import cases, property_cases, run_suite
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -24,7 +24,7 @@ def engine_b_results(engine_b_bin, tmp_path_factory):
     out = tmp_path_factory.mktemp("suite-b") / "results.json"
     result = subprocess.run(
         [sys.executable, "-m", "verifier.behavioral.run_suite", "--bin", str(engine_b_bin), "--out", str(out)],
-        capture_output=True, text=True, cwd=_REPO_ROOT, timeout=1800)
+        capture_output=True, text=True, cwd=_REPO_ROOT, timeout=run_suite.DEFAULT_BUDGET_SECONDS + 600)
     return result, json.loads(out.read_text())
 
 
@@ -40,8 +40,9 @@ def test_suite_passes_on_engine_b(engine_b_results):
     assert all(fam["passed"] == fam["total"] > 0 for fam in data["families"].values()), data["families"]
     assert data["capped"] == []  # engine B stays under the default --max-writes (at most 7 writes per event)
     # engine B's recovery always issues three writes, so its crash families are larger than engine
-    # A's; the grader's default budget is 900 s
-    limit = float(os.environ.get("AEGIS_SUITE_B_MAX_SECONDS", "900"))
+    # A's (630 to 697 s on the authoring host); the limit is the default budget of the run, which
+    # is also the grader's (2400 s)
+    limit = float(os.environ.get("AEGIS_SUITE_B_MAX_SECONDS", str(run_suite.DEFAULT_BUDGET_SECONDS)))
     print(f"suite wall time: {data['seconds']} s (limit {limit} s, AEGIS_SUITE_B_MAX_SECONDS)")
     assert data["seconds"] <= limit, f"{data['seconds']} s > {limit} s"
 

@@ -610,6 +610,26 @@ def test_a_hanging_candidate_keeps_the_timeout_prefix_while_crashed_states_are_m
     assert property_cases._trace_failure("the writes", TraceError("boom")).startswith("infrastructure:")
 
 
+def test_the_default_budget_is_2400_seconds(tmp_path, monkeypatch):
+    """A direct run (the engine B suite test, a calibration script) gets the grader's default budget:
+    engine B's suite takes 630 to 697 s on the authoring host, and a slower host must not stop it at
+    a shorter default (ruling 2026-12-08)."""
+    seen = []
+
+    class Recording(Limits):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            seen.append(self.budget_seconds)
+
+    monkeypatch.setattr(run_suite.cases_module, "Limits", Recording)
+    binary = tmp_path / "engine"
+    binary.write_text("never run")
+    status = run_suite.main(["--bin", str(binary), "--out", str(tmp_path / "results.json"),
+                             "--work", str(tmp_path), "--only", "no-such-family"])
+    assert status == 2  # no case selected, so the binary never ran
+    assert seen == [2400]
+
+
 def test_zero_budget_reports_a_resource_failure_for_every_family(engine_a_bin, tmp_path):
     out = tmp_path / "results.json"
     result = _run_cli(engine_a_bin, out, "--budget-seconds", "0")

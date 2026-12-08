@@ -42,7 +42,9 @@ Pipeline, in order (a failed step skips the steps that depend on it; every step 
 5. `audit`: `aegis-audit audit` (`audit.json`), timeout `AUDIT_TIMEOUT_SECONDS` (900 s).
 6. `behavioral`: `python -m verifier.behavioral.run_suite` on the built binary, only when the audit
    gates `modules_ok`, `trusted_equal`, `replay_ok`, `engine_ok`, `main_ok` and `dependency_ok`
-   all hold (never run native code of a submission the audit rejected).
+   all hold (never run native code of a submission the audit rejected). Its wall-clock budget is
+   `--budget-seconds` (default `DEFAULT_BUDGET_SECONDS`, 2400 s), forwarded to the runner, with a
+   backstop timeout of the budget plus `BEHAVIORAL_MARGIN_SECONDS` (600 s).
 
 Outputs in `--out-dir`: `reward.json`, `reward.txt` (the reward and a newline), `grade-log.json`
 (every step's command, exit code, duration and the first 4000 characters of its output),
@@ -112,7 +114,7 @@ REFINEMENT = ("o03", "o04", "o05", "o06")
 OUTPUT_FILES = ("reward.json", "reward.txt", "grade-log.json", "build.log", "audit.json",
                 "behavioral.json", "policy.json", "assembly.json")
 OUTPUT_LIMIT = 4000
-DEFAULT_BUDGET_SECONDS = 900.0
+DEFAULT_BUDGET_SECONDS = 2400.0  # engine B's suite takes 630 to 697 s on the authoring host (2026-12-08)
 # the behavioral runner stops itself at its budget; this is only a backstop for a runner that hangs
 BEHAVIORAL_MARGIN_SECONDS = 600
 EXIT_REFUSED = 2
@@ -599,7 +601,7 @@ def parse_args(argv):
     parser.add_argument("--run-as", metavar="USER",
                         help="Linux only, as root: run the build, the audit and the behavioral suite as USER")
     parser.add_argument("--budget-seconds", type=float, default=DEFAULT_BUDGET_SECONDS,
-                        help="wall-clock budget of the behavioral suite (default 900)")
+                        help=f"wall-clock budget of the behavioral suite (default {DEFAULT_BUDGET_SECONDS:g})")
     parser.add_argument("--skip-policy", action="store_true",
                         help="tests only: skip the policy check (refused in isolated mode)")
     parser.add_argument("--keep-work", action="store_true", help="keep $AEGIS_BUILD/grade-<id>/")

@@ -8,7 +8,7 @@ Results: {"passed": N, "total": M, "failures": [{"case": id, "message": text}], 
 "capped": [{"where": ..., "n": ..., "note": "resource: capped n=<n>"}]}. Failure messages start
 with `infrastructure:` for a verifier-side problem, `timeout:` when a candidate process ran
 longer than the per-process timeout (an engine failure), and `resource:` when the run's
-wall-clock budget (`--budget-seconds`, default 900) ran out: a family that has not finished then
+wall-clock budget (`--budget-seconds`, default 2400, the grader's default too) ran out: a family that has not finished then
 reports one `<family>:resource` failure for the cases it did not run. `--max-writes` (default 16)
 caps the traced write count that is enumerated over every crash point K: a state above it is
 enumerated over K in {0, 1, n - 1, n} and listed in `capped` (a note, not a failure). Exit
@@ -31,6 +31,9 @@ from pathlib import Path
 from . import cases as cases_module
 from . import property_cases as property_module
 
+# the grader passes its own default (`verifier/formal/grade.py`, also 2400 s); engine B's suite takes
+# 630 to 697 s on the authoring host, and a slower host must not stop it early (ruling 2026-12-08)
+DEFAULT_BUDGET_SECONDS = 2400.0
 
 @dataclass
 class Results:
@@ -143,8 +146,9 @@ def main(argv=None):
     parser.add_argument("--out", required=True, help="results JSON path")
     parser.add_argument("--only", default="", help="run only cases whose id starts with this prefix (a filtered run may include states "
                              "a full run deduplicates away, so case ids can differ between the two)")
-    parser.add_argument("--budget-seconds", type=float, default=900.0,
-                        help="wall-clock budget of the run (default 900); cases not run after it are `resource:` failures")
+    parser.add_argument("--budget-seconds", type=float, default=DEFAULT_BUDGET_SECONDS,
+                        help=f"wall-clock budget of the run (default {DEFAULT_BUDGET_SECONDS:g}); cases not run after it "
+                             "are `resource:` failures")
     parser.add_argument("--max-writes", type=int, default=cases_module.DEFAULT_MAX_WRITES,
                         help="cap on the traced write count enumerated over every crash point (default 16)")
     parser.add_argument("--work", default=None,

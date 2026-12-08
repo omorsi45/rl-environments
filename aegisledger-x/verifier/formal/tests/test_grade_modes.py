@@ -260,6 +260,41 @@ def test_the_default_timeouts():
     assert grade.BUILD_TIMEOUT_SECONDS == 1200 and grade.AUDIT_TIMEOUT_SECONDS == 900
 
 
+def test_the_default_behavioral_budget_is_2400_s_and_reaches_the_suite(offline, monkeypatch):
+    # catches: a default behavioral budget too short for engine B's suite on a slower host (630 to
+    # 697 s on the authoring host; ruling 2026-12-08: 2400 s), and a default that is changed in the
+    # constant but not passed to `run_suite` (or whose backstop timeout is not budget + margin)
+    make_binary = [sys.executable, "-c",
+                   "import pathlib; p = pathlib.Path('.lake/build/bin/aegis'); "
+                   "p.parent.mkdir(parents=True, exist_ok=True); p.write_text('stand-in')"]
+    gates = {gate: True for gate in grade.GATES}
+    audit_json = json.dumps({"ok": False, "obligations": [], "defect_witness": None, **gates})
+    write_audit = "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(sys.argv[2])"
+    monkeypatch.setattr(grade, "build_command", lambda: make_binary)
+    monkeypatch.setattr(grade, "audit_argv",
+                        lambda project, fingerprint, out, binary: [sys.executable, "-c", write_audit, out, audit_json])
+    suites = []
+    real = grade.run_process
+
+    def recorder(argv, cwd, env, timeout=None):
+        argv = [str(a) for a in argv]
+        if "verifier.behavioral.run_suite" in argv:
+            suites.append((argv, timeout))
+            return grade.ProcessResult(2, "stand-in suite", False, 0.0)
+        return real(argv, cwd, env, timeout)
+
+    monkeypatch.setattr(grade, "run_process", recorder)
+    status, out = run_grade("--submission", fixtures.TOY_ENGINE, "--fingerprint", stand_in_fingerprint(),
+                            "--skip-policy")
+    assert status == 0
+    assert steps_of(out)["audit"]["status"] == "ok"
+    assert len(suites) == 1, steps_of(out)
+    argv, timeout = suites[0]
+    assert float(argv[argv.index("--budget-seconds") + 1]) == 2400
+    assert timeout == 2400 + grade.BEHAVIORAL_MARGIN_SECONDS
+    assert grade.DEFAULT_BUDGET_SECONDS == 2400
+
+
 # ---- the cache test (real builds) ------------------------------------------------------------
 
 @pytest.mark.slow

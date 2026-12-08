@@ -37,6 +37,10 @@ STEPS = ["assemble", "trusted-files", "policy-python", "policy-lean", "build", "
 # a toy-based submission whose gates hold runs the behavioral suite; the toy engine fails it, and a
 # short budget keeps the run short (the tests that use it check the audit, not the suite)
 SHORT_BUDGET = ["--budget-seconds", "10"]
+# the backstop of one grade: longer than the grader's own worst case (policy 300 s, build 1200 s,
+# audit 900 s, behavioral budget 2400 s plus its 600 s margin, and the trusted reference build), so
+# a slow host gets the grader's own timeout result instead of a killed grader
+GRADE_TIMEOUT_SECONDS = 7200
 
 
 class Graded:
@@ -63,7 +67,8 @@ def grade(submission, name, *extra, fingerprint=None):
                "--out-dir", str(out), *extra]
     if fingerprint is not None:
         command += ["--fingerprint", str(fingerprint)]
-    run = subprocess.run(command, cwd=REPO, capture_output=True, text=True, env=clean_env(), timeout=3600)
+    run = subprocess.run(command, cwd=REPO, capture_output=True, text=True, env=clean_env(),
+                         timeout=GRADE_TIMEOUT_SECONDS)
     assert run.returncode == 0, run.stdout + run.stderr
     return Graded(run, out)
 

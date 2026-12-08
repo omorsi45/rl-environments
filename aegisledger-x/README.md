@@ -119,8 +119,11 @@ The build runs with a clean environment: only `PATH`, `HOME` and `TMPDIR` (direc
 grade), `ELAN_HOME`, `LANG`, and Lake's artifact cache switched off (`LAKE_ARTIFACT_CACHE=false`,
 `LAKE_CACHE_DIR` an empty directory of the grade, `LAKE_NO_CACHE=true`), so every grade compiles
 the solver modules itself. Timeouts: build 1200 s, audit 900 s; either gives `resource_timeout`
-and reward 0. A fingerprint whose `spec_hash` or `toolchain` differs from `specification/` is
-refused.
+and reward 0. The behavioral suite's wall-clock budget is `--budget-seconds`, by default 2400 s
+(engine B's suite takes 630 to 697 s on the authoring host; the budget leaves room for slower
+hosts); the grader forwards it to `run_suite` (whose own default is also 2400 s) and stops the
+runner at the budget plus 600 s; cases not run in the budget are `resource:` failures. A
+fingerprint whose `spec_hash` or `toolchain` differs from `specification/` is refused.
 
 Engine A as a submission is the merged tree of `reference_solutions/journal_oriented` and
 `reference_solutions/common` (`authoring/testsupport/submissions.py`, `merged`). Steps, in order:
