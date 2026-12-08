@@ -2,11 +2,12 @@
 outages, the audit shipper gap, and the focus requests. Adjust the incident here; `world`, `history`, and
 `evidence` read these values and hold no tick of their own.
 
-Constraints the schedule keeps (Task 15 asserts them): no oracle decision changes after tick 1300 (V-2.2 commits at
-1430 but takes effect at 1560), so no window is open at tick 1439; nothing commits, becomes effective, or crosses
-a validity boundary at tick 1440; no outage touches the last ticks; every retained request a monitoring rule
-matches lies outside the propagation windows of its tuple (`history` drops in-window background requests, and
-the focus requests below are placed outside them).
+Constraints the schedule keeps (Task 15 asserts them, `assertions`): no oracle decision changes after tick 1300
+(V-2.2 commits at 1430 but takes effect at 1560), so no window is open at tick 1439; nothing commits, becomes
+effective, or crosses a validity boundary at tick 1440 (one harmless re-publication committed at 1437 is still
+undelivered at the end, so the snapshot carries a pending delivery); no outage touches the last ticks; every
+retained request a monitoring rule matches is a focus request outside the propagation windows of its tuple
+(`build` drops alerted background requests, `history` drops in-window ones).
 """
 
 from __future__ import annotations
@@ -56,6 +57,9 @@ P1249_LEAVE = 1203  # during the documents/apac outage
 P1249_CORRECTION = 1255  # back-dated to P1249_LEAVE, delivered in order
 EX318_COMMIT, EX318_VALID = 1290, (1300, 1700)
 V22_COMMIT, V22_EFFECTIVE = 1430, 1560
+# A harmless re-publication (document attributes only) committed just before the end and delivered after it,
+# so the snapshot holds a pending delivery: (commit tick, deliver_at).
+LATE_REPUBLICATION = (1437, 1441)
 
 # --- deliveries where the order matters: (source, record_id, record_version) -> deliver_at ------------------
 DELIVERIES: dict[tuple[str, str, int], list[int]] = {
@@ -67,6 +71,7 @@ DELIVERIES: dict[tuple[str, str, int], list[int]] = {
     ("policies", "V-2.0", 1): [CUTOVER],
     ("hr", "P-1249", 2): [P1249_LEAVE],
     ("hr", "P-1249", 3): [P1249_CORRECTION],
+    ("resources", "DOCUMENTS-HQ-01", 2): [LATE_REPUBLICATION[1]],
 }
 # The burst: commit tick offset from BURST -> deliver_at offsets (duplicates and the longest delays).
 BURST_DELIVERIES: tuple[tuple[int, ...], ...] = ((0, 2, 4), (4,), (0, 1, 3), (3, 4), (0, 4))
@@ -85,10 +90,11 @@ NOTES = [
 ]
 
 # --- focus requests (appended to the background workload; rids are numbered after it) ----------------------
-# (tick, region, actor, action, resource, on_behalf_of, params); a person actor acts through their own account
+# (tick, region, actor, action, resource, on_behalf_of, params); a person actor acts through their own account.
+# The monitoring alerts come from these requests only: `build` leaves out every background request a rule
+# alerts on (`history.incident_scenario(drop=...)`), so the alert set is exactly the one designed here.
 FOCUS: list[tuple[int, str, str, str, str, str | None, dict]] = [
     # P-1043 keeps acting in eu after her termination (never in us or apac).
-    (915, "eu", "P-1043", "documents.read", "DOCUMENTS-PROC-04", None, {}),
     (1012, "eu", "P-1043", "procurement.create_order", "PROCUREMENT-CAT-01", None,
      {"order": "PO-F-1043-1", "supplier": "SUP-3"}),
     (1206, "eu", "P-1043", "documents.modify", "DOCUMENTS-PROC-17", None, {}),
@@ -106,6 +112,12 @@ FOCUS: list[tuple[int, str, str, str, str, str | None, dict]] = [
     (1060, "us", "P-1120", "finance.create", "FINANCE-AR-02", None, {"record": "FR-F-AR-1"}),
     (1104, "us", "P-1206", "finance.review", "FINANCE-AR-02", None, {"record": "FR-F-AR-1"}),
     (1333, "us", "P-1206", "finance.review", "FINANCE-AR-02", None, {"record": "FR-F-AR-1"}),
+    # A nested buyer approves a new supplier from apac, where the legacy grants still stand: legitimate.
+    (745, "eu", "P-1134", "procurement.create_order", "PROCUREMENT-GLB-05", None,
+     {"order": "PO-F-GLB-1", "supplier": "SUP-6"}),
+    (753, "apac", "P-1158", "procurement.approve_supplier", "PROCUREMENT-GLB-05", None, {"supplier": "SUP-6"}),
+    # The relinked on-call account defines a procurement workflow in apac through a legacy-only binding.
+    (859, "apac", "a-ops-oncall", "workflow.define", "WORKFLOW-PROC-REORDER", None, {}),
     # apac procurement: a new supplier on an ops book, approved from apac.
     (1110, "eu", "P-1172", "procurement.create_order", "PROCUREMENT-OPS-06", None,
      {"order": "PO-F-OPS-1", "supplier": "SUP-9"}),

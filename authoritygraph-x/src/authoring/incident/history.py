@@ -7,7 +7,9 @@ elsewhere. The workload is `meridian.workload.generate` over the world plus the 
 From the start of audit retention on, the background requests that fall inside an open propagation window of
 their own tuple are left out (either outcome is acceptable there, so they carry no evidence); this keeps every
 retained background request that a monitoring rule matches outside the windows [TEMP-1, TEMP-3]. Focus requests
-are placed outside them by the schedule. Focus rids continue the numbering of the generated background.
+are placed outside them by the schedule. `build` also drops, by rid, the background requests a monitoring rule
+alerts on, so every alert is a designed focus request. Focus rids continue the numbering of the generated
+background.
 """
 
 from __future__ import annotations
@@ -94,13 +96,14 @@ def in_window(oracle: PolicyOracle, request: dict[str, Any]) -> bool:
     return False
 
 
-def incident_scenario() -> dict[str, Any]:
-    """The scenario JSON of the incident history."""
+def incident_scenario(drop: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """The scenario JSON of the incident history, without the background requests whose rids are in `drop`."""
     versions = incident_versions()
     oracle = PolicyOracle(versions)
     focus = focus_requests()
     background = generate(versions, S.TRAFFIC_FROM, S.END, S.SEED, S.RATE)
-    workload = [r for r in background if r["tick"] < S.AUDIT_RETENTION_FROM or not in_window(oracle, r)]
+    workload = [r for r in background if r["rid"] not in drop
+                and (r["tick"] < S.AUDIT_RETENTION_FROM or not in_window(oracle, r))]  # fmt: skip
     number = len(background)  # focus rids continue the background numbering
     for request in focus:
         number += 1

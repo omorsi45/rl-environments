@@ -22,7 +22,7 @@ from typing import Any
 from authoring.incident import evidence
 from authoring.incident import schedule as S
 from authoring.incident.alerts import scan
-from authoring.incident.history import incident_scenario
+from authoring.incident.history import focus_requests, incident_scenario
 from authoring.incident.metrics import make_metrics
 from authoring.incident.tickets import make_tickets
 from independent_oracle.policy_model import PolicyOracle
@@ -86,26 +86,46 @@ def write_evidence(log: list[dict[str, Any]], directory: Path) -> dict[str, list
     return files
 
 
+def _alerted_background(log: list[dict[str, Any]], data: dict[str, Any]) -> set[str]:
+    """The rids of the background requests (workflow runs for their steps) that a monitoring rule alerts on."""
+    focus = {r["rid"] for r in data["workload"][len(data["workload"]) - len(focus_requests()):]}
+    alerted = {a["audit"].split(".", 1)[0] for a in scan(evidence.audit(log), evidence.versions(log))}
+    return alerted - focus
+
+
 def main(out: Path, controller_dir: Path | None = None) -> Path:
-    """Run the history with the shipped controller and write `out/incident/` and `out/incident_private/`."""
+    """Run the history with the shipped controller and write `out/incident/` and `out/incident_private/`.
+
+    The run is repeated without every background request the monitoring rules alert on until none is left
+    (removing a request can change later business outcomes, so this is a fixed point reached in a few runs), so
+    the alerts are exactly the designed focus requests."""
     out = Path(out)
     incident, private = out / "incident", out / "incident_private"
     for directory in (incident, private):
         if directory.exists():
             shutil.rmtree(directory)
-    data = incident_scenario()
-    scenario = scenario_io.from_json(data)
-    replay = incident / "replay" / "history.json"
-    scenario_io.save(scenario, replay)
     private.mkdir(parents=True)
+    drop: set[str] = set()
     with tempfile.TemporaryDirectory(dir=private) as work:
-        result = run_scenario(replay, Path(controller_dir or CONTROLLER), Path(work) / "run")
-        if result.status != "completed":
-            raise RuntimeError(f"the incident history did not complete: {result.status}")
+        for attempt in range(8):
+            data = incident_scenario(frozenset(drop))
+            replay = Path(work) / f"history-{attempt}.json"
+            scenario_io.save(scenario_io.from_json(data), replay)
+            result = run_scenario(replay, Path(controller_dir or CONTROLLER), Path(work) / f"run-{attempt}")
+            if result.status != "completed":
+                raise RuntimeError(f"the incident history did not complete: {result.status}")
+            log = [json.loads(line) for line in Path(result.obs_path).read_text(encoding="ascii").splitlines()]
+            more = _alerted_background(log, data)
+            if not more:
+                break
+            drop |= more
+        else:  # pragma: no cover
+            raise RuntimeError("alerted background requests keep appearing")
+        (incident / "replay").mkdir(parents=True)
+        shutil.copyfile(replay, incident / "replay" / "history.json")
         shutil.copyfile(result.obs_path, private / "observation.jsonl")
         (incident / "snapshot").mkdir(parents=True)
         shutil.copyfile(Path(result.final_snapshot) / "state.sqlite", incident / "snapshot" / "state.sqlite")
-    log = [json.loads(line) for line in (private / "observation.jsonl").read_text(encoding="ascii").splitlines()]
     write_evidence(log, incident / "evidence")
     return incident
 

@@ -367,6 +367,9 @@ def _timeline() -> list[tuple[int, str, str, dict[str, Any], int | None]]:
     add(S.V22_COMMIT, "policies", "V-2.2", {"binding_source": "central", "delegation_enabled": True,
                                             "non_delegable": ["documents.approve", "finance.approve"],
                                             "sensitive": sensitive}, S.V22_EFFECTIVE)  # fmt: skip
+    # --- a re-publication of document attributes, still in flight at the end ------------------------------------
+    hq = dict(docs["DOCUMENTS-HQ-01"], attributes={**docs["DOCUMENTS-HQ-01"]["attributes"], "retention": "10y"})
+    add(S.LATE_REPUBLICATION[0], "resources", "DOCUMENTS-HQ-01", hq)
     return out
 
 

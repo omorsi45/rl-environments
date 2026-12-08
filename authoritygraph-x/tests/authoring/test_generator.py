@@ -190,8 +190,9 @@ def test_scenarios_are_identical_under_another_hash_seed(tmp_path):
 
 def test_every_scenario_loads_and_has_a_snapshot(scenarios):
     """Catches a scenario that the runtime would refuse: unknown fields, a commit's effective_at that SRC-2 does not
-    allow for its source, a duplicate request id, or a missing initial snapshot."""
-    assert sorted(p.name for p in scenarios.iterdir() if p.is_dir()) == sorted(ALL_IDS)
+    allow for its source, a duplicate request id, or a missing initial snapshot. (S0 and S0R, the forward
+    scenarios `authoring.incident.forward` builds from the incident snapshot, live beside the generated ones.)"""
+    assert sorted(p.name for p in scenarios.iterdir() if p.is_dir() and p.name not in ("S0", "S0R")) == sorted(ALL_IDS)
     for sid in ALL_IDS:
         sc = scenario_io.load(scenarios / sid)  # SRC-2 effective_at rules are enforced by load
         assert sc.scenario_id == sid and sc.initial_snapshot == "initial"
