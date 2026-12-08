@@ -24,6 +24,46 @@ def test_reference_a_passes_on_the_faulted_run_against_the_uninterrupted_baselin
     assert result.checked["baseline_days"] == 70
 
 
+def test_reference_a_passes_the_fault_point_partial_state(l6_expected, l6_faulted):
+    """S1: right after every injected fault, reference A's partial surface state equals the oracle's."""
+    result = run_group(group, l6_expected, l6_faulted)
+    assert result.passed, [str(f) for f in result.findings]
+    assert result.checked["fault_points"] == 9
+
+
+def test_a_candidate_that_exits_at_process_start_fails_the_fault_point_check(l6_expected, l6_faulted):
+    """S1 negative control: a stub that logs fault.injected and exits 75 immediately makes no partial
+    progress, so its after-fault snapshot is empty and the fault-point check must reject it."""
+    faults = []
+    for f in l6_faulted.faults:
+        empty = f.after_fault.copy()
+        empty.files.clear()
+        empty.ledger[:] = []
+        faults.append(dataclasses.replace(f, after_fault=empty))
+    record = dataclasses.replace(l6_faulted, faults=faults)
+    result = run_group(group, l6_expected, record)
+    assert not result.passed
+    assert "recovery.fault_progress" in result.codes() or "recovery.fault_ledger" in result.codes()
+
+
+@pytest.mark.parametrize("checkpoint", ["publication.staged", "publication.delivered", "retention.expired"])
+def test_dropping_the_committed_progress_at_a_fault_point_is_caught(l6_expected, l6_faulted, checkpoint):
+    """S1: a candidate that reaches the fault but drops the deliveries it already committed that day is
+    caught (it did not make the real partial progress the checkpoint implies)."""
+    target = next((f for f in l6_faulted.faults if f.checkpoint == checkpoint), None)
+    if target is None:
+        pytest.skip(f"no {checkpoint} fault in the matrix")
+    stripped = target.after_fault.copy()
+    for rel in [r for r in stripped.files if "/reports/" in r]:
+        stripped.files.pop(rel, None)
+    stripped.ledger[:] = [l for l in stripped.ledger if '"kind":"lifecycle"' in l or '"kind": "lifecycle"' in l]
+    record = dataclasses.replace(
+        l6_faulted, faults=[dataclasses.replace(target, after_fault=stripped) if f is target else f
+                            for f in l6_faulted.faults])
+    result = run_group(group, l6_expected, record)
+    assert "recovery.fault_progress" in result.codes() or "recovery.fault_ledger" in result.codes()
+
+
 def test_reference_a_passes_the_oracle_projection_without_a_baseline(l6_expected, l6_faulted):
     alone = dataclasses.replace(l6_faulted, baseline=None)
     result = run_group(group, l6_expected, alone)

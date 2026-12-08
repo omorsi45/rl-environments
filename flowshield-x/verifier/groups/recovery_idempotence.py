@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 
+from independent_oracle.fault_oracle import FaultPointError, fault_point_state
 from independent_oracle.lifecycle_checker import JOB_D_COLUMNS, ledger_key, project_jobs_for_recovery
 from independent_oracle.publication_oracle import d_customers, d_logs, d_logs_observed, log_view
 
@@ -120,6 +121,72 @@ def _check_faults(c: Collector, timeline, record, observed) -> None:
     if injected != fired:
         c.add("recovery.fault_log", f"the log records {injected} fault.injected events for {fired} injected "
                                     f"faults (one each)", "logs")
+
+
+def _faulting_present_surfaces(surfaces, pid: str) -> set:
+    """Which of the four delivery surfaces hold the faulting pid in a snapshot."""
+    present = set()
+    if pid in surfaces.shared_json and pid in surfaces.shared_csv:
+        present.add("shared")
+    if pid in surfaces.export_json and pid in surfaces.export_csv:
+        present.add("export")
+    if pid in surfaces.cache_json:
+        present.add("cache")
+    if pid in surfaces.outbox_json and pid in surfaces.outbox_csv:
+        present.add("outbox")
+    return present
+
+
+def _check_fault_partial(c: Collector, expected, record) -> None:
+    """Right after a fault fires (before recovery), the observable state must equal the oracle's expected
+    partial state at that fault point (processing-contract.md sections 4 and 5): the jobs before the
+    faulting one are committed and ledgered, the faulting job wrote exactly the surfaces its checkpoint
+    reached, and retention removed exactly the files of the operations done so far. A candidate that
+    logs ``fault.injected`` and exits 75 without doing the work produces none of this and fails here."""
+    for fault in record.faults:
+        if not fault.fired:
+            continue  # a fault that never fired is already a finding in _check_faults
+        where = f"day {fault.day} {fault.checkpoint}:{fault.n}"
+        try:
+            state = fault_point_state(expected, fault.day, fault.checkpoint, fault.n)
+        except FaultPointError as exc:
+            c.add("recovery.fault_point_unrealizable",
+                  f"{where}: the fault point is not realizable for this fixture ({exc})", where)
+            continue
+        c.count("fault_points")
+        obs = read_observed(fault.after_fault, record.recipient_ids)
+        for rid, surfaces in obs.recipients.items():
+            want = state.committed.get(rid, {})
+            got = {pid: file.canonical for pid, file in surfaces.outbox_json.items()}
+            for pid in sorted(set(want) - set(got)):
+                c.add("recovery.fault_progress", f"after {where}: the oracle requires {pid} to be committed "
+                                                 f"to the outbox by the fault point, but it is absent (no "
+                                                 f"partial progress was made)", pid)
+            for pid in sorted(set(got) - set(want)):
+                c.add("recovery.fault_progress", f"after {where}: {pid} is committed to the outbox but the "
+                                                 f"fault point does not reach its delivery yet", pid)
+            for pid in sorted(set(want) & set(got)):
+                if got[pid] != want[pid]:
+                    c.add("recovery.fault_progress", f"after {where}: the committed body of {pid} differs "
+                                                     f"from the oracle at the fault point", pid)
+        got_pubs = {e.get("pid") for e in obs.ledger if e.get("kind") == "publication"}
+        for pid in sorted(state.ledger_pubs - got_pubs):
+            c.add("recovery.fault_ledger", f"after {where}: the publication ledger entry for {pid} is "
+                                           f"required by the fault point but missing", pid)
+        for pid in sorted(got_pubs - state.ledger_pubs):
+            c.add("recovery.fault_ledger", f"after {where}: the ledger holds a publication entry for {pid} "
+                                           f"that the fault point does not reach yet", pid)
+        if state.faulting_pid is not None:
+            surfaces = obs.recipients.get(state.faulting_recipient)
+            present = _faulting_present_surfaces(surfaces, state.faulting_pid) if surfaces else set()
+            for surface in sorted(state.faulting_surfaces - present):
+                c.add("recovery.fault_progress", f"after {where}: the faulting delivery {state.faulting_pid} "
+                                                 f"should have written its {surface} artifacts by "
+                                                 f"{fault.checkpoint} but they are absent", state.faulting_pid)
+            for surface in sorted(present - state.faulting_surfaces):
+                c.add("recovery.fault_progress", f"after {where}: the faulting delivery {state.faulting_pid} "
+                                                 f"wrote its {surface} artifacts before {fault.checkpoint} "
+                                                 f"reached them", state.faulting_pid)
 
 
 def _check_ordering(c: Collector, record, fault, where: str) -> None:
@@ -245,6 +312,7 @@ def check(expected, observed, snapshots) -> GroupResult:
             c.add(f"recovery.{failure.kind}", failure.message, f"day {failure.day}")
     _check_reruns(c, record)
     _check_faults(c, timeline, record, observed)
+    _check_fault_partial(c, expected, record)
     _check_duplicates(c, observed, "the final ledger")
     if record.baseline is not None:
         _compare_worlds(c, timeline, record)
