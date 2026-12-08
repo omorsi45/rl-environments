@@ -345,17 +345,6 @@ theorem disk_crash_two_replace (d : Disk) (w₁ w₂ : Write) (h₁ : w₁.isApp
 
 end Aegis.Proofs.Common
 
-/-! The shared lemmas use only the allowed axioms (`propext`, `Classical.choice`,
-`Quot.sound`); three representative ones are pinned here. -/
-
-/-- info: 'Aegis.Proofs.Common.materialize_append' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Common.materialize_append
-
-/-- info: 'Aegis.Proofs.Common.lookup_materialize_some' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Common.lookup_materialize_some
-
-/-- info: 'Aegis.Proofs.Common.disk_crash_append' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Common.disk_crash_append
+/-! Axioms are checked on the 17 obligation theorems (their transitive closure) by the
+authoring test `tests/test_reference_a_proofs.py` and by the grader's audit; this shared file
+pins nothing, so an allowed axiom (`Classical.choice`) added by a refactor does not break it. -/

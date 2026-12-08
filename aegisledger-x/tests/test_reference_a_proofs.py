@@ -1,5 +1,9 @@
 """Engine A's proofs, checked independently of the build that produced them.
 
+This is an authoring check, not the grader: it type-checks up to definitional equality inside
+an environment that includes the solution's own modules. The grader (P4) audits `Expr`
+equality and replays the kernel on a reference trusted environment.
+
 The reference solution `reference_solutions/journal_oriented` (with the common overlay) is
 built with warnings as errors into its own build directory. A generated `Check.lean` then
 restates every obligation of `specification/obligations.json` as an `example` of the exact
@@ -71,6 +75,7 @@ def run_check(assembled, entries):
         cwd=assembled,
         capture_output=True,
         text=True,
+        timeout=600,
     )
     return result.returncode, result.stdout + result.stderr
 
@@ -96,7 +101,7 @@ def assembled():
     path = aegis_build() / name
     try:
         assert result.returncode == 0, (
-            f"engine A build failed (exit {result.returncode}):\n{result.stderr[-4000:]}"
+            f"engine A build failed (exit {result.returncode}):\n{result.stdout[-4000:]}\n{result.stderr[-4000:]}"
         )
         yield path
     finally:
@@ -130,6 +135,7 @@ def test_harness_rejects_a_theorem_paired_with_the_wrong_prop(assembled):
     wrong[0]["prop"] = entries[1]["prop"]  # o01_fresh_boot stated as Progress
     code, output = run_check(assembled, wrong)
     assert code != 0, output
+    assert "mismatch" in output.lower(), output
 
 
 @pytest.mark.slow
@@ -139,3 +145,4 @@ def test_harness_rejects_a_nonexistent_theorem(assembled):
     missing[0]["theorem"] = "Aegis.Proofs.o00_not_there"
     code, output = run_check(assembled, missing)
     assert code != 0, output
+    assert "unknown" in output.lower() and "o00_not_there" in output, output
