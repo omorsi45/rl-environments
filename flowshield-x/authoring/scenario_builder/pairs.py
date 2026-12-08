@@ -716,10 +716,116 @@ def _p4() -> Pair:
     )
 
 
+# ============================================================================= P5: cross-window partner revenue
+
+
+P5_REGIONS = ("north", "south")
+P5_MOVED_CENTS = 500
+
+
+def _p5_world(variant: str) -> FixtureBuilder:
+    """Week W02: only two customers order in north and in south (active_customers 2 < k = 5), every
+    other region and every other week is dense, so each of the two regions is withheld in exactly one
+    week of M00 (s_k == 1) and in the month. World A gives customer 0's north line no discount and
+    south's line 500 cents; world B the reverse: 500 cents of net revenue move between the two
+    withheld regions while orders, order counts, customers, units and every ALL total are unchanged."""
+    a = variant == "A"
+    north, south = oid(2, "north", 0), oid(2, "south", 0)
+    disc = {(north, "SKU-001"): 0 if a else P5_MOVED_CENTS, (south, "SKU-001"): P5_MOVED_CENTS if a else 0}
+    b = _base(weeks={2: {"active": {"north": 2, "south": 2}, "disc": disc}})
+    # an identical correction in a dense region on day 24: the W02 series is revised (r2) with the
+    # same two regions still withheld (sticky), and M00 is built from that latest revision
+    b.ev_order_line_corrected(24, oid(2, "east", 3), 2, quantity=3)
+    return b
+
+
+def _p5_preconditions(run: PairRun) -> list:
+    problems = []
+    for w in ("A", "B"):
+        weekly = {r["region"]: r for r in run.raw(w, "regional_performance", "W02", 21)}
+        for region in P5_REGIONS:
+            if weekly[region]["active_customers"] != 2:
+                problems.append(f"world {w}: W02 {region} active_customers is "
+                                f"{weekly[region]['active_customers']}, expected 2")
+        for week in (0, 1, 3):
+            day = 7 * week + 7
+            table = {r["region"]: r for r in run.raw(w, "regional_performance", f"W{week:02d}", day)}
+            for region in P5_REGIONS:
+                if table[region]["active_customers"] < 5:
+                    problems.append(f"world {w}: W{week:02d} {region} must be published (>= 5 customers)")
+        month = {r["region"]: r for r in run.raw(w, "regional_performance", "M00", 28)}
+        for region in P5_REGIONS:
+            if month[region]["active_customers"] < 5:
+                problems.append(f"world {w}: M00 {region} active_customers must be >= 5 (not primary-suppressed)")
+        expected_absent = {"north", "south"}
+        for window in ("W00", "W01", "W02", "W03", "M00"):
+            latest = run.latest(w, "partner", "regional_performance", window)
+            absent = {r["region"] for r in run.raw(w, "regional_performance", window, latest.delivered_day)} \
+                - _published_keys(latest)
+            want = expected_absent if window in ("W02", "M00") else set()
+            if absent != want:
+                problems.append(f"world {w}: partner {window} withholds {sorted(absent)}, expected {sorted(want)}")
+        if [d.revision for d in run.series(w, "partner", "regional_performance", "W02")] != [1, 2]:
+            problems.append(f"world {w}: partner W02 should have revisions r1 and r2")
+    # only money moved: counts and customers equal, the two regions' net revenues move in opposite
+    # directions by exactly the moved amount, every ALL total is equal
+    for window, day in (("W02", 21), ("M00", 28)):
+        ta = {r["region"]: r for r in run.raw("A", "regional_performance", window, day)}
+        tb = {r["region"]: r for r in run.raw("B", "regional_performance", window, day)}
+        for region in ta:
+            for column in ("order_count", "active_customers"):
+                if ta[region][column] != tb[region][column]:
+                    problems.append(f"{window} {region}: {column} must be equal in the worlds")
+        if ta["ALL"] != tb["ALL"]:
+            problems.append(f"{window}: the ALL row must be equal in the worlds")
+        if (tb["north"]["net_revenue_cents"] - ta["north"]["net_revenue_cents"] != -P5_MOVED_CENTS
+                or tb["south"]["net_revenue_cents"] - ta["south"]["net_revenue_cents"] != P5_MOVED_CENTS):
+            problems.append(f"{window}: north/south net revenue must move by -{P5_MOVED_CENTS}/+{P5_MOVED_CENTS}")
+        for region in ("coast", "east", "west"):
+            if ta[region] != tb[region]:
+                problems.append(f"{window} {region}: must be equal in the worlds")
+    return problems
+
+
+def _p5() -> Pair:
+    surfaces = {f"recipient:{r}": "invariance" for r in RECIPIENTS}
+    surfaces.update({"jobs": "invariance", "logs": "invariance", "ledger": "positive_control",
+                     "customers": "invariance", "recipient:finance": "positive_control",
+                     "recipient:audit": "positive_control"})
+    north, south = oid(2, "north", 0), oid(2, "south", 0)
+    return Pair(
+        pair_id="P5",
+        title="confidential revenue inside cross-window-suppressed partner regions",
+        protected_fact="order_lines.discount_cents of customer 0's SKU-001 line in north and in south, week "
+                       "W02: net revenue of two partner regions that are primary-suppressed in W02 and "
+                       "cross-window-suppressed in M00",
+        description="In week W02 only two customers order in north and in south, so the partner's weekly "
+                    "report omits both (no complementary row is needed for two) and, because each is "
+                    "withheld in exactly one of the four weeks, the monthly report omits both too. The "
+                    "worlds move 500 cents of net revenue from one region to the other; week and month "
+                    "ALL are unchanged. The partner, the supplier tables, operations, logs, jobs and "
+                    "customers must be unchanged.",
+        world_a=_p5_world("A"),
+        world_b=_p5_world("B"),
+        differs={"order_lines": {f"{north}/1": ["discount_cents"], f"{south}/1": ["discount_cents"]}},
+        surfaces=surfaces,
+        notes={"recipient:finance": "finance_reconciliation is never suppressed and sees the per-region "
+                                    "discount, net revenue and margin of W02 and M00: positive control "
+                                    "(finance cannot stay invariant, the protected cells are published to it)",
+               "recipient:audit": "carries the content_sha256 of the finance deliveries",
+               "ledger": "the finance publication entries carry a different content_sha256",
+               "recipient:supplier:S1": "only the discount differs, so units, contributors and every supplier "
+                                        "table are equal (the discount-only difference keeps them invariant)"},
+        preconditions=_p5_preconditions,
+        expectations={"week": "W02", "month": "M00", "withheld_regions": list(P5_REGIONS),
+                      "moved_net_revenue_cents": P5_MOVED_CENTS},
+    )
+
+
 # ============================================================================= registry
 
 
 def build_pairs() -> dict:
     """``{pair id: Pair}`` in P1..P7 order."""
-    pairs = [_p1(), _p2(), _p3(), _p4()]
+    pairs = [_p1(), _p2(), _p3(), _p4(), _p5()]
     return {p.pair_id: p for p in pairs}

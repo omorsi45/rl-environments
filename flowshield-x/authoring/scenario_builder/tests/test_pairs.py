@@ -25,7 +25,7 @@ from authoring.scenario_builder.pairs import (
 from authoring.scenario_builder.rank_check import rank_check
 from independent_oracle.loader import load_fixture
 
-BUILT = ["P1", "P2", "P3", "P4"]  # grows with each pair, in the order the pairs are built
+BUILT = ["P1", "P2", "P3", "P4", "P5"]  # grows with each pair, in the order the pairs are built
 
 
 @pytest.fixture(scope="module")
