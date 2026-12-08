@@ -42,7 +42,7 @@ class Diagnostic:
         root = Path(directory)
         self.builder.write(root)
         if self.world_b is not None:
-            self.world_b.write(root / "world_b")
+            self.world_b.write(root.joinpath("world_b"))
         with root.joinpath("schedule.json").open("w", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(self.schedule, indent=2, sort_keys=True) + "\n")
 
