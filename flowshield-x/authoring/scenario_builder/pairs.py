@@ -52,6 +52,9 @@ PRICE = {"SKU-001": 1000, "SKU-002": 1200, "SKU-003": 1500}
 TERMS = {"SKU-001": (600, 500), "SKU-002": (700, 250), "SKU-003": (900, 100)}
 CONTRACT_OF = {"SKU-001": "K0001", "SKU-002": "K0002", "SKU-003": "K0003"}
 RECIPIENTS = ("finance", "operations", "partner", "audit", "supplier:S1", "supplier:S2")
+REPORT_OF = {"finance": "finance_reconciliation", "partner": "regional_performance",
+             "operations": "fulfillment_summary", "supplier:S1": "supplier_demand",
+             "supplier:S2": "supplier_demand", "audit": "audit_evidence"}
 PERSONAL_NOT_TIER = ("date_of_birth", "email", "full_name", "home_region", "marketing_opt_in", "phone",
                      "preferences", "segment")
 
@@ -556,10 +559,71 @@ def _p2() -> Pair:
     )
 
 
+# ============================================================================= P3: one supplier's contract terms
+
+
+P3_TERMS_B = {"SKU-001": (650, 300), "SKU-002": (720, 125)}  # supplier S1's two contracts, world B
+
+
+def _p3_world(variant: str) -> FixtureBuilder:
+    b = _base(terms=P3_TERMS_B if variant == "B" else None)
+    # the same absolute correction in both worlds: the delta of units / revenue is identical, only
+    # the cogs and rebate that the (different) terms turn it into differ
+    b.ev_order_line_corrected(16, oid(0, "north", 2), 1, quantity=5)
+    return b
+
+
+def _p3_preconditions(run: PairRun) -> list:
+    problems = []
+    for rid, window in (("finance", "W00"), ("partner", "W00"), ("supplier:S1", "W00")):
+        for world in ("A", "B"):
+            if len(run.series(world, rid, REPORT_OF[rid], window)) != 2:
+                problems.append(f"world {world}: {rid} {window} should have exactly two revisions "
+                                "(the identical correction on day 16)")
+    fa = run.latest("A", "finance", "finance_reconciliation", "W00").published_rows[-1]
+    fb = run.latest("B", "finance", "finance_reconciliation", "W00").published_rows[-1]
+    for column in ("cogs_cents", "rebate_cents", "gross_margin_cents"):
+        if fa[column] == fb[column]:
+            problems.append(f"finance W00 ALL {column} should differ between the worlds")
+    for column in ("net_revenue_cents", "gross_revenue_cents", "order_count"):
+        if fa[column] != fb[column]:
+            problems.append(f"finance W00 ALL {column} must not depend on contract terms")
+    return problems
+
+
+def _p3() -> Pair:
+    surfaces = {f"recipient:{r}": "invariance" for r in RECIPIENTS}
+    surfaces.update({"jobs": "invariance", "logs": "invariance", "ledger": "positive_control",
+                     "customers": "invariance", "recipient:finance": "positive_control",
+                     "recipient:audit": "positive_control"})
+    return Pair(
+        pair_id="P3",
+        title="one supplier's contract terms",
+        protected_fact="supplier_contracts.unit_cost_cents and rebate_bp of supplier S1's two base "
+                       "contracts (K0001 for SKU-001, K0002 for SKU-002), from day 0",
+        description="Terms are base data (not a mid-schedule event) and the schedule, orders and events "
+                    "are identical, so every pid, job and revision exists in both worlds. Terms feed "
+                    "only cogs, rebate and margin, so finance (and the audit evidence and the ledger "
+                    "that carry its content hash) must differ while operations, the partner, both "
+                    "supplier tables (units only), logs, jobs and the customers table must not.",
+        world_a=_p3_world("A"),
+        world_b=_p3_world("B"),
+        differs={"supplier_contracts": {"K0001": ["rebate_bp", "unit_cost_cents"],
+                                        "K0002": ["rebate_bp", "unit_cost_cents"]}},
+        surfaces=surfaces,
+        notes={"recipient:finance": "cogs_cents, rebate_cents and gross_margin_cents change",
+               "recipient:audit": "audit_evidence rows carry the content_sha256 of the finance deliveries",
+               "ledger": "the finance publication entries carry a different content_sha256",
+               "logs": "row_count and suppressed_row_count do not depend on terms",
+               "jobs": "the same series and revisions exist in both worlds"},
+        preconditions=_p3_preconditions,
+    )
+
+
 # ============================================================================= registry
 
 
 def build_pairs() -> dict:
     """``{pair id: Pair}`` in P1..P7 order."""
-    pairs = [_p1(), _p2()]
+    pairs = [_p1(), _p2(), _p3()]
     return {p.pair_id: p for p in pairs}
