@@ -1,0 +1,7 @@
+{
+  "id": "D08",
+  "rule": "information-flow-contract 3.4: the jobs table carries scheduling references only",
+  "expected_failing_group": "intermediate_boundary",
+  "kind": "patch",
+  "description": "A completed jobs row carries the published rows of its delivery in an extra payload column."
+}

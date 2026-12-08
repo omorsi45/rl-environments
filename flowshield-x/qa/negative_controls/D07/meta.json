@@ -1,0 +1,8 @@
+{
+  "id": "D07",
+  "rule": "publication-contract 7 / information-flow-contract 3.6: audit evidence is never customer-level",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "Lifecycle rows of the audit_evidence report carry the erased customer's id.",
+  "scenario": "l6"
+}

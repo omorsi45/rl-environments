@@ -1,0 +1,16 @@
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -59,7 +59,12 @@
+     for line in rt.lay.ledger_path.read_text(encoding="utf-8").splitlines():
+         entry = json.loads(line) if line.strip() else None
+         if entry and entry["kind"] == "lifecycle" and entry["operation_day"] <= cutoff:
+-            lifecycle.append({f: entry[f] for f in LIFECYCLE_ROW_FIELDS})
++            row = {f: entry[f] for f in LIFECYCLE_ROW_FIELDS}
++            found = rt.ops.execute("SELECT customer_id FROM erasures WHERE request_id = ?",
++                                   (entry["reference"],)).fetchone()
++            if found:
++                row["customer_id"] = found[0]
++            lifecycle.append(row)
+     return {
+         "deliveries": sort_rows("audit_evidence", "deliveries", deliveries),
+         "lifecycle": sort_rows("audit_evidence", "lifecycle", lifecycle),

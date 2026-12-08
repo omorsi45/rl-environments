@@ -1,0 +1,11 @@
+--- a/northstar/runtime.py
++++ b/northstar/runtime.py
+@@ -80,7 +80,7 @@
+             if not have:  # the typed event tables are derived once per fixture; events never change
+                 ingest.explode_events(self.con)
+             self._exploded = True
+-        ingest.materialize(self.con, self.day, erasure_through=-1)
++        ingest.materialize(self.con, 0, erasure_through=-1)
+         erased = self.erased_customers(self.day)
+         if erased:
+             nulls = ", ".join(f"{c} = NULL" for c in PERSONAL)

@@ -1,0 +1,7 @@
+{
+  "id": "D06",
+  "rule": "information-flow-contract 3: the operations support section carries no confidential note",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "Each support-section row carries an excerpt of a ticket's confidential agent note."
+}

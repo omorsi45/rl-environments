@@ -1,0 +1,11 @@
+--- a/northstar/transforms.py
++++ b/northstar/transforms.py
+@@ -111,7 +111,7 @@
+         FROM eff_returns r
+         JOIN eff_lines l ON l.order_id = r.order_id AND l.line_no = r.line_no
+         JOIN eff_orders o ON o.order_id = r.order_id
+-        WHERE r.day BETWEEN {f} AND {last}""")
++        WHERE o.order_day BETWEEN {f} AND {last}""")
+ 
+ 
+ def _by_bytes(value: str) -> bytes:

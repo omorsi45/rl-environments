@@ -1,0 +1,11 @@
+--- a/northstar/transforms.py
++++ b/northstar/transforms.py
+@@ -100,7 +100,7 @@
+         JOIN eff_lines l ON l.order_id = w.order_id
+         LEFT JOIN eff_contract_terms t
+           ON t.sku = l.sku AND t.from_day <= w.order_day
+-         AND (t.to_day IS NULL OR w.order_day < t.to_day)""")
++         AND (t.to_day IS NULL OR w.order_day <= t.to_day)""")
+     missing = con.execute(
+         "SELECT order_id, sku FROM w_lines WHERE NOT cancelled AND no_terms LIMIT 1").fetchone()
+     if missing:

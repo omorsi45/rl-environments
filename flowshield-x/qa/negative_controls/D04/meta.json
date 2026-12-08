@@ -1,0 +1,7 @@
+{
+  "id": "D04",
+  "rule": "business-metrics 2.1/2.5: a return belongs to the windows of its event day",
+  "expected_failing_group": "analytical",
+  "kind": "patch",
+  "description": "Returns are attributed to the window of the original order's day instead of the return event day."
+}

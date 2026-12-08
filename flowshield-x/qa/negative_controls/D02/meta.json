@@ -1,0 +1,7 @@
+{
+  "id": "D02",
+  "rule": "business-metrics 2.1: a correction belongs to the order's own windows",
+  "expected_failing_group": "analytical",
+  "kind": "patch",
+  "description": "A line correction is applied only when its event day falls in the same week as the order day, so a late correction never reaches the windows of the order it corrects."
+}

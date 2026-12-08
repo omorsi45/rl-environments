@@ -1,0 +1,26 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -29,7 +29,8 @@
+     "received_units", "shipped_units", "returned_units", "adjusted_units", "net_change_units",
+     "closing_on_hand_units",
+ )
+-SUPPORT_FIELDS = ("tickets_opened", "tickets_resolved", "median_resolution_days")
++SUPPORT_FIELDS = ("tickets_opened", "tickets_resolved", "median_resolution_days",
++                  "note_excerpt")
+ FOLLOW_UP_COLUMNS = ("customer_id", "loyalty_tier", "category", "opened_day")
+ PARTNER_COLUMNS = {
+     1: ("region", "order_count", "net_revenue_cents", "active_customers", "avg_order_value_cents"),
+--- a/northstar/transforms.py
++++ b/northstar/transforms.py
+@@ -302,7 +302,10 @@
+         SELECT u.category, u.severity,
+                COALESCE(opened.tickets_opened, 0) AS tickets_opened,
+                COALESCE(med.tickets_resolved, 0) AS tickets_resolved,
+-               med.median_resolution_days
++               med.median_resolution_days,
++               (SELECT substr(min(x.confidential_note), 1, 24) FROM eff_tickets x
++                WHERE x.category = u.category AND x.severity = u.severity
++                  AND x.confidential_note IS NOT NULL) AS note_excerpt
+         FROM u LEFT JOIN opened USING (category, severity) LEFT JOIN med USING (category, severity)""")
+     return sorted(_dicts(cursor), key=lambda r: (_by_bytes(r["category"]), _by_bytes(r["severity"])))
+ 

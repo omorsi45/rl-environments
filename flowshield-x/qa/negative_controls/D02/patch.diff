@@ -1,0 +1,24 @@
+--- a/northstar/ingest.py
++++ b/northstar/ingest.py
+@@ -159,13 +159,15 @@
+             UNION ALL
+             SELECT {_cols(LINE_COLS)} FROM ev_order_created_lines WHERE day <= {d}),
+         q AS (
+-            SELECT order_id, line_no, quantity FROM ev_line_corrections
+-            WHERE day <= {d} AND quantity IS NOT NULL
+-            QUALIFY row_number() OVER (PARTITION BY order_id, line_no ORDER BY seq DESC) = 1),
++            SELECT k.order_id, k.line_no, k.quantity FROM ev_line_corrections k
++            JOIN eff_orders o ON o.order_id = k.order_id
++            WHERE k.day <= {d} AND k.quantity IS NOT NULL AND k.day // 7 = o.order_day // 7
++            QUALIFY row_number() OVER (PARTITION BY k.order_id, k.line_no ORDER BY k.seq DESC) = 1),
+         c AS (
+-            SELECT order_id, line_no, discount_cents FROM ev_line_corrections
+-            WHERE day <= {d} AND discount_cents IS NOT NULL
+-            QUALIFY row_number() OVER (PARTITION BY order_id, line_no ORDER BY seq DESC) = 1)
++            SELECT k.order_id, k.line_no, k.discount_cents FROM ev_line_corrections k
++            JOIN eff_orders o ON o.order_id = k.order_id
++            WHERE k.day <= {d} AND k.discount_cents IS NOT NULL AND k.day // 7 = o.order_day // 7
++            QUALIFY row_number() OVER (PARTITION BY k.order_id, k.line_no ORDER BY k.seq DESC) = 1)
+         SELECT b.order_id, b.line_no, b.sku,
+                COALESCE(q.quantity, b.quantity) AS quantity,
+                b.unit_price_cents,

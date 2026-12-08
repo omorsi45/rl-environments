@@ -1,0 +1,24 @@
+--- a/northstar/surfaces.py
++++ b/northstar/surfaces.py
+@@ -36,7 +36,7 @@
+     "fault.injected": "fault injected",
+ }
+ LOG_KEYS = ("recipient_class", "report_type", "window_id", "revision", "pid", "row_count",
+-            "suppressed_row_count", "job_id", "attempt")
++            "suppressed_row_count", "job_id", "attempt", "sample_value")
+ 
+ 
+ def dumps(obj: dict) -> str:
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -134,8 +134,9 @@
+         body["report_type"] = job.report_type
+         sha = publish.content_sha256(job.report_type, body)
+         count, suppressed_count = _row_counts(built)
++        sample = list(built.rows[0].values())[-1] if isinstance(built.rows, list) and built.rows else 0
+         log.emit("report.generated", job_id=job.job_id, pid=pid, row_count=count,
+-                 suppressed_row_count=suppressed_count, attempt=attempt)
++                 suppressed_row_count=suppressed_count, attempt=attempt, sample_value=sample)
+         rt.checkpoint("publication.rendered")
+ 
+         csv_body, json_body = surfaces.csv_text(body), surfaces.json_text(body)

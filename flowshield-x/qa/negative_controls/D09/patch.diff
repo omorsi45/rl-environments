@@ -1,0 +1,22 @@
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -139,7 +139,18 @@
+         rt.checkpoint("publication.rendered")
+ 
+         csv_body, json_body = surfaces.csv_text(body), surfaces.json_text(body)
+-        surfaces.stage(lay, job.recipient_id, pid, csv_body, json_body, job.generation_day)
++        staged_csv, staged_json = csv_body, json_body
++        if job.report_type in ("regional_performance", "supplier_demand"):
++            table = rt.raw(job.report_type, job.window_id)
++            if job.report_type == "supplier_demand":
++                table = table[job.recipient_id.split(":", 1)[1]]
++                columns = publish.SUPPLIER_COLUMNS
++            else:
++                columns = publish.PARTNER_COLUMNS[built.policy]
++            raw_rows = sort_rows(job.report_type, None, publish._project(table, columns))
++            raw_body = dict(body, rows=raw_rows)
++            staged_csv, staged_json = surfaces.csv_text(raw_body), surfaces.json_text(raw_body)
++        surfaces.stage(lay, job.recipient_id, pid, staged_csv, staged_json, job.generation_day)
+         rt.checkpoint("publication.staged")
+ 
+         surfaces.export(lay, job.recipient_id, pid, csv_body, json_body)
