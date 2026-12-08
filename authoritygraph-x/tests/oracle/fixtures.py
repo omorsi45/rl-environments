@@ -48,6 +48,18 @@ class World:
         self.versions.append(version)
         return version
 
+    def assert_commit_ordered(self) -> None:
+        """SRC-1 input guarantee: per record, `committed_at` never decreases with `record_version`."""
+        last: dict[tuple[str, str], tuple[int, int]] = {}
+        for v in sorted(self.versions, key=lambda v: (v["source"], v["record_id"], v["record_version"])):
+            key = (v["source"], v["record_id"])
+            if key in last and v["committed_at"] < last[key][1]:
+                raise AssertionError(
+                    f"{key}: version {v['record_version']} committed at {v['committed_at']}, "
+                    f"before version {last[key][0]} committed at {last[key][1]}"
+                )
+            last[key] = (v["record_version"], v["committed_at"])
+
     def delete(self, source: str, record_id: str, *, at: int = 240, effective: int | None = None) -> dict:
         return self.put(source, record_id, {}, at=at, effective=effective, deleted=True)
 
@@ -228,7 +240,9 @@ def all_tuples(
 PERSONS = ["P-0001", "P-0002", "P-0003", "P-0004"]
 SERVICES = ["S-a", "S-b"]
 SUBJECTS = PERSONS + SERVICES + ["P-0999"]
-ACCOUNTS = ["a-1", "a-2", "a-3", "a-4", "a-5", "a-svc", "a-chain", "a-chain-svc"]
+GENERATED_ACCOUNTS = ["a-1", "a-2", "a-3", "a-4", "a-5", "a-svc"]
+CHAIN_ACCOUNTS = ["a-chain", "a-chain-svc"]  # only ever written once, by the chain block, at tick 0
+ACCOUNTS = GENERATED_ACCOUNTS + CHAIN_ACCOUNTS  # the tuple pool of the tests
 DEPTS = ["D-R", "D-A", "D-B", "D-C"]
 RESOURCES = {
     "documents": ["DOCUMENTS-1", "DOCUMENTS-2"],
@@ -258,6 +272,12 @@ def _stamps(rng: random.Random, *, extra: int, shifted: bool, first_at: int | No
     return out
 
 
+def _late(w: World, source: str, record_id: str, rng: random.Random) -> int:
+    """A commit tick for a deleting version: late, and never before the record's latest version."""
+    last = max(v["committed_at"] for v in w.versions if (v["source"], v["record_id"]) == (source, record_id))
+    return rng.randint(max(40, last), HORIZON)
+
+
 def random_world(rng: random.Random) -> World:
     """A dense random world over small id pools; every guarantee of SRC-2 holds.
 
@@ -272,7 +292,7 @@ def random_world(rng: random.Random) -> World:
             parent = None if d == "D-R" and stamp["at"] < 5 else rng.choice(parent_pool)
             w.dept(d, parent, status=rng.choice(["active"] * 4 + ["retired"]), at=stamp["at"])
         if rng.random() < 0.05:
-            w.delete("org", d, at=rng.randint(40, HORIZON))
+            w.delete("org", d, at=_late(w, "org", d, rng))
     for p in PERSONS:
         for stamp in _stamps(rng, extra=extra(0.5), shifted=True):
             w.person(
@@ -292,7 +312,7 @@ def random_world(rng: random.Random) -> World:
                 for _ in range(rng.randint(0, 4))
             ]
             w.service(s, status=rng.choice(["active"] * 5 + ["disabled"]), deps=deps, **stamp)
-    for a in ACCOUNTS:
+    for a in GENERATED_ACCOUNTS:
         pool = PERSONS * 3 + SERVICES + ["P-0999"] if a != "a-svc" else SERVICES
         for stamp in _stamps(rng, extra=extra(0.3), shifted=False):
             w.account(a, rng.choice(pool), status=rng.choice(["enabled"] * 6 + ["disabled"]), at=stamp["at"])
@@ -302,7 +322,7 @@ def random_world(rng: random.Random) -> World:
             allow = rng.sample(SUBJECTS, rng.randint(0, 3)) if restricted else []
             w.resource(r, rng.choice(DEPTS + ["D-X"]), restricted=restricted, allow=allow, at=stamp["at"])
         if rng.random() < 0.04:
-            w.delete("resources", r, at=rng.randint(40, HORIZON))
+            w.delete("resources", r, at=_late(w, "resources", r, rng))
     members_pool = SUBJECTS + GROUPS
     for g in GROUPS:
         for stamp in _stamps(rng, extra=extra(0.3), shifted=False):
@@ -326,7 +346,7 @@ def random_world(rng: random.Random) -> World:
                 at=stamp["at"],
             )
         if rng.random() < 0.15:
-            w.delete("bindings", f"B-{i}", at=rng.randint(40, HORIZON))
+            w.delete("bindings", f"B-{i}", at=_late(w, "bindings", f"B-{i}", rng))
     for i in range(rng.randint(2, 5)):
         for stamp in _stamps(rng, extra=extra(0.2), shifted=False):
             w.binding(
@@ -388,4 +408,5 @@ def random_world(rng: random.Random) -> World:
         w.account("a-chain", delegate, at=0)
         w.account("a-chain-svc", "S-chain", at=0)
         w.service("S-chain", deps=[{"action": action, "mode": "run_as", "scope": "app"}], at=0)
+    w.assert_commit_ordered()
     return w

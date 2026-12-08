@@ -326,7 +326,7 @@ class PolicyOracle:
                         points.add(body[field])
         self._change_points = sorted(points)
         self._states: OrderedDict[int, _State] = OrderedDict()
-        self._universes: dict[str, frozenset[tuple]] = {}
+        self._universes: dict[tuple[str, int | None], frozenset[tuple]] = {}
         self._views: OrderedDict[frozenset, PolicyOracle] = OrderedDict()
 
     # ----------------------------------------------------------------------------- state
@@ -397,7 +397,7 @@ class PolicyOracle:
             self._views.move_to_end(key)
         return view.allowed(t, account, action, resource, on_behalf_of)
 
-    def universe(self, app: str) -> set[tuple]:
+    def universe(self, app: str, end: int | None = None) -> set[tuple]:
         """The authoritative part of the tuple universe U of `app` [TEMP-0].
 
         Accounts ever present in the `accounts` source, times the app's actions, times the
@@ -405,13 +405,19 @@ class PolicyOracle:
         none, plus, for each subject the account was ever linked to, every delegator of any
         delegation version naming that subject as delegate and, when that subject ever had a
         `run_as` dependency, every id that ever was an `hr` record. Everything outside is denied.
+
+        An id appears as a record id of a source when any version of that record, deleted,
+        back-dated, or future-dated, current or not, is committed at a tick before `end` (the
+        run's end tick `e`; the initial snapshot is committed before the start tick). With
+        `end=None` every version counts.
         """
-        cached = self._universes.get(app)
+        key = (app, end)
+        cached = self._universes.get(key)
         if cached is None:
-            cached = self._universes[app] = self._build_universe(app)
+            cached = self._universes[key] = self._build_universe(app, end)
         return set(cached)
 
-    def _build_universe(self, app: str) -> frozenset[tuple]:
+    def _build_universe(self, app: str, end: int | None) -> frozenset[tuple]:
         actions = ACTIONS_BY_APP.get(app, ())
         prefix = app.upper() + "-"
         accounts: set[str] = set()
@@ -421,6 +427,8 @@ class PolicyOracle:
         delegators: dict[str, set[str]] = {}
         run_as_services: set[str] = set()
         for v in self._versions:
+            if end is not None and not v["committed_at"] < end:
+                continue
             source, record_id, body = v["source"], v["record_id"], v["body"]
             if source == "accounts":
                 accounts.add(record_id)

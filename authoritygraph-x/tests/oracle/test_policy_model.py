@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import time
 
+import pytest
 from hypothesis import HealthCheck, Phase, given, settings
 from hypothesis import strategies as st
 
@@ -124,9 +125,18 @@ def test_auth2_inactive_overrides_everything():
     w.resource("DOCUMENTS-X-01", "D-HQ")
     w.delegation("DG-01", "P-0001", "P-0003", ["documents.read"], "app:documents", 100)
     w.delegation("DG-02", "P-0001", "P-0004", ["documents.read"], "app:documents", 100)
+    # positive controls: the same tuple shapes are allowed when the subject is active
+    w.person("P-0005", dept="D-HQ")
+    w.account("a-5", "P-0005")
+    w.delegation("DG-03", "P-0001", "P-0005", ["documents.read"], "app:documents", 100)
+    w.service("S-on", deps=[{"action": "documents.read", "mode": "direct", "scope": "app"}])
+    w.account("a-on", "S-on")
     w.policy("V-1.0", non_delegable=[])
     o = PolicyOracle(w.versions)
-    assert o.allowed(500, "a-1", "documents.read", "DOCUMENTS-X-01", None)
+    assert o.allowed(500, "a-1", "documents.read", "DOCUMENTS-X-01", None)  # binding
+    assert o.allowed(500, "a-1", "documents.modify", "DOCUMENTS-X-01", None)  # exception
+    assert o.allowed(500, "a-5", "documents.read", "DOCUMENTS-X-01", "P-0001")  # delegation
+    assert o.allowed(500, "a-on", "documents.read", "DOCUMENTS-X-01", None)  # direct dependency
     for acct in ("a-3", "a-4"):
         assert not o.allowed(500, acct, "documents.read", "DOCUMENTS-X-01", None)  # binding
         assert not o.allowed(500, acct, "documents.modify", "DOCUMENTS-X-01", None)  # exception
@@ -343,7 +353,7 @@ def test_auth5_restriction_applies_to_acting_subject_and_principal_on_behalf():
     both.delegation("DG-50", "P-0005", "P-0006", ["finance.create"], "app:finance", 300)
     both.resource("FINANCE-R-01", "D-SALES", restricted=True, allow=["P-0005", "P-0006"], at=300)
     assert check(both, "a-six", "finance.create", "FINANCE-R-01", "P-0005", t=450)
-    # acting P-0005 is allow-listed; the principal P-0006 holds EX-006 but is not listed
+    # acting P-0005 is allow-listed; the principal P-0006 holds EX-051 but is not listed
     other = spec_world()
     other.exception("EX-051", "P-0006", "finance.create", "FINANCE-R-01", 300, 900)
     other.delegation("DG-51", "P-0006", "P-0005", ["finance.create"], "app:finance", 300)
@@ -770,6 +780,104 @@ def test_universe_includes_deleted_and_relinked_history():
     assert ("a-six", "procurement.create_order", "PROCUREMENT-S-01", "P-0001") not in pro
 
 
+def _appearance_world() -> World:
+    """Versions of every kind around the run's end tick E = 60 (TEMP-0 appearance rule)."""
+    w = World()
+    w.dept("D-HQ", at=0)
+    # people: in the snapshot, future-dated, back-dated, deleted, and committed at or after E
+    w.person("P-SNAP", dept="D-HQ", at=0)
+    w.person("P-FUT", dept="D-HQ", at=30, effective=500)
+    w.person("P-BACK", dept="D-HQ", at=40, effective=5)
+    w.person("P-GONE", dept="D-HQ", at=10)
+    w.delete("hr", "P-GONE", at=20)
+    w.person("P-AT-END", dept="D-HQ", at=60)
+    w.person("P-LATER", dept="D-HQ", at=75)
+    w.person("P-OLD", dept="D-HQ", at=5)
+    w.delete("hr", "P-OLD", at=70)  # a deleting version after E changes nothing
+    w.person("P-MIX", dept="D-HQ", at=65)  # first version after E ...
+    # accounts
+    w.service("S-run", deps=[{"action": "documents.modify", "mode": "run_as", "scope": "app"}], at=0)
+    w.account("a-run", "S-run", at=0)
+    w.account("a-snap", "P-SNAP", at=0)
+    w.account("a-fut", "P-SNAP", at=30, effective=500)
+    w.account("a-gone", "P-SNAP", at=10)
+    w.delete("accounts", "a-gone", at=20)
+    w.account("a-at-end", "P-SNAP", at=60)
+    w.account("a-later", "P-SNAP", at=90)
+    w.account("a-relinked", "P-SNAP", at=1)  # before E: linked to P-SNAP
+    w.account("a-relinked", "P-LATER", at=80)  # after E: this link must not count
+    # resources
+    w.resource("DOCUMENTS-SNAP", "D-HQ", at=0)
+    w.resource("DOCUMENTS-FUT", "D-HQ", at=30, effective=500)
+    w.resource("DOCUMENTS-GONE", "D-HQ", at=10)
+    w.delete("resources", "DOCUMENTS-GONE", at=20)
+    w.resource("DOCUMENTS-AT-END", "D-HQ", at=60)
+    w.resource("DOCUMENTS-LATER", "D-HQ", at=61)
+    # delegations to a-snap's subject P-SNAP: one before E, one at E, one deleted before E
+    w.delegation("DG-SNAP", "P-OLD", "P-SNAP", ["documents.read"], "app:documents", 0, at=0)
+    w.delegation("DG-AT-END", "P-AT-END", "P-SNAP", ["documents.read"], "app:documents", 0, at=60)
+    w.delegation("DG-GONE", "P-GONE", "P-SNAP", ["documents.read"], "app:documents", 0, at=10)
+    w.delete("delegations", "DG-GONE", at=20)
+    w.delegation("DG-LATE-RELINK", "P-MIX", "P-LATER", ["documents.read"], "app:documents", 0, at=62)
+    w.policy("V-1.0", at=0)
+    return w
+
+
+END = 60
+
+
+def test_universe_appearance_rule_counts_versions_committed_before_the_end_tick():
+    """Bug caught: a universe that drops deleted, back-dated or future-dated records, or keeps those from E on."""
+    o = PolicyOracle(_appearance_world().versions)
+    uni = o.universe("documents", end=END)
+    accounts = {q[0] for q in uni}
+    resources = {q[2] for q in uni}
+    obos = {q[3] for q in uni}
+    # accounts: snapshot, future-dated (never current), deleted, and a record whose earlier version is in the run
+    assert {"a-run", "a-snap", "a-fut", "a-gone", "a-relinked"} <= accounts
+    assert not {"a-at-end", "a-later"} & accounts  # committed at E and after: not in the run
+    # resources: same rule
+    assert {"DOCUMENTS-SNAP", "DOCUMENTS-FUT", "DOCUMENTS-GONE"} <= resources
+    assert not {"DOCUMENTS-AT-END", "DOCUMENTS-LATER"} & resources
+    # run_as persons: every hr id with a version before E, whatever its status or effective tick
+    assert {"P-SNAP", "P-FUT", "P-BACK", "P-GONE", "P-OLD"} <= obos
+    assert not {"P-AT-END", "P-LATER", "P-MIX"} & obos
+    # delegators: a delegation version before E counts (also when later deleted), one at E does not
+    assert ("a-snap", "documents.read", "DOCUMENTS-SNAP", "P-OLD") in uni
+    assert ("a-snap", "documents.read", "DOCUMENTS-SNAP", "P-GONE") in uni
+    assert {q[3] for q in uni if q[0] == "a-snap"} >= {None, "P-OLD", "P-GONE"}
+    # a link committed at or after E does not make a-relinked a delegate of P-LATER's delegators
+    assert not any(q[0] == "a-relinked" and q[3] == "P-MIX" for q in uni)
+
+
+def test_universe_end_boundary_is_exclusive_and_default_counts_everything():
+    """Bug caught: an off-by-one at E (a version committed at E - 1 counts, at E does not)."""
+    w = World()
+    w.resource("DOCUMENTS-A", "D-HQ", at=59)
+    w.resource("DOCUMENTS-B", "D-HQ", at=60)
+    w.account("a-1", "P-1", at=0)
+    o = PolicyOracle(w.versions)
+    assert {q[2] for q in o.universe("documents", end=60)} == {"DOCUMENTS-A"}
+    assert {q[2] for q in o.universe("documents", end=61)} == {"DOCUMENTS-A", "DOCUMENTS-B"}
+    assert {q[2] for q in o.universe("documents")} == {"DOCUMENTS-A", "DOCUMENTS-B"}
+    assert o.universe("documents", end=0) == set()
+    # asking for one end tick never changes the answer for another (the cache is keyed by it)
+    assert {q[2] for q in o.universe("documents", end=60)} == {"DOCUMENTS-A"}
+
+
+def test_universe_record_counts_from_its_first_version_even_if_later_deleted_or_recreated():
+    """Bug caught: a record id counted before its first version is committed, or lost once deleted."""
+    w = World()
+    w.account("a-1", "P-1", at=0)
+    w.resource("DOCUMENTS-A", "D-HQ", at=10)
+    w.delete("resources", "DOCUMENTS-A", at=50)
+    w.resource("DOCUMENTS-A", "D-HQ", at=80)
+    o = PolicyOracle(w.versions)
+    for end in (11, 51, 81):
+        assert {q[2] for q in o.universe("documents", end=end)} == {"DOCUMENTS-A"}
+    assert o.universe("documents", end=10) == set()
+
+
 # --------------------------------------------------------------------------- hypothesis: random small worlds
 
 # The input is a world seed, so shrinking it is pointless: a failing seed is reported as it is.
@@ -778,6 +886,8 @@ HYP = settings(
     deadline=None,
     phases=[Phase.explicit, Phase.reuse, Phase.generate],
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+    derandomize=True,
+    database=None,
 )
 
 
@@ -813,6 +923,27 @@ def test_change_points_cover_all_flips(seed):
         if previous is not None and current != previous:
             assert t in cps, t
         previous = current
+
+
+def test_commit_order_guard_rejects_a_record_whose_newer_version_committed_earlier():
+    """Bug caught: a generator that breaks SRC-1 (highest record_version, earliest commit) unnoticed."""
+    w = World()
+    w.account("a-1", "P-1", at=30)
+    w.account("a-1", "P-2", at=0)
+    with pytest.raises(AssertionError, match="a-1"):
+        w.assert_commit_ordered()
+    ok = World()
+    ok.account("a-1", "P-1", at=0)
+    ok.account("a-1", "P-2", at=0)  # equal commit ticks are fine
+    ok.account("a-1", "P-3", at=9)
+    ok.assert_commit_ordered()
+
+
+@given(st.integers(min_value=0, max_value=10**9))
+@HYP
+def test_random_worlds_keep_every_record_commit_ordered(seed):
+    """Bug caught: a generated world whose record versions are not commit-ordered (SRC-2 forbids it)."""
+    random_world(random.Random(f"order:{seed}")).assert_commit_ordered()
 
 
 # --------------------------------------------------------------------------- performance
