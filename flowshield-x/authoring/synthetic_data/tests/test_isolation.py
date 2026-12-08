@@ -26,7 +26,7 @@ def imported_roots(path):
 
 
 def test_the_package_has_the_expected_modules():
-    assert {"builder.py"} <= {p.name for p in SOURCES}
+    assert {"builder.py", "generate.py"} <= {p.name for p in SOURCES}
 
 
 @pytest.mark.parametrize("path", MODULES, ids=lambda p: str(p.relative_to(PACKAGE)))
