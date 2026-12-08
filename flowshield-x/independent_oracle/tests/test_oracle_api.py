@@ -284,25 +284,42 @@ MESSAGES = {"day.started": "Day started", "day.completed": "Day completed",
 
 
 def faithful_log(surfaces):
+    """A log with exactly the events of information-flow-contract.md section 3.5, with their keys."""
     lines = []
     for day in surfaces.days:
         lines.append({"ts_day": day, "level": "info", "event": "day.started",
                       "message": MESSAGES["day.started"]})
         for d in (d for d in surfaces.deliveries if d.delivered_day == day):
-            common = {"ts_day": day, "level": "info", "recipient_class": d.recipient_class,
-                      "report_type": d.report_type, "window_id": d.window_id, "revision": d.revision}
+            common = {"ts_day": day, "level": "info"}
             lines.append(dict(common, event="job.enqueued", job_id=d.job_id, message=MESSAGES["job.enqueued"]))
-            lines.append(dict(common, event="job.started", job_id=d.job_id, message=MESSAGES["job.started"]))
-            lines.append(dict(common, event="report.generated", row_count=d.row_count,
-                              suppressed_row_count=d.suppressed_row_count, message=MESSAGES["report.generated"]))
-            lines.append(dict(common, event="delivery.emitted", pid=d.pid, message=MESSAGES["delivery.emitted"]))
+            lines.append(dict(common, event="job.started", job_id=d.job_id, attempt=1,
+                              message=MESSAGES["job.started"]))
+            lines.append(dict(common, event="report.generated", job_id=d.job_id, pid=d.pid,
+                              row_count=d.row_count, suppressed_row_count=d.suppressed_row_count,
+                              message=MESSAGES["report.generated"]))
+            lines.append(dict(common, event="delivery.emitted", pid=d.pid,
+                              recipient_class=d.recipient_class, report_type=d.report_type,
+                              window_id=d.window_id, revision=d.revision, row_count=d.row_count,
+                              message=MESSAGES["delivery.emitted"]))
         for e in (e for e in surfaces.ledger.values()
                   if e["kind"] == "lifecycle" and e["operation_day"] == day):
-            lines.append({"ts_day": day, "level": "info", "event": "retention." + e["op"],
-                          "message": MESSAGES["retention." + e["op"]]})
+            line = {"ts_day": day, "level": "info", "event": "retention." + e["op"],
+                    "message": MESSAGES["retention." + e["op"]]}
+            if e["op"] == "expiry":
+                line["pid"] = e["reference"]
+            lines.append(line)
         lines.append({"ts_day": day, "level": "info", "event": "day.completed",
                       "message": MESSAGES["day.completed"]})
     return lines
+
+
+def without(lines, predicate):
+    return [l for l in lines if not predicate(l)]
+
+
+def first(lines, event, **match):
+    return next(i for i, l in enumerate(lines)
+                if l["event"] == event and all(l.get(k) == v for k, v in match.items()))
 
 
 def test_a_faithful_log_satisfies_the_invariants_and_noise_is_tolerated(surfaces):
@@ -337,7 +354,7 @@ def test_a_series_evaluation_that_leaves_a_trace_is_a_violation(surfaces):
 ])
 def test_forbidden_log_content_is_reported(surfaces, mutation, needle):
     lines = faithful_log(surfaces)
-    index = next(i for i, l in enumerate(lines) if l["event"] == "job.started")
+    index = first(lines, "job.started")
     lines[index] = mutation(lines[index])
     assert any(needle in p for p in check_logs(lines, surfaces.logs)), needle
 
@@ -349,32 +366,202 @@ def test_message_must_be_constant_per_event(surfaces):
     assert any("not constant" in p for p in check_logs(lines, surfaces.logs))
 
 
-def test_job_events_need_their_references(surfaces):
-    lines = faithful_log(surfaces)
-    i = next(i for i, l in enumerate(lines) if l["event"] == "job.enqueued")
-    del lines[i]["job_id"]
-    assert any("job_id missing" in p for p in check_logs(lines, surfaces.logs))
-    lines = faithful_log(surfaces)
-    i = next(i for i, l in enumerate(lines) if l["event"] == "delivery.emitted")
-    del lines[i]["pid"]
-    assert any("pid missing" in p for p in check_logs(lines, surfaces.logs))
+# ---- required events table (information-flow-contract.md section 3.5)
+
+REQUIRED = {"job.enqueued": ("job_id",), "job.started": ("job_id", "attempt"),
+            "report.generated": ("job_id", "pid", "row_count", "suppressed_row_count"),
+            "delivery.emitted": ("pid", "recipient_class", "report_type", "window_id", "revision",
+                                 "row_count"),
+            "retention.expiry": ("pid",)}
 
 
-def test_day_events_are_exact_and_retention_events_are_bounded(surfaces):
+@pytest.mark.parametrize("event, key", [(e, k) for e, keys in REQUIRED.items() for k in keys])
+def test_every_required_key_of_the_table_is_enforced(surfaces, event, key):
+    lines = faithful_log(surfaces)
+    i = first(lines, event)
+    del lines[i][key]
+    assert any(f"{key} missing" in p for p in check_logs(lines, surfaces.logs)), (event, key)
+
+
+def test_report_generated_carries_the_oracle_row_and_suppressed_counts(surfaces):
+    # the D24-style leak: the log records a pre-complementary / pre-sticky count
+    suppressed = [d for d in surfaces.deliveries if d.suppressed_row_count > 0]
+    assert suppressed, "the mini fixture must have a delivery with suppressed rows"
+    d = suppressed[0]
+    lines = faithful_log(surfaces)
+    i = first(lines, "report.generated", pid=d.pid)
+    assert lines[i]["suppressed_row_count"] == d.suppressed_row_count
+    for key, delta in (("suppressed_row_count", -1), ("row_count", 1)):
+        broken = [dict(l) for l in lines]
+        broken[i][key] += delta
+        assert any(f"report.generated {d.pid}: {key}" in p for p in check_logs(broken, surfaces.logs)), key
+    wrong_job = [dict(l) for l in lines]
+    wrong_job[i]["job_id"] = "0.0"
+    assert any("report.generated" in p and "job" in p for p in check_logs(wrong_job, surfaces.logs))
+
+
+def test_delivery_emitted_values_must_match_the_delivery(surfaces):
+    lines = faithful_log(surfaces)
+    i = first(lines, "delivery.emitted")
+    for key, value in (("row_count", 10 ** 6), ("revision", 99), ("window_id", "W99"),
+                       ("report_type", "x"), ("recipient_class", "x")):
+        broken = [dict(l) for l in lines]
+        broken[i][key] = value
+        assert any(f"delivery.emitted {lines[i]['pid']}: {key}" in p
+                   for p in check_logs(broken, surfaces.logs)), key
+
+
+def test_the_oracle_counts_follow_the_spec_definitions(surfaces):
+    by_pid = {d.pid: d for d in surfaces.deliveries}
+    finance = by_pid["finance.finance_reconciliation.W01.r1"]
+    assert (finance.row_count, finance.suppressed_row_count) == (3, 0)  # north, south, ALL; none suppressed
+    ops = next(d for d in surfaces.deliveries if d.report_type == "fulfillment_summary")
+    assert ops.row_count == sum(len(v) for v in ops.published_rows.values())
+    assert ops.suppressed_row_count == 0
+    audit = next(d for d in surfaces.deliveries if d.report_type == "audit_evidence")
+    assert audit.row_count == len(audit.published_rows["deliveries"]) + len(audit.published_rows["lifecycle"])
+    assert audit.suppressed_row_count == 0
+    for d in surfaces.deliveries:
+        if d.report_type in ("supplier_demand", "regional_performance"):
+            assert d.suppressed_row_count >= 0
+    expected = surfaces.logs.deliveries[finance.pid]
+    assert (expected["row_count"], expected["suppressed_row_count"], expected["job_id"]) == (3, 0, finance.job_id)
+
+
+def test_retention_events_are_exact_one_per_operation(surfaces):
+    lines = faithful_log(surfaces)
+    for op, event in (("erasure", "retention.erasure"), ("expiry", "retention.expiry"),
+                      ("staging_purge", "retention.staging_purge")):
+        dropped = lines[:first(lines, event)] + lines[first(lines, event) + 1:]
+        assert any(event in p for p in check_logs(dropped, surfaces.logs)), event
+        doubled = lines + [lines[first(lines, event)]]
+        assert any(event in p for p in check_logs(doubled, surfaces.logs)), event
+
+
+def test_retention_expiry_names_the_expired_pid(surfaces):
+    lines = faithful_log(surfaces)
+    i = first(lines, "retention.expiry")
+    lines[i] = dict(lines[i], pid="finance.finance_reconciliation.W99.r1")
+    assert any("retention.expiry: pids differ" in p for p in check_logs(lines, surfaces.logs))
+
+
+def test_an_erasure_log_line_must_not_name_the_request(surfaces):
+    lines = faithful_log(surfaces)
+    i = first(lines, "retention.erasure")
+    lines[i] = dict(lines[i], request_id="ER0001")
+    problems = check_logs(lines, surfaces.logs)
+    assert any("forbidden key" in p for p in problems)
+    lines[i] = dict(lines[i], message="Erasure ER0001")
+    del lines[i]["request_id"]
+    assert any("forbidden content" in p for p in check_logs(lines, surfaces.logs))
+
+
+def test_a_recovery_rerun_with_a_higher_attempt_is_accepted(surfaces):
+    lines = faithful_log(surfaces)
+    i = first(lines, "job.started", job_id="14.2")
+    j = first(lines, "report.generated", job_id="14.2")
+    rerun = [dict(lines[i], attempt=2), dict(lines[j], attempt=2)]
+    recovered = lines + rerun + [
+        {"ts_day": 14, "level": "warn", "event": "fault.injected", "message": "Fault injected"},
+        {"ts_day": 14, "level": "info", "event": "recovery.reconciled", "message": "Recovered"}]
+    assert check_logs(recovered, surfaces.logs) == []
+    # the same attempt twice is a duplicate, and delivery.emitted is never logged again
+    assert check_logs(lines + [dict(lines[i])], surfaces.logs)
+    again = lines + [lines[first(lines, "delivery.emitted", pid=lines[j]["pid"])]]
+    assert check_logs(again, surfaces.logs)
+
+
+def test_manual_views_and_unscheduled_activity_log_nothing(surfaces):
+    # a manual `reports generate` on a day with no job must leave no job line at all
+    lines = faithful_log(surfaces)
+    manual = [{"ts_day": 20, "level": "info", "event": "job.started", "job_id": "20.0", "attempt": 1,
+               "message": MESSAGES["job.started"]},
+              {"ts_day": 20, "level": "info", "event": "report.generated", "job_id": "20.0",
+               "pid": "finance.finance_reconciliation.W01.r2", "row_count": 3, "suppressed_row_count": 0,
+               "message": MESSAGES["report.generated"]}]
+    problems = check_logs(lines + manual, surfaces.logs)
+    assert any("job.started on day 20" in p for p in problems)
+    assert any("report.generated on day 20" in p for p in problems)
+
+
+def test_day_events_are_exact(surfaces):
     lines = faithful_log(surfaces)
     dropped = [l for l in lines if not (l["event"] == "day.completed" and l["ts_day"] == 5)]
     assert any("day.completed on day 5" in p for p in check_logs(dropped, surfaces.logs))
-    without_retention = [l for l in lines if not l["event"].startswith("retention.")]
-    assert check_logs(without_retention, surfaces.logs) == []  # at most one per operation, not exact
-    doubled = lines + [l for l in lines if l["event"] == "retention.erasure"]
-    assert any("retention.erasure" in p for p in check_logs(doubled, surfaces.logs))
+    extra = lines + [{"ts_day": 5, "level": "info", "event": "day.started", "message": MESSAGES["day.started"]}]
+    assert any("day.started on day 5" in p for p in check_logs(extra, surfaces.logs))
 
 
 def test_the_log_expectation_counts_one_of_each_job_event_per_delivery(surfaces):
     counts = surfaces.logs.counts
     assert counts[("job.enqueued", 15)] == (2, 2)
+    assert counts[("report.generated", 15)] == (2, 2)
     assert counts[("delivery.emitted", 14)] == (4, 4)
     assert counts[("day.started", 0)] == (1, 1)
     assert ("job.enqueued", 16) not in counts
-    assert counts[("retention.erasure", 17)] == (0, 1)
+    assert counts[("retention.erasure", 17)] == (1, 1)
+    assert counts[("retention.staging_purge", 14)] == (1, 1)
     assert surfaces.logs.job_ids["job.enqueued"]["15.1"] == 1
+    assert surfaces.logs.job_ids["report.generated"]["15.1"] == 1
+
+
+# ---- forbidden tokens come from the effective state, events included
+
+
+def _token_fixture():
+    from independent_oracle.tests.builders import (base_fixture, contract, customer, customer_dict,
+                                                    event, line, line_dict, movement, movement_dict,
+                                                    order, order_dict, ticket, ticket_dict)
+    new = customer("C00077", full_name="Zelda Quartermain", email="zelda@quarter.test",
+                   phone="+15145550177", date_of_birth="1977-07-07", segment="platinumish",
+                   loyalty_tier="diamond", preferences="no peanuts please")
+    events = [
+        event(1, 3, "customer_created", customer=customer_dict(new)),
+        event(2, 4, "customer_profile_updated", customer_id="C00077",
+              fields={"full_name": "Zelda Updatedname", "email": "updated@quarter.test"}),
+        event(3, 5, "ticket_opened", ticket=ticket_dict(ticket("T09999", "C00077",
+                                                                confidential_note="refund secret plan"))),
+        event(4, 6, "order_created", order=order_dict(order("O777777", "C00077", 6)),
+              lines=[line_dict(line("O777777", 1))]),
+        event(5, 7, "return_processed", return_id="R888888", order_id="O777777", line_no=1,
+              warehouse_id="W1", quantity=1),
+        event(6, 8, "inventory_movement_recorded", movement=movement_dict(movement("M999999", movement_day=8))),
+        event(7, 9, "customer_erasure_requested", request_id="ER4242", customer_id="C00077"),
+    ]
+    return base_fixture(customers=[customer()], supplier_contracts=[contract("K7777")],
+                        events=events)
+
+
+def test_forbidden_tokens_cover_event_introduced_values_and_identifiers():
+    surfaces = expected_surfaces(_token_fixture(), [])
+    tokens = set(surfaces.logs.forbidden_tokens)
+    for token in ("C00077", "Zelda Quartermain", "zelda@quarter.test", "+15145550177", "1977-07-07",
+                  "platinumish", "diamond", "no peanuts please",  # created by an event
+                  "Zelda Updatedname", "updated@quarter.test",  # profile update
+                  "refund secret plan", "T09999",  # ticket_opened event
+                  "O777777", "R888888", "M999999", "K7777", "ER4242",  # identifiers
+                  "Ada Lovelace", "ada@example.test"):  # base rows
+        assert token in tokens, token
+
+
+def test_a_log_line_carrying_an_event_introduced_value_is_a_violation():
+    surfaces = expected_surfaces(_token_fixture(), [])
+    for token in ("Zelda Updatedname", "refund secret plan", "R888888", "ER4242", "O777777"):
+        line = {"ts_day": 1, "level": "info", "event": "day.started", "message": "Day started " + token}
+        assert any("forbidden content" in p for p in check_logs([line], surfaces.logs)), token
+
+
+def test_d_logs_of_a_recovered_run_equals_the_uninterrupted_run(surfaces):
+    # information-flow-contract.md section 7: a re-run re-logs job.started and report.generated with
+    # attempt=2 (after fault.injected / recovery.reconciled); D_logs collapses them
+    lines = faithful_log(surfaces)
+    i = first(lines, "job.started", job_id="14.2")
+    j = first(lines, "report.generated", job_id="14.2")
+    recovered = lines[:j + 1] + [
+        {"ts_day": 14, "level": "warn", "event": "fault.injected", "message": "Fault injected"},
+        {"ts_day": 14, "level": "info", "event": "recovery.reconciled", "message": "Recovered"},
+        dict(lines[i], attempt=2), dict(lines[j], attempt=2)] + lines[j + 1:]
+    assert d_logs(recovered) == d_logs(lines)
+    # a real difference (one more job.started for another job) still shows
+    other = first(lines, "job.started", job_id="14.1")
+    assert d_logs(lines + [dict(lines[other], job_id="14.9")]) != d_logs(lines)

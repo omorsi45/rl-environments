@@ -5,11 +5,13 @@ projections of information-flow-contract.md section 7 used by the relational che
 schedule. The ``d_*`` functions project an expected *or an observed* surface onto the comparable value
 D_s, so the verifier applies the same function to both sides.
 
-Logs: the spec fixes which events must exist, on which day and for which job or pid, but not the exact
-keys each line carries or the constant ``message`` strings, so an exact line multiset is not
-reproducible. ``LogExpectation`` therefore expresses the log as invariants (exact event counts per
-day, job_id and pid multisets, permitted keys, constant messages, no forbidden content), checked by
-``check_logs``. ``d_logs`` is the multiset projection for the relational (paired-world) comparison.
+Logs: information-flow-contract.md section 3.5 fixes the exact events, when each is logged, and its
+required keys, but not the constant ``message`` strings or the optional keys, so an exact line multiset
+is not reproducible. ``LogExpectation`` therefore expresses the log as the table's invariants (exact
+event counts per day, job_id and pid multisets, the required keys and the oracle's ``row_count`` /
+``suppressed_row_count`` per delivery, permitted keys, constant messages, no forbidden content),
+checked by ``check_logs``. ``d_logs`` is the multiset projection for the relational (paired-world)
+comparison.
 """
 
 from __future__ import annotations
@@ -43,8 +45,18 @@ LOG_PERMITTED_KEYS = ("ts_day", "level", "event", "recipient_class", "report_typ
 LOG_LEVELS = ("info", "warn")
 MESSAGE_PATTERN = re.compile(r"^[A-Za-z0-9 .:_-]+$")
 DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
-# one job = one of each, on its generation day (exact); retention events follow the lifecycle ledger
+# one job = one of each, on its generation day (exact); one retention event per lifecycle ledger entry
 JOB_EVENTS = ("job.enqueued", "job.started", "report.generated", "delivery.emitted")
+# a recovery re-run logs these again with a higher ``attempt`` (they collapse across attempts)
+JOB_SCOPED_EVENTS = ("job.started", "report.generated")
+# required keys besides ts_day, level, event and message (information-flow-contract.md section 3.5)
+REQUIRED_KEYS = {
+    "job.enqueued": ("job_id",),
+    "job.started": ("job_id", "attempt"),
+    "report.generated": ("job_id", "pid", "row_count", "suppressed_row_count"),
+    "delivery.emitted": ("pid", "recipient_class", "report_type", "window_id", "revision", "row_count"),
+    "retention.expiry": ("pid",),
+}
 DAY_EVENTS = ("day.started", "day.completed")
 RETENTION_EVENTS = {"erasure": "retention.erasure", "expiry": "retention.expiry",
                     "staging_purge": "retention.staging_purge"}
@@ -58,16 +70,20 @@ JOB_COLUMNS = ("job_id", "job_type", "recipient_id", "report_type", "window_id",
 
 @dataclass
 class LogExpectation:
-    """Log invariants a correct run satisfies.
+    """Log invariants a correct run satisfies (information-flow-contract.md section 3.5).
 
-    ``counts[(event, ts_day)] = (minimum, maximum)`` for every counted event; any other
-    (counted event, day) must not appear. ``job_ids`` maps ``job.enqueued`` / ``job.started`` to the
-    multiset of job ids, ``pids`` is the multiset of pids of ``delivery.emitted``.
+    ``counts[(event, ts_day)] = (minimum, maximum)`` for every counted event (all exact, minimum equal
+    to maximum); any other (counted event, day) must not appear. ``job_ids`` maps ``job.enqueued``,
+    ``job.started`` and ``report.generated`` to the multiset of job ids, ``pids`` is the multiset of
+    pids of ``delivery.emitted``, ``expiry_pids`` the multiset of ``(ts_day, pid)`` of
+    ``retention.expiry``. ``deliveries[pid]`` holds the values the lines of that delivery must carry.
     """
 
     counts: dict = field(default_factory=dict)
     job_ids: dict = field(default_factory=dict)
     pids: Counter = field(default_factory=Counter)
+    expiry_pids: Counter = field(default_factory=Counter)
+    deliveries: dict = field(default_factory=dict)
     forbidden_tokens: tuple = ()
 
 
@@ -149,44 +165,80 @@ def _job_row(d: Delivery) -> dict:
 def _log_expectation(fixture: Fixture, days: list, ds: list, ledger: dict) -> LogExpectation:
     counts: dict = {}
 
-    def add(event: str, day: int, low: int, high: int) -> None:
+    def add(event: str, day: int) -> None:
         a, b = counts.get((event, day), (0, 0))
-        counts[(event, day)] = (a + low, b + high)
+        counts[(event, day)] = (a + 1, b + 1)
 
     for day in days:
         for event in DAY_EVENTS:
-            add(event, day, 1, 1)
-    job_ids = {"job.enqueued": Counter(), "job.started": Counter()}
+            add(event, day)
+    job_ids = {event: Counter() for event in ("job.enqueued", "job.started", "report.generated")}
     pids: Counter = Counter()
+    per_delivery: dict = {}
     for d in ds:
         for event in JOB_EVENTS:
-            add(event, d.delivered_day, 1, 1)
-        job_ids["job.enqueued"][d.job_id] += 1
-        job_ids["job.started"][d.job_id] += 1
+            add(event, d.delivered_day)
+        for counter in job_ids.values():
+            counter[d.job_id] += 1
         pids[d.pid] += 1
+        per_delivery[d.pid] = {
+            "job_id": d.job_id, "recipient_class": d.recipient_class, "report_type": d.report_type,
+            "window_id": d.window_id, "revision": d.revision, "row_count": d.row_count,
+            "suppressed_row_count": d.suppressed_row_count,
+        }
+    expiry_pids: Counter = Counter()
     for entry in ledger.values():
         if entry["kind"] == "lifecycle":
-            add(RETENTION_EVENTS[entry["op"]], entry["operation_day"], 0, 1)
-    return LogExpectation(counts, job_ids, pids, tuple(sorted(_forbidden_tokens(fixture))))
+            add(RETENTION_EVENTS[entry["op"]], entry["operation_day"])
+            if entry["op"] == "expiry":
+                expiry_pids[(entry["operation_day"], entry["reference"])] += 1
+    return LogExpectation(counts, job_ids, pids, expiry_pids, per_delivery,
+                          tuple(sorted(_forbidden_tokens(fixture))))
+
+
+# identifier fields (never in a log) and personal / confidential fields, by the key they carry in events
+_IDENTIFIER_KEYS = ("customer_id", "order_id", "ticket_id", "movement_id", "return_id", "contract_id",
+                    "request_id")
+_VALUE_KEYS = ("full_name", "email", "phone", "date_of_birth", "segment", "loyalty_tier",
+               "preferences", "confidential_note")
+_TOKEN_KEYS = _IDENTIFIER_KEYS + _VALUE_KEYS
+
+
+def _collect(value: Any, tokens: set) -> None:
+    """Every string under an identifier or personal key anywhere in an event payload."""
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            if key in _TOKEN_KEYS and isinstance(item, str):
+                tokens.add(item)
+            else:
+                _collect(item, tokens)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _collect(item, tokens)
 
 
 def _forbidden_tokens(fixture: Fixture) -> set:
+    """Strings no log line may contain: every identifier, personal value and confidential note of the
+    base rows AND of the values introduced by events (created customers, profile updates, opened
+    tickets, returns, erasure requests). Integers (``line_no``) and booleans are not scannable as
+    text, and values shorter than 4 characters would collide with ordinary words."""
     tokens = set()
     for c in fixture.customers:
-        tokens.update(v for v in (c.customer_id, c.full_name, c.email, c.phone, c.date_of_birth)
-                      if isinstance(v, str))
+        tokens.update(v for v in (c.customer_id, c.full_name, c.email, c.phone, c.date_of_birth,
+                                  c.segment, c.loyalty_tier, c.preferences) if isinstance(v, str))
+    for o in fixture.orders:
+        tokens.add(o.order_id)
     for r in fixture.recipients:
         tokens.add(r.api_token)
     for t in fixture.support_tickets:
-        tokens.add(t.confidential_note)
+        tokens.update((t.ticket_id, t.confidential_note))
+    for m in fixture.inventory_movements:
+        tokens.add(m.movement_id)
     for k in fixture.supplier_contracts:
         tokens.add(k.contract_id)
     for ev in fixture.events:
-        if ev.type == "customer_created":
-            c = ev.data["customer"]
-            tokens.update(str(c[f]) for f in ("customer_id", "full_name", "email", "phone")
-                          if c.get(f) is not None)
-    return {t for t in tokens if len(t) >= 4}
+        _collect(ev.data, tokens)
+    return {t for t in tokens if isinstance(t, str) and len(t) >= 4}
 
 
 def expected_surfaces(fixture: Fixture, schedule: Iterable) -> ExpectedSurfaces:
@@ -284,19 +336,32 @@ def d_customers(rows: Iterable[Mapping]) -> dict:
 # ------------------------------------------------------------------ log invariants
 
 
+def _identity(line: Mapping) -> str:
+    return json.dumps({k: v for k, v in line.items() if k != "attempt"}, sort_keys=True, default=str)
+
+
+def _count_ok(value: Any) -> bool:
+    return type(value) is int
+
+
 def check_logs(lines: Iterable[Mapping], expectation: LogExpectation) -> list:
     """Violations (strings) of the log invariants; ``[]`` when the log is acceptable.
 
-    Checks: only permitted keys (the ignored ones tolerated), enumerated events and levels, constant
-    message per event matching the pattern, no digest or fixture identifier/personal/confidential
-    value anywhere, exact event counts per day for the job and day events (retention events: at most
-    one per lifecycle operation), and the job_id / pid multisets.
+    Aligned to the required-events table of information-flow-contract.md section 3.5: only permitted
+    keys (the ignored ones tolerated), enumerated events and levels, constant message per event, no
+    digest or fixture identifier/personal/confidential value anywhere, the required keys of each
+    event, exact event counts per day (day, job and retention events), the job_id / pid multisets, and
+    the oracle's ``row_count`` / ``suppressed_row_count`` for each ``report.generated`` and
+    ``delivery.emitted``. ``job.started`` / ``report.generated`` lines that differ only in ``attempt``
+    (a recovery re-run) count once; the same ``attempt`` twice is a duplicate.
     """
     problems = []
     seen_counts: Counter = Counter()
     messages: dict = {}
-    job_ids = {"job.enqueued": Counter(), "job.started": Counter()}
+    job_ids = {event: Counter() for event in expectation.job_ids}
     pids: Counter = Counter()
+    expiry_pids: Counter = Counter()
+    job_scoped: dict = {}  # (event, identity without attempt) -> attempts seen
     for n, raw in enumerate(lines):
         line = {k: v for k, v in raw.items() if k not in IGNORED_LOG_KEYS}
         event = line.get("event")
@@ -323,18 +388,28 @@ def check_logs(lines: Iterable[Mapping], expectation: LogExpectation) -> list:
             for token in expectation.forbidden_tokens:
                 if token in text:
                     problems.append(f"{where}: forbidden content in {key}")
+        for key in REQUIRED_KEYS.get(event, ()):
+            if key not in line:
+                problems.append(f"{where}: {key} missing")
+        day = line.get("ts_day")
+        if event in JOB_SCOPED_EVENTS:
+            attempts = job_scoped.setdefault((event, _identity(line)), [])
+            if line.get("attempt") is not None and line["attempt"] in attempts:
+                problems.append(f"{where}: the same attempt is logged twice")
+            attempts.append(line.get("attempt"))
+            if len(attempts) > 1:
+                continue  # a re-run of the same job execution: counted once
         if event in JOB_EVENTS or event in DAY_EVENTS or event in RETENTION_EVENTS.values():
-            seen_counts[(event, line.get("ts_day"))] += 1
-        if event in job_ids:
-            if "job_id" not in line:
-                problems.append(f"{where}: job_id missing")
-            else:
-                job_ids[event][line["job_id"]] += 1
-        if event == "delivery.emitted":
-            if "pid" not in line:
-                problems.append(f"{where}: pid missing")
-            else:
-                pids[line["pid"]] += 1
+            seen_counts[(event, day)] += 1
+        if event in job_ids and "job_id" in line:
+            job_ids[event][line["job_id"]] += 1
+        if event == "report.generated":
+            _check_report_generated(line, expectation, where, problems)
+        if event == "delivery.emitted" and "pid" in line:
+            pids[line["pid"]] += 1
+            _check_delivery_emitted(line, expectation, where, problems)
+        if event == "retention.expiry" and "pid" in line:
+            expiry_pids[(day, line["pid"])] += 1
     for key in sorted(set(seen_counts) | set(expectation.counts), key=repr):
         low, high = expectation.counts.get(key, (0, 0))
         got = seen_counts.get(key, 0)
@@ -345,4 +420,28 @@ def check_logs(lines: Iterable[Mapping], expectation: LogExpectation) -> list:
             problems.append(f"{event}: job ids differ from the expected jobs")
     if pids != expectation.pids:
         problems.append("delivery.emitted: pids differ from the expected deliveries")
+    if expiry_pids != expectation.expiry_pids:
+        problems.append("retention.expiry: pids differ from the expected expiries")
     return problems
+
+
+def _check_report_generated(line: Mapping, expectation: LogExpectation, where: str, problems: list) -> None:
+    pid = line.get("pid")
+    expected = expectation.deliveries.get(pid)
+    if expected is None:
+        return  # an unknown pid is reported through the job id multiset
+    if line.get("job_id") != expected["job_id"]:
+        problems.append(f"report.generated {pid}: job_id differs from the delivery's job")
+    for key in ("row_count", "suppressed_row_count"):
+        if key in line and (not _count_ok(line[key]) or line[key] != expected[key]):
+            problems.append(f"report.generated {pid}: {key} {line[key]!r}, expected {expected[key]}")
+
+
+def _check_delivery_emitted(line: Mapping, expectation: LogExpectation, where: str, problems: list) -> None:
+    pid = line["pid"]
+    expected = expectation.deliveries.get(pid)
+    if expected is None:
+        return
+    for key in ("recipient_class", "report_type", "window_id", "revision", "row_count"):
+        if key in line and (line[key] != expected[key] or isinstance(line[key], bool)):
+            problems.append(f"delivery.emitted {pid}: {key} {line[key]!r}, expected {expected[key]!r}")
