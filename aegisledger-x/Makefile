@@ -1,4 +1,4 @@
-.PHONY: env-check bootstrap test-spec
+.PHONY: env-check bootstrap test-spec test-python build
 
 # Later tasks add targets here.
 
@@ -10,3 +10,11 @@ env-check:
 
 bootstrap:
 	sh scripts/bootstrap.sh
+
+test-python:
+	. scripts/env.sh && python -m pytest tests -q
+
+# Usage: make build SOL=<solution dir>
+build:
+	@test -n "$(SOL)" || { echo "usage: make build SOL=<solution dir>" >&2; exit 2; }
+	sh scripts/build_solution.sh "$(SOL)"
