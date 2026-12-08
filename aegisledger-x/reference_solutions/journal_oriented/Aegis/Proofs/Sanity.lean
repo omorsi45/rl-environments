@@ -141,4 +141,19 @@ def commitShape (h : List Event) : Bool :=
 #guard commitShape h5
 #guard commitShape []
 
+/-- History 11: a crash between compaction's two replaces, then a read of the pin that moved
+into the base (pin 1 is below the new horizon 2), then a second compaction crash while the
+recovery rewrite of the journal is still pending (cut 2 = recovery replace + base replace).
+Resolution: first compaction applied (cut 1 landed the base replace); the read is answered
+from the pinned image; second compaction applied (its base replace landed). -/
+def h11 : List Event :=
+  [.op (.commit t1), .op .snapshot, .op (.commit t2), .crash (.compact 2) 1 false,
+   .op (.readAt 1 0), .op (.commit t3), .op .snapshot, .crash (.compact 3) 0 false,
+   .crash (.compact 3) 2 false, .op (.readAt 1 0), .op (.readAt 3 0), .op .audit]
+def r11 : List Bool :=
+  [false, false, false, true, false, false, false, false, true, false, false, false]
+#guard answers h11 r11
+#guard faithfulEnd h11 r11
+#guard (resps Aegis.Impl.engine h11)[4]? == some (some (.value (some 1)))
+
 end Aegis.Proofs.Sanity

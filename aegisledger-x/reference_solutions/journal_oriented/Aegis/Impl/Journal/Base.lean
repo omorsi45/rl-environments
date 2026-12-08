@@ -67,17 +67,21 @@ def keepEntry (h : Nat) : Entry → Bool
   | .pin s => decide (h ≤ s)
   | _ => false
 
+/-- The transaction of a journal entry, if it is one. -/
+def txnOf : Entry → Option Txn
+  | .txn _ t => some t
+  | _ => none
+
+/-- The pin of a journal entry, if it is one. -/
+def pinOf : Entry → Option Nat
+  | .pin s => some s
+  | _ => none
+
 /-- The transactions of the journal, in order. -/
-def jtxns (m : Mem) : List Txn :=
-  m.journal.filterMap fun
-    | .txn _ t => some t
-    | _ => none
+def jtxns (m : Mem) : List Txn := m.journal.filterMap txnOf
 
 /-- The pins of the journal, in order. -/
-def jpins (m : Mem) : List Nat :=
-  m.journal.filterMap fun
-    | .pin s => some s
-    | _ => none
+def jpins (m : Mem) : List Nat := m.journal.filterMap pinOf
 
 /-- Length of the committed log. -/
 def len (m : Mem) : Nat := m.base.h + (jtxns m).length

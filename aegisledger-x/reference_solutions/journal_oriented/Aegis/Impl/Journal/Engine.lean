@@ -15,10 +15,8 @@ def slotEntries : List Slot → Option (List Entry)
   | .bad :: _ => none
 
 /-- Drop one trailing bad slot (a torn append). -/
-def stripBad : List Slot → List Slot
-  | [] => []
-  | [.bad] => []
-  | s :: rest => s :: stripBad rest
+def stripBad (d : List Slot) : List Slot :=
+  if d.getLast? = some .bad then d.dropLast else d
 
 /-- Boot. File 0 must be fully readable and decode to a base. File 1 loses a trailing bad slot
 and every entry the base already covers, and is always rewritten (one recovery write). -/
