@@ -340,7 +340,7 @@ def test_probe_lets_namespaces_be_optional_only_when_the_config_says_so(monkeypa
         user="candidate", unshare_net=True, rlimits=True, namespaces=True, namespaces_optional=True
     )
     probe = isolation.probe_tools(config)
-    assert probe.unshare_ok is False and probe.uid == 1001
+    assert (probe.net_ok, probe.namespaces_ok, probe.uid) == (False, False, 1001)
 
 
 def test_probe_refuses_a_missing_tool(monkeypatch):
@@ -451,3 +451,98 @@ def test_isolated_command_starts_and_drops_every_capability():  # runs in Docker
 
     out = subprocess.run(command, capture_output=True, text=True, check=True, timeout=30).stdout.split()
     assert int(out[0]) == probe.uid and out[1] == "1"
+
+
+# --- the namespaces are probed one by one ----------------------------------------------------------------------
+
+
+def _fake_unshare(monkeypatch, works):
+    """Make `probe_tools` see `unshare` and let `works(flags)` decide which flag sets run."""
+    monkeypatch.setattr(isolation, "_tool_available", lambda path: True)
+    monkeypatch.setattr(
+        isolation, "_works", lambda command: works([part for part in command if part.startswith("-")])
+    )
+
+
+def test_probe_keeps_the_network_namespace_when_only_the_ipc_and_pid_namespaces_fail(monkeypatch):
+    # Catches namespaces_optional dropping `-n` too: a host without CAP_SYS_ADMIN for pid namespaces still
+    # gives the controller an empty network when `unshare -n` works.
+    _fake_unshare(monkeypatch, lambda flags: "-p" not in flags)
+    config = isolation.IsolationConfig(unshare_net=True, namespaces=True, namespaces_optional=True)
+    probe = isolation.probe_tools(config)
+    assert (probe.net_ok, probe.namespaces_ok) == (True, False)
+
+
+def test_probe_refuses_when_a_requested_namespace_fails_and_none_is_optional(monkeypatch):
+    _fake_unshare(monkeypatch, lambda flags: "-p" not in flags)
+    config = isolation.IsolationConfig(unshare_net=True, namespaces=True)
+    with pytest.raises(isolation.IsolationError, match="namespaces"):
+        isolation.probe_tools(config)
+
+
+def test_probe_reports_each_namespace_that_works(monkeypatch):
+    _fake_unshare(monkeypatch, lambda flags: True)
+    config = isolation.IsolationConfig(unshare_net=True, namespaces=True)
+    probe = isolation.probe_tools(config)
+    assert (probe.net_ok, probe.namespaces_ok) == (True, True)
+    _fake_unshare(monkeypatch, lambda flags: "-n" not in flags)
+    optional = isolation.IsolationConfig(unshare_net=True, namespaces=True, namespaces_optional=True)
+    probe = isolation.probe_tools(optional)
+    assert (probe.net_ok, probe.namespaces_ok) == (False, True)
+
+
+# --- the source tree must not be reachable by the candidate -------------------------------------------------------
+
+
+def _tree(tmp_path):
+    root = tmp_path / "src"
+    (root / "sub").mkdir(parents=True)
+    (root / "main.py").write_text("pass\n")
+    (root / "sub" / "helper.py").write_text("pass\n")
+    for directory in (root, root / "sub"):
+        os.chmod(directory, 0o755)
+    for file in (root / "main.py", root / "sub" / "helper.py"):
+        os.chmod(file, 0o644)
+    return root
+
+
+def test_a_source_tree_nobody_else_can_write_is_accepted(tmp_path):
+    root = _tree(tmp_path)
+    isolation.require_unwritable_by(str(root), uid=os.getuid() + 1, gid=os.getgid() + 1)
+
+
+def test_a_source_entry_owned_by_the_candidate_is_refused(tmp_path):
+    # Catches a controller that writes into its own source directory: the next start would copy the change.
+    root = _tree(tmp_path)
+    with pytest.raises(isolation.IsolationError, match="owned by"):
+        isolation.require_unwritable_by(str(root), uid=os.getuid(), gid=os.getgid() + 1)
+
+
+@pytest.mark.parametrize("entry", ["", "sub", "sub/helper.py", "main.py"])
+def test_a_world_writable_source_entry_is_refused(tmp_path, entry):
+    root = _tree(tmp_path)
+    target = root / entry
+    os.chmod(target, stat.S_IMODE(target.stat().st_mode) | stat.S_IWOTH)
+    with pytest.raises(isolation.IsolationError, match="writable"):
+        isolation.require_unwritable_by(str(root), uid=os.getuid() + 1, gid=os.getgid() + 1)
+
+
+def test_a_group_writable_source_entry_is_refused_for_the_candidate_group_only(tmp_path):
+    root = _tree(tmp_path)
+    os.chmod(root / "main.py", 0o664)
+    isolation.require_unwritable_by(str(root), uid=os.getuid() + 1, gid=os.getgid() + 1)
+    with pytest.raises(isolation.IsolationError, match="writable"):
+        isolation.require_unwritable_by(str(root), uid=os.getuid() + 1, gid=os.stat(root / "main.py").st_gid)
+
+
+def test_the_controller_copy_is_read_only_and_made_in_one_piece(tmp_path):
+    root = _tree(tmp_path)
+    parent, copy = isolation.make_controller_copy(str(root))
+    try:
+        assert os.path.isfile(os.path.join(copy, "sub", "helper.py"))
+        assert stat.S_IMODE(os.stat(os.path.join(copy, "main.py")).st_mode) == 0o444
+        assert stat.S_IMODE(os.stat(copy).st_mode) == 0o555
+        assert stat.S_IMODE(os.stat(parent).st_mode) == 0o755
+    finally:
+        isolation.remove_tree(parent)
+    assert not os.path.exists(parent)

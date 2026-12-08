@@ -62,6 +62,19 @@ class ControllerProcess:
     on Linux (`/proc/<pid>/stat`: own and waited-for children, plus every other live process of the
     controller's user under isolation). Elsewhere it falls back to the wall-clock time spent inside `send`
     and `recv_line` (the time the platform spent waiting on the controller), a development fallback only.
+
+    Under the graded configuration the process the platform starts is `unshare` (which forks and propagates
+    the controller's status, a fatal signal included, as its own return code), and the controller is the
+    init of a fresh pid namespace. A namespace init ignores a signal whose action is the default one, so the
+    `SIGXCPU` of `RLIMIT_CPU` does not end it; only the `SIGKILL` at the hard limit does, and
+    `runtime.classify_exit` reads that. A controller that closes its standard output while still running is
+    reported as the end of the process (`exit`, [PROTO-6]) once it has not ended within a short grace period;
+    it is then killed like any other ended controller.
+
+    `controller_copy` is the read-only copy of the controller directory the run made once before any
+    controller process existed (`isolation.make_controller_copy`); under a user drop every start runs from
+    it, so the controller code, its working directory and everything it could have written next to it are the
+    same for every restart. The caller owns the copy and removes it at the end of the run.
     """
 
     def __init__(
@@ -71,14 +84,15 @@ class ControllerProcess:
         cpu_budget_s: float = SCENARIO_CPU_S,
         *,
         probe: iso.ToolProbe | None = None,
+        controller_copy: Path | None = None,
     ) -> None:
         self.controller_dir = Path(controller_dir)
+        self._controller_copy = None if controller_copy is None else Path(controller_copy)
         self.isolation = isolation if isolation is not None else IsolationConfig.none()
         self.cpu_budget_s = cpu_budget_s
         self._probe = probe
         self._popen: subprocess.Popen[bytes] | None = None
         self._home: str | None = None
-        self._ctrl_copy: str | None = None
         self._uid: int | None = None
         self._inbuf = bytearray()
         self._outbuf = bytearray()
@@ -117,9 +131,9 @@ class ControllerProcess:
         so start-up counts toward the first invocation [PROTO-1].
 
         Requested isolation that this host cannot apply raises IsolationError here (`IsolationConfig.require`),
-        as does a missing or failing tool; nothing runs unprivileged by accident. Under isolation the
-        controller runs from a fresh, root-owned, read-only copy of its directory, so it cannot change its own
-        code between restarts, and the copy is deleted at the kill.
+        as does a missing or failing tool; nothing runs unprivileged by accident. Under a user drop the
+        controller runs from the run's read-only copy of its directory (`controller_copy`, required then), so
+        it cannot change its own code and nothing it writes is read back at the next start.
         """
         if self._popen is not None:
             raise RuntimeError("controller already started")
@@ -131,12 +145,16 @@ class ControllerProcess:
             probe = self._probe or iso.probe_tools(self.isolation)
             self._probe = probe
             uid, gid = probe.uid, probe.gid
-            if probe.unshare_ok:
-                flags = iso.unshare_flags(
-                    net=self.isolation.unshare_net, namespaces=self.isolation.namespaces
-                )
+            flags = iso.unshare_flags(
+                net=self.isolation.unshare_net and probe.net_ok,
+                namespaces=self.isolation.namespaces and probe.namespaces_ok,
+            )
             self.network_isolation = _status(self.isolation.unshare_net, "-n" in flags)
             self.namespace_isolation = _status(self.isolation.namespaces, "-p" in flags)
+        if uid is not None and self._controller_copy is None:
+            raise IsolationError(
+                "a controller started under a user drop needs the run's read-only copy of its directory"
+            )
         self._uid = uid
 
         home = tempfile.mkdtemp(prefix="meridian-home-")
@@ -147,13 +165,8 @@ class ControllerProcess:
         cwd = self.controller_dir
         try:
             if uid is not None:
-                self._ctrl_copy = tempfile.mkdtemp(prefix="meridian-ctrl-")
-                os.chmod(
-                    self._ctrl_copy, 0o755
-                )  # root-owned, searchable by the candidate, writable by nobody else
-                copy = os.path.join(self._ctrl_copy, "controller")
-                iso.copy_controller_tree(str(self.controller_dir), copy)
-                cwd = Path(copy)
+                assert self._controller_copy is not None
+                cwd = self._controller_copy
             command = iso.build_command(iso.platform_python(), uid=uid, gid=gid, unshare=flags)
             preexec = iso.make_preexec(self.cpu_budget_s) if applies and self.isolation.rlimits else None
             self._popen = subprocess.Popen(
@@ -171,9 +184,6 @@ class ControllerProcess:
         except (OSError, subprocess.SubprocessError, IsolationError) as error:
             iso.remove_tree(home)
             self._home = None
-            if self._ctrl_copy is not None:
-                iso.remove_tree(self._ctrl_copy)
-                self._ctrl_copy = None
             if isinstance(error, IsolationError):
                 raise
             raise IsolationError(f"cannot start the controller: {error}") from error
@@ -199,7 +209,7 @@ class ControllerProcess:
     def kill_and_cleanup(self) -> None:
         """Kill the process, its process group and, under isolation, every process of its user (and, with
         the pid namespace, everything in it); then delete every file the user owns under the temporary
-        roots and the fresh HOME [PROTO-1]. Safe to call twice.
+        roots and the fresh HOME [PROTO-1]. Safe to call twice. The run's controller copy is not touched.
 
         Raises IsolationError when a process of the user survives the kill: no path is walked while such a
         process may still be racing the deletion, nothing is deleted, and the run must stop.
@@ -235,9 +245,6 @@ class ControllerProcess:
         if self._home is not None:
             iso.remove_tree(self._home)
             self._home = None
-        if self._ctrl_copy is not None:
-            iso.remove_tree(self._ctrl_copy)
-            self._ctrl_copy = None
 
     # --- accounting --------------------------------------------------------------------------------------
 

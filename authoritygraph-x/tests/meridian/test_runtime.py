@@ -1205,24 +1205,162 @@ def test_a_failed_probe_refuses_the_run_before_the_log_is_opened(tmp_path, monke
     assert not (tmp_path / "out" / "observation.jsonl").exists()
 
 
+# --- one read-only copy of the controller per run -----------------------------------------------------------------
+
+
+def pretend_privileged(monkeypatch, uid):
+    """Run the privileged code paths without root: the host looks like root on Linux, the probe returns
+    `uid` for the candidate, and the command is the plain interpreter (no `setpriv`, no `chown`)."""
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: True)
+    monkeypatch.setattr(isolation, "probe_tools", lambda config: ToolProbe(uid, uid, True))
+    monkeypatch.setattr(
+        isolation, "build_command", lambda python, *, uid, gid, unshare: [python, "-u", "main.py"]
+    )
+    monkeypatch.setattr(os, "chown", lambda *args, **kwargs: None)
+
+
+def test_the_controller_is_copied_once_per_run_and_reused_across_restarts(tmp_path, monkeypatch):
+    # Catches a copy rebuilt from the source at every restart (a channel across restarts if the candidate can
+    # write the source, and a racy walk by root while a candidate process lives), and a different working
+    # directory per start.
+    pretend_privileged(monkeypatch, uid=os.getuid() + 1)
+    copies = []
+    real_copy = isolation.copy_controller_tree
+
+    def counting_copy(source, target):
+        copies.append((source, target))
+        real_copy(source, target)
+
+    monkeypatch.setattr(isolation, "copy_controller_tree", counting_copy)
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            fire("checkpoint.put", key=f"cwd/{msg['invocation']}", value=os.getcwd())
+            done(msg)
+        """,
+    )
+    scenario = Scenario(
+        "T", "t", 0, 21, None, (), (), (Crash(5, "after_command:1"), Crash(12, "after_command:1")), ()
+    )
+    result = Runtime(
+        PlatformState.new("t"), scenario, controller, tmp_path / "out", isolation=IsolationConfig(user="candidate")
+    ).run()  # fmt: skip
+    assert result.stats["crashes"] == {"scheduled": 2}  # three controller processes served the run
+    assert len(copies) == 1
+    assert copies[0][0] == str(controller)
+    cwds = {value for key, value in final(result).checkpoint.items() if key.startswith("cwd/")}
+    assert cwds == {os.path.realpath(os.path.join(copies[0][1]))}
+    assert not os.path.exists(os.path.dirname(copies[0][1]))  # deleted at the end of the run
+
+
+def test_the_copy_is_made_before_the_first_candidate_process_and_removed_after_a_failed_run(
+    tmp_path, monkeypatch
+):
+    pretend_privileged(monkeypatch, uid=os.getuid() + 1)
+    seen = []
+    real_copy = isolation.copy_controller_tree
+
+    def copy(source, target):
+        seen.append(("copy", (tmp_path / "out" / "observation.jsonl").exists()))
+        real_copy(source, target)
+        seen.append(target)
+
+    monkeypatch.setattr(isolation, "copy_controller_tree", copy)
+    monkeypatch.setattr(
+        isolation, "kill_uid_processes", lambda uid, *args, **kwargs: False
+    )  # a survivor stops the run
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (), ())
+    runtime = Runtime(
+        PlatformState.new("t"), scenario, FIXTURES / "noop", tmp_path / "out",
+        isolation=IsolationConfig(user="candidate"),
+    )  # fmt: skip
+    with pytest.raises(IsolationError, match="survive"):
+        runtime.run()
+    assert seen[0] == ("copy", False)  # before the log is opened, so before any controller exists
+    assert not os.path.exists(os.path.dirname(seen[1]))  # the failed run still removes the copy
+
+
+def test_a_source_the_candidate_can_write_is_refused_before_anything_runs(tmp_path, monkeypatch):
+    # Catches a controller that writes into its source directory in one invocation and finds the change in
+    # the next start's copy [PROTO-1: no state across restarts].
+    controller = write_controller(tmp_path / "c", "def handle(msg):\n    done(msg)\n")
+    os.chmod(controller / "main.py", 0o666)
+    pretend_privileged(monkeypatch, uid=os.getuid() + 1)
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (), ())
+    runtime = Runtime(
+        PlatformState.new("t"), scenario, controller, tmp_path / "out", isolation=IsolationConfig(user="candidate")
+    )  # fmt: skip
+    with pytest.raises(IsolationError, match="writable"):
+        runtime.run()
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_source_entry_owned_by_the_candidate_is_refused_before_anything_runs(tmp_path, monkeypatch):
+    controller = write_controller(tmp_path / "c", "def handle(msg):\n    done(msg)\n")
+    pretend_privileged(monkeypatch, uid=os.getuid())  # as if the candidate owned the files
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (), ())
+    runtime = Runtime(
+        PlatformState.new("t"), scenario, controller, tmp_path / "out", isolation=IsolationConfig(user="candidate")
+    )  # fmt: skip
+    with pytest.raises(IsolationError, match="owned by"):
+        runtime.run()
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.skipif(not IS_ROOT_LINUX, reason="needs root on Linux; Task 21 runs it in Docker")
+def test_a_controller_cannot_carry_state_through_the_source_directory(tmp_path):
+    # Catches state surviving a restart through the original path: invocation 1 appends to <source>/main.py
+    # and writes a sibling file where the controller was loaded from; invocation 2 must see neither.
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            if msg["invocation"] == 1:
+                for action in (lambda: open("@SRC@/main.py", "a").write("# x"),
+                               lambda: open("@SRC@/sibling", "w").write("x")):
+                    try:
+                        action()
+                    except OSError:
+                        pass
+            fire("checkpoint.put", key=f"seen/{msg['invocation']}",
+                 value=[os.path.exists("@SRC@/sibling"), open(os.getcwd() + "/main.py").read().endswith("# x"),
+                        os.path.exists(os.getcwd() + "/sibling")])
+            done(msg)
+        """,
+        SRC=tmp_path / "c",
+    )
+    for path in (tmp_path, tmp_path / "c"):
+        os.chmod(path, 0o755)
+    scenario = Scenario("T", "t", 0, 11, None, (), (), (Crash(0, "after_command:1"),), ())
+    result = Runtime(
+        PlatformState.new("t"), scenario, controller, tmp_path / "iso", isolation=IsolationConfig.candidate()
+    ).run()
+    assert final(result).checkpoint.get("seen/2") == [False, False, False]
+    assert not (tmp_path / "c" / "sibling").exists()
+    assert not (tmp_path / "c" / "main.py").read_text().endswith("# x")
+
+
 # --- CPU limits as scenario-level exhaustion --------------------------------------------------------------------
 
 
 BURN_UNDER_OWN_LIMIT = """
 def handle(msg):
-    import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (@SOFT@, @HARD@))
-    @HANDLER@
-    while True:
-        pass
+    if msg["invocation"] == 1:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CPU, (@SOFT@, @HARD@))
+        while True:
+            pass
+    done(msg)
 """
 
 
-def test_sigxcpu_from_the_cpu_rlimit_ends_the_run_as_scenario_budget_exhaustion(tmp_path):
+def test_sigxcpu_with_the_scenario_budget_spent_ends_the_run_as_scenario_budget_exhaustion(tmp_path):
     # Catches RLIMIT_CPU (set to the scenario budget left) being classified as a one-invocation crash, which
-    # would let the run restart and burn the whole budget again.
-    controller = write_controller(tmp_path / "c", BURN_UNDER_OWN_LIMIT, SOFT="1", HARD="30", HANDLER="pass")
-    limits = Limits(scenario_cpu_s=50.0, invocation_cpu_s=50.0, watchdog_s=60.0)
+    # would let the run restart and burn the whole budget again. Here the 2 s limit is within 1 s of the
+    # 2.5 s scenario budget, which is the evidence classify_exit asks for.
+    controller = write_controller(tmp_path / "c", BURN_UNDER_OWN_LIMIT, SOFT="2", HARD="30")
+    limits = Limits(scenario_cpu_s=2.5, invocation_cpu_s=50.0, watchdog_s=60.0)
     result, obs, _ = run(tmp_path, controller, end=40, limits=limits)
     assert result.status == "budget_exhausted"
     assert ends(obs) == [(0, 1, "crash", "budget_cpu")]
@@ -1230,12 +1368,45 @@ def test_sigxcpu_from_the_cpu_rlimit_ends_the_run_as_scenario_budget_exhaustion(
     assert of(obs, "end")[0]["t"] == 0
 
 
-def test_classify_exit_treats_xcpu_as_scenario_level_and_kill_only_over_the_budget():
+def test_sigxcpu_from_a_limit_the_controller_lowered_itself_is_an_ordinary_exit(tmp_path):
+    # Catches any SIGXCPU becoming a scenario-level budget_cpu: a controller that lowers its own RLIMIT_CPU
+    # to 1 s would end the whole run after 1 s of CPU out of 50, instead of crashing once and restarting.
+    controller = write_controller(tmp_path / "c", BURN_UNDER_OWN_LIMIT, SOFT="1", HARD="30")
+    limits = Limits(scenario_cpu_s=50.0, invocation_cpu_s=50.0, watchdog_s=60.0)
+    result, obs, _ = run(tmp_path, controller, end=11, limits=limits)
+    assert result.status == "completed"
+    assert ends(obs)[0] == (0, 1, "crash", "exit")
+    assert result.stats["crashes"] == {"exit": 1}
+
+
+def test_a_controller_that_closes_its_output_but_stays_alive_is_reported_as_exit(tmp_path):
+    # PROTO-6: `exit` is "the process exited, or closed its standard output". Pins the documented behavior.
+    controller = write_controller(
+        tmp_path / "c",
+        """
+        def handle(msg):
+            if msg["invocation"] == 1:
+                os.close(1)
+                time.sleep(30)
+            done(msg)
+        """,
+    )
+    limits = Limits(watchdog_s=20.0)
+    result, obs, _ = run(tmp_path, controller, end=11, limits=limits)
+    assert ends(obs)[0] == (0, 1, "crash", "exit")
+    assert result.status == "completed"
+
+
+def test_classify_exit_needs_cpu_evidence_for_a_scenario_level_xcpu():
     from meridian.runtime import classify_exit
 
     xcpu, kill = -signal.SIGXCPU, -signal.SIGKILL
-    assert classify_exit(xcpu, cpu_prior=0.0, cpu=0.1, scenario_cpu_s=120.0) == ("budget_cpu", True)
-    # A controller that catches SIGXCPU is killed at the hard limit: that is the same budget.
+    assert classify_exit(xcpu, cpu_prior=100.0, cpu=19.0, scenario_cpu_s=120.0) == ("budget_cpu", True)
+    assert classify_exit(xcpu, cpu_prior=0.0, cpu=121.0, scenario_cpu_s=120.0) == ("budget_cpu", True)
+    # Within the 1 s slack of the budget, and not below it: a lowered limit or an unapplied one is an exit.
+    assert classify_exit(xcpu, cpu_prior=100.0, cpu=18.9, scenario_cpu_s=120.0) == ("exit", False)
+    assert classify_exit(xcpu, cpu_prior=0.0, cpu=1.0, scenario_cpu_s=120.0) == ("exit", False)
+    # A controller that catches SIGXCPU is killed at the hard limit: the same budget, when it is exceeded.
     assert classify_exit(kill, cpu_prior=100.0, cpu=21.0, scenario_cpu_s=120.0) == ("budget_cpu", True)
     assert classify_exit(kill, cpu_prior=0.0, cpu=1.0, scenario_cpu_s=120.0) == ("exit", False)
     assert classify_exit(3, cpu_prior=119.0, cpu=5.0, scenario_cpu_s=120.0) == ("exit", False)

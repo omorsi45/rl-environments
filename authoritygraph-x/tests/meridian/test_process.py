@@ -330,3 +330,42 @@ def test_a_surviving_process_of_the_user_fails_the_cleanup_loudly(tmp_path, monk
     assert process.running is False
     process._uid = None
     process.kill_and_cleanup()
+
+
+def test_start_under_a_user_drop_needs_the_read_only_copy_and_never_runs_from_the_source(
+    tmp_path, monkeypatch
+):
+    # Catches a start that falls back to the source directory (a path the candidate could have written)
+    # when the run did not hand it the single read-only copy.
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: True)
+    probe = isolation.ToolProbe(4242, 4242, True)
+    process = ControllerProcess(
+        make_controller(tmp_path, "pass\n"), isolation.IsolationConfig(user="candidate"), probe=probe
+    )
+    with pytest.raises(isolation.IsolationError, match="read-only copy"):
+        process.start()
+    assert process.pid is None and process.home is None
+
+
+def test_start_keeps_the_network_namespace_when_only_the_other_namespaces_are_unavailable(
+    tmp_path, monkeypatch
+):
+    # Catches `-n` being dropped together with the IPC and pid namespaces when the latter are optional.
+    monkeypatch.setattr(isolation, "_is_root_on_linux", lambda: True)
+    asked = []
+
+    def command(python, *, uid, gid, unshare):
+        asked.append(unshare)
+        return [python, "-u", "main.py"]
+
+    monkeypatch.setattr(isolation, "build_command", command)
+    config = isolation.IsolationConfig(unshare_net=True, namespaces=True, namespaces_optional=True)
+    process = ControllerProcess(
+        make_controller(tmp_path, ECHO), config, probe=isolation.ToolProbe(None, None, True, True, False)
+    )
+    process.start()
+    try:
+        assert asked == [["-n"]]
+        assert (process.network_isolation, process.namespace_isolation) == ("isolated", "unavailable")
+    finally:
+        process.kill_and_cleanup()

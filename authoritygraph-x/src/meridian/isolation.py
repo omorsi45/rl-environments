@@ -18,6 +18,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -49,9 +50,10 @@ class IsolationConfig:
     `user` is the unprivileged account the controller runs as, `unshare_net` asks for an empty network
     namespace, `namespaces` for fresh IPC and pid namespaces whose init dies with the controller (so every
     process and every SysV or POSIX IPC object of one run ends with it), and `rlimits` for the address-space,
-    process-count and CPU limits of [PROTO-6]. `namespaces_optional` lets a host that cannot create
-    namespaces (no CAP_SYS_ADMIN in the container) run without `unshare`; the run's `stats.json` then says
-    `unavailable`, and the verifier decides whether that is acceptable.
+    process-count and CPU limits of [PROTO-6]. `namespaces_optional` lets a host that cannot create a
+    requested namespace (no CAP_SYS_ADMIN in the container) run without it; each namespace is probed on its
+    own, so a working `-n` is kept when only the IPC and pid namespaces fail, and the run's `stats.json`
+    then says `unavailable` for the one that is missing, for the verifier to judge.
     """
 
     user: str | None = None
@@ -168,12 +170,14 @@ def make_preexec(cpu_remaining_s: float) -> Callable[[], None]:
 
 @dataclass(frozen=True)
 class ToolProbe:
-    """What works on this host: the controller's uid and gid, `setpriv`, and the namespaces of `unshare`."""
+    """What works on this host: the controller's uid and gid, `setpriv`, and, each on its own, the network
+    namespace (`net_ok`, `unshare -n`) and the IPC and pid namespaces (`namespaces_ok`)."""
 
     uid: int | None
     gid: int | None
     setpriv_ok: bool
-    unshare_ok: bool
+    net_ok: bool = False
+    namespaces_ok: bool = False
 
 
 def _works(command: list[str]) -> bool:
@@ -192,7 +196,8 @@ def probe_tools(config: IsolationConfig) -> ToolProbe:
 
     Raise IsolationError when the user is missing or is root, when `setpriv` is absent or cannot drop
     privileges (the controller must never run as root), and, unless `config.namespaces_optional`, when
-    `unshare` cannot create the requested namespaces.
+    `unshare` cannot create a requested namespace (the network namespace and the IPC and pid namespaces
+    are tried separately).
     """
     uid = gid = None
     if config.user is not None:
@@ -207,17 +212,29 @@ def probe_tools(config: IsolationConfig) -> ToolProbe:
             raise IsolationError(f"setpriv is not installed at {SETPRIV}")
         if not _works([*_setpriv(uid, gid), "true"]):
             raise IsolationError("setpriv cannot drop privileges with the requested options")
-    flags = unshare_flags(net=config.unshare_net, namespaces=config.namespaces)
-    unshare_ok = False
-    if flags:
-        prefix = _setpriv(uid, gid) if uid is not None else []
-        unshare_ok = _tool_available(UNSHARE) and _works([UNSHARE, *flags, *prefix, "true"])
-        if not unshare_ok and not config.namespaces_optional:
+    prefix = _setpriv(uid, gid) if uid is not None else []
+
+    def namespace_works(flags: list[str]) -> bool:
+        return _tool_available(UNSHARE) and _works([UNSHARE, *flags, *prefix, "true"])
+
+    net_ok = namespaces_ok = False
+    for requested, name, flags in (
+        (config.unshare_net, "net", unshare_flags(net=True, namespaces=False)),
+        (config.namespaces, "namespaces", unshare_flags(net=False, namespaces=True)),
+    ):
+        if not requested:
+            continue
+        works = namespace_works(flags)
+        if not works and not config.namespaces_optional:
             raise IsolationError(
                 f"unshare cannot create the requested namespaces ({' '.join(flags)}): the host or container "
                 "lacks CAP_SYS_ADMIN or util-linux support. Refusing to run the controller without them."
             )
-    return ToolProbe(uid, gid, True, unshare_ok)
+        if name == "net":
+            net_ok = works
+        else:
+            namespaces_ok = works
+    return ToolProbe(uid, gid, True, net_ok, namespaces_ok)
 
 
 # --- CPU accounting (Linux) -------------------------------------------------------------------------------
@@ -448,3 +465,38 @@ def copy_controller_tree(source: str, target: str) -> None:
             os.chmod(os.path.join(out, name), 0o444)
     for directory in reversed(directories):  # children first, so each is made read-only last
         os.chmod(directory, 0o555)
+
+
+def make_controller_copy(source: str) -> tuple[str, str]:
+    """`(parent, copy)`: a fresh root-owned directory `parent` (0755, searchable by the candidate) holding
+    the read-only copy `copy` of the controller directory `source`. The caller makes it once per run, before
+    any controller process exists, and removes `parent` with `remove_tree` when the run ends."""
+    parent = tempfile.mkdtemp(prefix="meridian-ctrl-")
+    try:
+        os.chmod(parent, 0o755)
+        copy = os.path.join(parent, "controller")
+        copy_controller_tree(source, copy)
+    except BaseException:
+        remove_tree(parent)
+        raise
+    return parent, copy
+
+
+def require_unwritable_by(source: str, uid: int, gid: int | None) -> None:
+    """Raise IsolationError when any entry of the tree `source` (the root included) is owned by `uid` or can
+    be written by it: owned by `uid`, writable by everyone, or group-writable with `gid` as its group
+    (supplementary groups are cleared when the privileges are dropped, so no other group counts).
+
+    A controller that can write the directory it was loaded from could leave state there for the next
+    start to copy [PROTO-1]; the run is refused instead.
+    """
+    entries = [source]
+    for directory, subdirs, files in os.walk(source, followlinks=False):
+        entries += [os.path.join(directory, name) for name in (*subdirs, *files)]
+    for entry in entries:
+        info = os.lstat(entry)
+        if info.st_uid == uid:
+            raise IsolationError(f"{entry} is owned by the candidate user (uid {uid})")
+        mode = info.st_mode
+        if mode & stat.S_IWOTH or (mode & stat.S_IWGRP and gid is not None and info.st_gid == gid):
+            raise IsolationError(f"{entry} is writable by the candidate user (mode {stat.S_IMODE(mode):04o})")

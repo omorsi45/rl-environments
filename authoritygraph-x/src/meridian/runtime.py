@@ -55,6 +55,8 @@ OUTCOMES = ("allowed", "denied", "rejected", "deferred")
 _SLICE_S = 0.05
 # How long the runtime waits for a controller that closed its output to end, to learn how it ended.
 _EXIT_WAIT_S = 2.0
+# `SIGXCPU` counts as the scenario budget only when the CPU measured is within this much of the budget.
+_CPU_EVIDENCE_SLACK_S = 1.0
 
 
 def classify_exit(
@@ -62,12 +64,24 @@ def classify_exit(
 ) -> tuple[str, bool]:
     """`(reason, scenario_level)` for a controller whose output ended [PROTO-6].
 
-    `RLIMIT_CPU` is set to the scenario CPU budget left when the process started, so `SIGXCPU` means the
-    scenario budget is spent: a scenario-level `budget_cpu`, not a crash that restarts and burns it again.
-    A controller that catches `SIGXCPU` is killed by `SIGKILL` at the hard limit; that is the same budget
-    when the CPU total, the prior processes' plus this one's, is over it. Any other ending is `exit`.
+    `RLIMIT_CPU` is set to the scenario CPU budget left when the process started, so a `SIGXCPU` can mean
+    the scenario budget is spent, a scenario-level `budget_cpu` (not a crash that restarts and burns it
+    again). But a controller can lower its own `RLIMIT_CPU` (and the platform sets none without isolation),
+    so the signal alone proves nothing: it counts only with CPU evidence, the CPU of the processes already
+    killed plus this one's being within one second of the budget (the slack covers a reading taken just
+    before the process ended). A `SIGKILL`, which is how a controller that catches `SIGXCPU` ends at the hard
+    limit and also how it ends when killed from outside, counts only when that CPU total is over the budget.
+    Every other ending, and a signal without the evidence, is an `exit`, which restarts the controller.
+
+    Under the graded configuration the process the platform waits for is `unshare`, which propagates the
+    controller's status (a fatal signal included) as its own return code, and the controller is the init of
+    its pid namespace, which ignores a signal whose action is the default one: the controller is then not
+    ended by `SIGXCPU` at all, and only the `SIGKILL` at the hard limit reaches this function. A controller
+    that closes its standard output while still running has no return code within the grace period
+    (`returncode` is None): that is an `exit` too, as [PROTO-6] defines it (`exit`: the process exited, or
+    closed its standard output); the `watchdog` reason is only for the wall-clock limits.
     """
-    if returncode == -signal.SIGXCPU:
+    if returncode == -signal.SIGXCPU and cpu_prior + cpu >= scenario_cpu_s - _CPU_EVIDENCE_SLACK_S:
         return "budget_cpu", True
     if returncode == -signal.SIGKILL and cpu_prior + cpu > scenario_cpu_s:
         return "budget_cpu", True
@@ -198,6 +212,8 @@ class Runtime:
         self._log: ObservationLog | None = None
         self._proc: ControllerProcess | None = None
         self._probe: Any = None
+        self._ctrl_copy_parent: str | None = None
+        self._ctrl_copy: str | None = None
         self._proc_network: str | None = None
         self._proc_namespaces: str | None = None
         self._up_at = scenario.start_tick  # the controller is up from this tick on
@@ -234,6 +250,24 @@ class Runtime:
             # Once, before anything is logged or timed, so the candidate is never charged for it, and by
             # absolute tool paths; a missing tool or user refuses the run here.
             self._probe = iso.probe_tools(self.isolation)
+            if self._probe.uid is not None:
+                self._make_controller_copy(self._probe.uid, self._probe.gid)
+        try:
+            return self._run()
+        finally:
+            if self._ctrl_copy_parent is not None:
+                iso.remove_tree(self._ctrl_copy_parent)  # the controller is dead by now (see `_run`)
+                self._ctrl_copy_parent = self._ctrl_copy = None
+
+    def _make_controller_copy(self, uid: int, gid: int | None) -> None:
+        """The one read-only copy every controller process of this run starts from [PROTO-1]. It is made here,
+        by root, before any candidate process exists, so nothing can race the walk, and it is never rebuilt:
+        a copy rebuilt at each restart would carry whatever the candidate could write in the source directory
+        into the next start. A source tree the candidate owns or can write is refused."""
+        iso.require_unwritable_by(str(self.controller_dir), uid, gid)
+        self._ctrl_copy_parent, self._ctrl_copy = iso.make_controller_copy(str(self.controller_dir))
+
+    def _run(self) -> RunResult:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._log = ObservationLog(self.out_dir / "observation.jsonl")
         started = time.monotonic()
@@ -372,7 +406,13 @@ class Runtime:
         if self._proc is not None:
             return self._proc, self._proc.cpu_seconds()
         remaining = max(0.0, self.limits.scenario_cpu_s - self._cpu_prior)
-        proc = ControllerProcess(self.controller_dir, self.isolation, remaining, probe=self._probe)
+        proc = ControllerProcess(
+            self.controller_dir,
+            self.isolation,
+            remaining,
+            probe=self._probe,
+            controller_copy=None if self._ctrl_copy is None else Path(self._ctrl_copy),
+        )
         proc.start()
         self._probe = proc.probe
         self._proc_network = proc.network_isolation
