@@ -1,30 +1,47 @@
 import Lean
 import AegisAudit.Serialize
 import AegisAudit.Env
+import AegisAudit.SelfTest
 
 /-!
 `aegis-audit`, the grader's audit executable.
 
 Commands:
-* `fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH`
-* `show --import MODULE NAME...` (unit-test helper: serialize named constants of a toolchain module)
+* `fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH [--sysroot DIR]`
+* `show [--sysroot DIR] --import MODULE NAME...` (unit-test helper: serialize named constants of a
+  toolchain module)
+* `modules --project DIR [--sysroot DIR]` (unit-test helper: which imported `Aegis.*` module defines
+  which constants, by the environment header)
+* `selftest` (serializer self-test: pairs of constants differing in one field)
+
+The sysroot is required: `--sysroot DIR` or else the `LEAN_SYSROOT` environment variable. There is
+no `lean --print-prefix` fallback.
 -/
 
 open Lean AegisAudit
 
 def usage : String :=
-  "usage: aegis-audit fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH\n" ++
-  "       aegis-audit show --import MODULE NAME..."
+  "usage: aegis-audit fingerprint --project DIR --spec-hash HEX --toolchain STR --out PATH [--sysroot DIR]\n" ++
+  "       aegis-audit show [--sysroot DIR] --import MODULE NAME...\n" ++
+  "       aegis-audit modules --project DIR [--sysroot DIR]\n" ++
+  "       aegis-audit selftest\n" ++
+  "the sysroot is required: --sysroot DIR or the LEAN_SYSROOT environment variable"
 
-/-- `--key value` options of a command line. -/
-def parseOptions (args : List String) : Except String (List (String × String)) :=
+/-- `--key value` options of a command line. Only the keys in `allowed` are accepted, and each at
+most once. -/
+def parseOptions (allowed : List String) (args : List String) :
+    Except String (List (String × String)) :=
   go args []
 where
   go : List String → List (String × String) → Except String (List (String × String))
   | [], acc => .ok acc.reverse
   | k :: v :: rest, acc =>
-    if k.startsWith "--" then go rest ((k, v) :: acc) else .error s!"unexpected argument {k}"
-  | [k], _ => .error s!"missing value for {k}"
+    if !k.startsWith "--" then .error s!"unexpected argument {k}"
+    else if !allowed.contains k then .error s!"unknown option {k}"
+    else if acc.any (·.1 == k) then .error s!"duplicate option {k}"
+    else go rest ((k, v) :: acc)
+  | [k], _ =>
+    if k.startsWith "--" then .error s!"missing value for {k}" else .error s!"unexpected argument {k}"
 
 def option (opts : List (String × String)) (key : String) : Except String String :=
   match opts.find? (·.1 == key) with
@@ -39,7 +56,7 @@ def runFingerprint (args : List String) : IO UInt32 := do
   let fail (msg : String) : IO UInt32 := do
     IO.eprintln s!"aegis-audit: {msg}\n{usage}"
     return 2
-  let opts ← match parseOptions args with
+  let opts ← match parseOptions ["--project", "--spec-hash", "--toolchain", "--out", "--sysroot"] args with
     | .ok o => pure o
     | .error e => return (← fail e)
   let get (k : String) : IO String := do
@@ -50,44 +67,94 @@ def runFingerprint (args : List String) : IO UInt32 := do
   let specHash ← get "--spec-hash"
   let toolchain ← get "--toolchain"
   let out ← get "--out"
-  setSearchPath (some (System.FilePath.mk project))
+  let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
+  setSearchPath sysroot (some (System.FilePath.mk project))
   let env ← importEnv [`Aegis.Spec, `Aegis.Runtime]
-  let entries := constantsOfModules env isTrustedModule
+  let entries ← constantsOfModules env isTrustedModule
+  -- the JSON `name` is the serializer's own `nameStr`, so two distinct names never collide
   let mut rows : Array (String × String) := #[]
   for (_, c) in entries do
-    rows := rows.push (c.name.toString, serializeConstant c)
+    rows := rows.push (nameStr c.name, serializeConstant c)
   let sorted := rows.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
+  for i in [1:sorted.size] do
+    if sorted[i - 1]!.1 == sorted[i]!.1 then
+      throw (IO.userError s!"duplicate constant name {sorted[i]!.1} in the trusted modules")
   let constants := sorted.map fun (n, s) => Json.mkObj [("name", Json.str n), ("serialized", Json.str s)]
   let json := Json.mkObj [
     ("spec_hash", Json.str specHash),
     ("toolchain", Json.str toolchain),
+    ("lean_version", Json.str Lean.versionString),
     ("constants", Json.arr constants)]
   IO.FS.writeFile out (json.compress ++ "\n")
   return 0
 
+/-- `show [--sysroot DIR] --import MODULE NAME...`: the options come first, then the names. -/
 def runShow (args : List String) : IO UInt32 := do
-  match args with
-  | "--import" :: m :: names =>
-    setSearchPath none
-    let env ← importEnv [m.toName]
-    let mut rows : List (String × Json) := []
-    for n in names do
-      match env.find? n.toName with
-      | some c => rows := rows ++ [(n, Json.str (serializeConstant c))]
-      | none =>
-        IO.eprintln s!"aegis-audit: unknown constant {n}"
-        return 1
-    IO.println (Json.mkObj rows).compress
-    return 0
-  | _ =>
-    IO.eprintln usage
+  let fail (msg : String) : IO UInt32 := do
+    IO.eprintln s!"aegis-audit: {msg}\n{usage}"
     return 2
+  -- split the leading `--key value` pairs from the names
+  let rec split : List String → List String → List String × List String
+    | acc, k :: v :: rest => if k.startsWith "--" then split (acc ++ [k, v]) rest else (acc, k :: v :: rest)
+    | acc, rest => (acc, rest)
+  let (optArgs, names) := split [] args
+  let opts ← match parseOptions ["--sysroot", "--import"] optArgs with
+    | .ok o => pure o
+    | .error e => return (← fail e)
+  let some m := (opts.find? (·.1 == "--import")).map (·.2)
+    | return (← fail "missing option --import")
+  if names.any (·.startsWith "--") then
+    return (← fail "options must come before the constant names")
+  let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
+  setSearchPath sysroot none
+  let env ← importEnv [m.toName]
+  let mut rows : List (String × Json) := []
+  for n in names do
+    match env.find? n.toName with
+    | some c => rows := rows ++ [(n, Json.str (serializeConstant c))]
+    | none =>
+      IO.eprintln s!"aegis-audit: unknown constant {n}"
+      return 1
+  IO.println (Json.mkObj rows).compress
+  return 0
+
+/-- `modules --project DIR [--sysroot DIR]`: imports `Aegis.Spec` and `Aegis.Runtime` like
+`fingerprint` and prints `{"aegis": {module: [names]}, "others": N}`: the constants of every imported
+module under the root `Aegis`, and the number of other (toolchain) modules. A test helper: it lets a
+test check the fingerprint against the module structure instead of against name prefixes. -/
+def runModules (args : List String) : IO UInt32 := do
+  let opts ← match parseOptions ["--project", "--sysroot"] args with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln s!"aegis-audit: {e}\n{usage}"
+      return 2
+  let some project := (opts.find? (·.1 == "--project")).map (·.2)
+    | IO.eprintln s!"aegis-audit: missing option --project\n{usage}"; return 2
+  let sysroot ← resolveSysroot (opts.find? (·.1 == "--sysroot") |>.map (·.2))
+  setSearchPath sysroot (some (System.FilePath.mk project))
+  let env ← importEnv [`Aegis.Spec, `Aegis.Runtime]
+  let hdr := env.header
+  unless hdr.moduleNames.size == hdr.moduleData.size do
+    throw (IO.userError "environment header is inconsistent")
+  let mut aegis : List (String × Json) := []
+  let mut others : Nat := 0
+  for idx in [0:hdr.moduleNames.size] do
+    let mod := hdr.moduleNames[idx]!
+    if moduleUnder `Aegis mod then
+      let names := hdr.moduleData[idx]!.constants.toList.map fun c => Json.str (nameStr c.name)
+      aegis := aegis ++ [(nameStr mod, Json.arr names.toArray)]
+    else
+      others := others + 1
+  IO.println (Json.mkObj [("aegis", Json.mkObj aegis), ("others", Json.num others)]).compress
+  return 0
 
 def main (args : List String) : IO UInt32 := do
   try
     match args with
     | "fingerprint" :: rest => runFingerprint rest
     | "show" :: rest => runShow rest
+    | "modules" :: rest => runModules rest
+    | ["selftest"] => SelfTest.run
     | _ =>
       IO.eprintln usage
       return 2

@@ -4,10 +4,14 @@
   returns its path (the package's `.lake/` lives under the worktree, which is inside a `*.nosync`
   folder, so it does not sync).
 * `spec_hash(spec_dir)` is the SHA-256 over the sorted relative paths and contents of the
-  specification tree, `.lake` excluded (design section 8 item 10).
+  specification tree, `.lake` and editor/OS litter excluded (design section 8 item 10).
 * `fingerprint(project, out, spec_hash, toolchain)` runs `aegis-audit fingerprint`.
+* `selftest()` runs `aegis-audit selftest` (the serializer's one-field-differs checks).
+
+The tool never discovers a sysroot itself: this wrapper passes `--sysroot` on every call.
 """
 
+import fnmatch
 import hashlib
 import json
 import os
@@ -52,8 +56,8 @@ def _binary(binary):
 
 def sysroot() -> str:
     """The Lean system root of the audit package's toolchain (`lean --print-prefix` run in the
-    package directory, so elan picks the package's `lean-toolchain`). The tool reads it from
-    LEAN_SYSROOT."""
+    package directory, so elan picks the package's `lean-toolchain`). Passed to the tool as
+    `--sysroot`; the tool has no discovery of its own and checks that the sysroot's Lean is its own."""
     global _sysroot_cache
     if _sysroot_cache is None:
         result = subprocess.run(["lean", "--print-prefix"], cwd=AUDIT_DIR, capture_output=True,
@@ -65,22 +69,40 @@ def sysroot() -> str:
 
 
 def _tool_env() -> dict:
-    """Environment for running the executable: LEAN_SYSROOT set, LEAN_PATH removed."""
+    """Environment for running the executable: LEAN_SYSROOT and LEAN_PATH removed (the sysroot is
+    passed as `--sysroot`, and the tool ignores the search path variables)."""
     env = _clean_env()
-    env["LEAN_SYSROOT"] = sysroot()
+    env.pop("LEAN_SYSROOT", None)
     env.pop("LEAN_PATH", None)
     return env
 
 
+# Names that never count as part of the specification: the build directory and the litter that
+# macOS, editors and the repo's `.gitignore` leave in a working tree.
+IGNORED_DIR_NAMES = (".lake",)
+IGNORED_FILE_PATTERNS = (".DS_Store", "._*", "*.swp", "*~")
+
+
+def _ignored(rel: Path) -> bool:
+    if any(part in IGNORED_DIR_NAMES for part in rel.parts):
+        return True
+    return any(fnmatch.fnmatchcase(rel.name, pattern) for pattern in IGNORED_FILE_PATTERNS)
+
+
 def spec_hash(spec_dir) -> str:
     """SHA-256 (hex) over the sorted relative paths and contents of every file under `spec_dir`,
-    skipping any path with a `.lake` component. Each file contributes its posix relative path, a
-    NUL, the decimal content length, a NUL and the content."""
+    skipping `.lake` directories and the litter patterns above. Each file contributes its posix
+    relative path, a NUL, the decimal content length, a NUL and the content.
+
+    How grading uses it: the grader hashes the trusted files of the assembled copy (the tree it
+    is about to build) BEFORE the build and compares that hash with the one recorded in the
+    trusted fingerprint. The ignore rule only keeps stray files that can appear in a working tree
+    from changing the hash; every file Lake reads is covered."""
     root = Path(spec_dir)
     files = []
     for path in root.rglob("*"):
         rel = path.relative_to(root)
-        if ".lake" in rel.parts or not path.is_file():
+        if _ignored(rel) or not path.is_file():
             continue
         files.append((rel.as_posix(), path))
     files.sort(key=lambda item: item[0])
@@ -103,8 +125,9 @@ def fingerprint(project, out, spec_hash, toolchain, binary=None) -> Path:  # noq
     """
     exe = _binary(binary)
     out = Path(out)
-    command = [str(exe), "fingerprint", "--project", str(project), "--spec-hash", spec_hash,
-               "--toolchain", toolchain, "--out", str(out)]
+    command = [str(exe), "fingerprint", "--sysroot", sysroot(), "--project",
+               str(Path(project).resolve()), "--spec-hash", spec_hash, "--toolchain", toolchain,
+               "--out", str(out)]
     result = subprocess.run(command, capture_output=True, text=True, env=_tool_env(),
                             timeout=RUN_TIMEOUT_SECONDS)
     if result.returncode != 0:
@@ -117,10 +140,22 @@ def show_constants(names, binary=None) -> dict:
     """Serialize the named constants of the toolchain's `Init` (a unit-test helper): returns
     `{name: serialized}`. Raises RuntimeError, naming the constant, when one does not exist."""
     exe = _binary(binary)
-    command = [str(exe), "show", "--import", "Init", *names]
+    command = [str(exe), "show", "--sysroot", sysroot(), "--import", "Init", *names]
     result = subprocess.run(command, capture_output=True, text=True, env=_tool_env(),
                             timeout=RUN_TIMEOUT_SECONDS)
     if result.returncode != 0:
         raise RuntimeError(f"aegis-audit show failed (exit {result.returncode}):\n"
                            f"{result.stdout}\n{result.stderr}")
     return json.loads(result.stdout)
+
+
+def selftest(binary=None) -> str:
+    """Run the serializer self-test (`aegis-audit selftest`); return its output. Raises
+    RuntimeError with the failures when a pair of one-field-different constants serializes equally."""
+    exe = _binary(binary)
+    result = subprocess.run([str(exe), "selftest"], capture_output=True, text=True,
+                            env=_tool_env(), timeout=RUN_TIMEOUT_SECONDS)
+    if result.returncode != 0:
+        raise RuntimeError(f"aegis-audit selftest failed (exit {result.returncode}):\n"
+                           f"{result.stdout}\n{result.stderr}")
+    return result.stdout

@@ -74,7 +74,17 @@ def mdataStr (d : MData) : String :=
   listStr (fun (p : Name × DataValue) => "(" ++ nameStr p.1 ++ " " ++ dataValueStr p.2 ++ ")") d.entries
 
 /-- Address of an expression object, used only as a traversal cache key. The cache never changes
-the output: nodes are identified by their text (see `St.byText`). -/
+the output: nodes are identified by their text (see `St.byText`).
+
+Soundness condition of the address cache: an address identifies an `Expr` only while that object
+is alive and unmoved. A freed object's address can be reused by a different `Expr`, which would be
+a wrong cache hit. Expressions from imported `.olean` files live in persistent (compacted,
+never freed) memory, so their addresses are unique for the life of the process. For expressions
+that are not persistent, the condition holds in `serializeConstant` because the cache lives for one
+call and every `Expr` it visits is a subterm of the constant passed in, which stays alive for the
+whole call. Anything that reuses this cache on non-persistent `Expr`s with a longer-lived state, or
+that builds `Expr`s during a traversal, must keep every visited `Expr` alive in the state (for
+example an `Array Expr` field) so that no cached address is ever recycled. -/
 unsafe def addrUnsafe (e : Expr) : USize := ptrAddrUnsafe e
 
 @[implemented_by addrUnsafe]

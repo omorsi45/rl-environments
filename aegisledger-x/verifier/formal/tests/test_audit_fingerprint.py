@@ -4,12 +4,17 @@ The Lean-building tests are marked `slow`; the `spec_hash` tests need no Lean.
 """
 
 import json
+import os
 import shutil
+import stat
+import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
 
 from verifier.formal import audit_tool
+from verifier.formal.tests.conftest import TRUSTED_BUILD, aegis_build
 
 REPO = Path(__file__).resolve().parents[3]
 SPEC = REPO / "specification"
@@ -52,6 +57,22 @@ def test_spec_hash_changes_with_a_file_name_and_ignores_lake(tmp_path):
     assert audit_tool.spec_hash(copy) != original
 
 
+def test_spec_hash_ignores_os_and_editor_litter(tmp_path):
+    # catches: a hash that changes when macOS, an editor or the repo's .gitignore patterns drop a
+    # stray file into the tree (a false "specification changed" verdict)
+    copy = tmp_path / "spec"
+    shutil.copytree(SPEC, copy, ignore=shutil.ignore_patterns(".lake"))
+    original = audit_tool.spec_hash(copy)
+    sub = copy / "Aegis" / "Spec"
+    for litter in (copy / ".DS_Store", sub / ".DS_Store", sub / "._Abstract.lean",
+                   sub / "Abstract.lean.swp", sub / "Abstract.lean~"):
+        litter.write_bytes(b"litter")
+    assert audit_tool.spec_hash(copy) == original
+    # a real file whose name merely resembles litter is still hashed
+    (sub / "Notes.lean").write_bytes(b"x")
+    assert audit_tool.spec_hash(copy) != original
+
+
 # ---- the fingerprint ---------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
@@ -73,14 +94,20 @@ def test_two_fingerprints_of_one_build_are_byte_identical(fingerprints):
     assert first.read_bytes() == second.read_bytes()
 
 
+def _is_trusted_module(module: str) -> bool:
+    return any(module == root or module.startswith(root + ".")
+               for root in ("Aegis.Spec", "Aegis.Runtime"))
+
+
 @pytest.mark.slow
 def test_fingerprint_shape_and_contents(fingerprints):
     # catches: a missing header field, unsorted constants, or a fingerprint missing the system
     # theorem statement or the runtime entry point
     data = json.loads(fingerprints[0].read_text())
-    assert set(data) == {"spec_hash", "toolchain", "constants"}
+    assert set(data) == {"spec_hash", "toolchain", "lean_version", "constants"}
     assert data["spec_hash"] == audit_tool.spec_hash(SPEC)
     assert data["toolchain"] == _toolchain()
+    assert _toolchain().endswith(":v" + data["lean_version"])
     names = [c["name"] for c in data["constants"]]
     assert names == sorted(names)
     assert len(names) == len(set(names))
@@ -88,8 +115,26 @@ def test_fingerprint_shape_and_contents(fingerprints):
     assert "Aegis.Runtime.mainWith" in names
     assert all(set(c) == {"name", "serialized"} for c in data["constants"])
     assert all(c["serialized"] for c in data["constants"])
-    # only trusted modules: no solver constant, no core constant
-    assert not any(n.startswith(("Aegis.Impl", "Aegis.Proofs", "Nat.", "List.")) for n in names)
+
+
+@pytest.mark.slow
+def test_fingerprint_covers_exactly_the_trusted_modules(audit_bin, trusted_build, fingerprints):
+    # catches: a fingerprint that includes a solver or toolchain constant, or that misses a constant
+    # of a trusted module. Checked against the environment header (which module defines which
+    # constant), not against name prefixes.
+    out = subprocess.run([str(audit_bin), "modules", "--sysroot", audit_tool.sysroot(),
+                          "--project", str(trusted_build)], capture_output=True, text=True,
+                         env=audit_tool._tool_env(), timeout=300)
+    assert out.returncode == 0, out.stderr
+    modules = json.loads(out.stdout)
+    assert modules["others"] > 0  # the toolchain modules are imported, and are not fingerprinted
+    assert modules["aegis"], "no Aegis module imported"
+    assert all(_is_trusted_module(m) for m in modules["aegis"]), sorted(modules["aegis"])
+    expected = sorted(n for names in modules["aegis"].values() for n in names)
+    data = json.loads(fingerprints[0].read_text())
+    assert [c["name"] for c in data["constants"]] == expected
+    # a core constant is defined by a toolchain module and so is absent
+    assert "Nat.add_comm" not in expected
 
 
 @pytest.mark.slow
@@ -102,10 +147,10 @@ def test_fingerprint_serializes_the_value_of_a_trusted_definition(fingerprints):
 
 
 @pytest.mark.slow
-def test_fingerprint_of_a_changed_spec_differs(audit_bin, trusted_build, tmp_path):
-    # catches: a fingerprint that does not depend on the build it is taken from. The same build is
-    # fingerprinted with different header values; the constants must be identical and the header
-    # must carry the values it was given.
+def test_fingerprint_records_header_values(audit_bin, trusted_build, tmp_path):
+    # catches: a header that does not carry the values the caller passed. (The same build is
+    # fingerprinted with different header values; the constants must be identical.) That the
+    # constants follow the trusted sources is checked by the tamper test below.
     a = audit_tool.fingerprint(trusted_build, tmp_path / "a.json", "00" * 32, "tool-a", binary=audit_bin)
     b = audit_tool.fingerprint(trusted_build, tmp_path / "b.json", "11" * 32, "tool-b", binary=audit_bin)
     da, db = json.loads(a.read_text()), json.loads(b.read_text())
@@ -156,3 +201,157 @@ def test_show_reports_an_unknown_constant_as_an_error(audit_bin):
     # catches: a silent empty answer for a name that does not exist
     with pytest.raises(RuntimeError, match="no.such.constant"):
         _show(audit_bin, "no.such.constant")
+
+
+# ---- tamper detection: the fingerprint follows the trusted sources --------------------------
+
+def _edit_once(path: Path, old: str, new: str) -> None:
+    """Replace `old` by `new` in the file; raise unless `old` occurs exactly once."""
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise AssertionError(f"anchor {old!r} occurs {text.count(old)} times in {path}")
+    path.write_text(text.replace(old, new))
+
+
+def _constants(path: Path) -> dict:
+    return {c["name"]: c["serialized"] for c in json.loads(path.read_text())["constants"]}
+
+
+@pytest.mark.slow
+def test_fingerprint_changes_when_one_trusted_literal_changes(audit_bin, trusted_build, tmp_path):
+    # catches: a fingerprint that ignores definition bodies, or one that changes for constants that
+    # were not touched. One digit literal of `Aegis.Runtime.parseNat` (in Codec.lean) is changed in
+    # a copy of the specification; the copy is rebuilt trusted-only and fingerprinted. Exactly the
+    # constants that mention it (it and its dependents) differ; every `Aegis.Spec` constant, which
+    # does not import the codec, is identical.
+    tampered = aegis_build() / f"tamper-{uuid.uuid4().hex[:8]}"
+    shutil.copytree(trusted_build, tampered)  # keeps the finished build: only Codec and its importers rebuild
+    _edit_once(tampered / "Aegis" / "Runtime" / "Codec.lean", "c.toNat - 48", "c.toNat - 49")
+    env = {k: v for k, v in os.environ.items() if k != "AEGIS_KEEP_LAKE"}
+    built = subprocess.run(TRUSTED_BUILD, cwd=tampered, capture_output=True, text=True, env=env)
+    assert built.returncode == 0, built.stdout + built.stderr
+
+    sh = audit_tool.spec_hash(SPEC)
+    base = _constants(audit_tool.fingerprint(trusted_build, tmp_path / "base.json", sh,
+                                             _toolchain(), binary=audit_bin))
+    changed = _constants(audit_tool.fingerprint(tampered, tmp_path / "changed.json", sh,
+                                                _toolchain(), binary=audit_bin))
+    assert base.keys() == changed.keys()
+    differing = sorted(n for n in base if base[n] != changed[n])
+    assert "Aegis.Runtime.parseNat" in differing
+    # (48 also stays as the character literal '0', so only the new literal is a clean marker)
+    assert "(nat 49)" not in base["Aegis.Runtime.parseNat"]
+    assert "(nat 49)" in changed["Aegis.Runtime.parseNat"]
+    # untouched modules: every Aegis.Spec constant, and some Runtime constants, are identical
+    assert not [n for n in differing if n.startswith("Aegis.Spec")]
+    assert len(differing) < len(base)
+    assert len(differing) >= 1
+    assert all(n.startswith("Aegis.Runtime") for n in differing)
+
+
+# ---- the serializer self-test and its own regression test ------------------------------------
+
+@pytest.mark.slow
+def test_selftest_passes_on_the_real_serializer(audit_bin):
+    # catches: a serializer that gives equal text to two constants differing in one field
+    # (binder info, letE nondep, natVal, strVal, an mdata entry, proj index, level succ/param,
+    # definition hints, inductive numNested, recursor k and the rest of the pair list)
+    output = audit_tool.selftest(binary=audit_bin)
+    assert output.startswith("selftest ok")
+
+
+@pytest.mark.slow
+def test_selftest_detects_a_serializer_that_drops_fields(audit_bin, tmp_path):
+    # catches: a self-test that always passes. A copy of the audit package whose serializer drops
+    # two fields (inductive numNested and the letE nondep flag) must fail it, naming both pairs.
+    package = aegis_build() / f"audit-mutant-{uuid.uuid4().hex[:8]}"
+    shutil.copytree(audit_tool.AUDIT_DIR, package, ignore=shutil.ignore_patterns(".lake"))
+    serialize = package / "AegisAudit" / "Serialize.lean"
+    _edit_once(serialize, '" numNested=" ++ toString v.numNested ++ " isRec="', '" isRec="')
+    _edit_once(serialize, '" " ++ toString nondep ++ " " ++ ref t', '" " ++ ref t')
+    env = {k: v for k, v in os.environ.items() if k != "AEGIS_KEEP_LAKE"}
+    built = subprocess.run(["lake", "build"], cwd=package, capture_output=True, text=True, env=env)
+    assert built.returncode == 0, built.stdout + built.stderr
+    mutant = package / ".lake" / "build" / "bin" / "aegis-audit"
+    with pytest.raises(RuntimeError) as failure:
+        audit_tool.selftest(binary=mutant)
+    assert "induct numNested" in str(failure.value)
+    assert "letE nondep" in str(failure.value)
+
+
+# ---- the sysroot is explicit ---------------------------------------------------------------
+
+def _run_tool(audit_bin, *args, env=None):
+    return subprocess.run([str(audit_bin), *args], capture_output=True, text=True,
+                          env=env if env is not None else audit_tool._tool_env(), timeout=300)
+
+
+@pytest.mark.slow
+def test_fingerprint_and_show_without_a_sysroot_fail(audit_bin, trusted_build, tmp_path):
+    # catches: a tool that guesses a sysroot (for example from `lean --print-prefix`) when none is
+    # given. The environment has no LEAN_SYSROOT and no --sysroot is passed.
+    env = audit_tool._tool_env()
+    assert "LEAN_SYSROOT" not in env
+    fp = _run_tool(audit_bin, "fingerprint", "--project", str(trusted_build), "--spec-hash", "00",
+                   "--toolchain", "t", "--out", str(tmp_path / "x.json"), env=env)
+    assert fp.returncode != 0 and "sysroot" in fp.stderr
+    assert not (tmp_path / "x.json").exists()
+    show = _run_tool(audit_bin, "show", "--import", "Init", "id", env=env)
+    assert show.returncode != 0 and "sysroot" in show.stderr
+
+
+@pytest.mark.slow
+def test_a_directory_that_is_not_a_sysroot_is_refused(audit_bin, tmp_path):
+    # catches: a tool that proceeds with a wrong directory (the Init.olean check)
+    empty = tmp_path / "not-a-sysroot"
+    empty.mkdir()
+    result = _run_tool(audit_bin, "show", "--sysroot", str(empty), "--import", "Init", "id")
+    assert result.returncode != 0 and "not a Lean sysroot" in result.stderr
+
+
+@pytest.mark.slow
+def test_a_sysroot_of_another_lean_version_is_refused(audit_bin, tmp_path):
+    # catches: reading .olean files of a different Lean than the tool's. A fake sysroot has the
+    # Init.olean the existence check wants and a `lean` that reports another version.
+    fake = tmp_path / "fake-sysroot"
+    (fake / "lib" / "lean").mkdir(parents=True)
+    (fake / "lib" / "lean" / "Init.olean").write_bytes(b"")
+    (fake / "bin").mkdir()
+    lean = fake / "bin" / "lean"
+    lean.write_text("#!/bin/sh\necho 'Lean (version 3.0.0, test, commit 0000000000000000000000000000000000000000, Release)'\n")
+    lean.chmod(lean.stat().st_mode | stat.S_IXUSR)
+    result = _run_tool(audit_bin, "show", "--sysroot", str(fake), "--import", "Init", "id")
+    assert result.returncode != 0 and "not this tool's Lean" in result.stderr
+
+
+@pytest.mark.slow
+def test_lean_sysroot_environment_variable_is_an_accepted_source(audit_bin):
+    # catches: an environment-variable route that does not work (the brief allows it as the
+    # alternative to --sysroot)
+    env = audit_tool._tool_env()
+    env["LEAN_SYSROOT"] = audit_tool.sysroot()
+    result = _run_tool(audit_bin, "show", "--import", "Init", "id", env=env)
+    assert result.returncode == 0, result.stderr
+    assert "id" in json.loads(result.stdout)
+
+
+# ---- option parsing ------------------------------------------------------------------------
+
+@pytest.mark.slow
+@pytest.mark.parametrize("extra, message", [
+    (["--bogus", "1"], "unknown option --bogus"),
+    (["--project", "/other"], "duplicate option --project"),
+    (["--out"], "missing value for --out"),
+    (["stray"], "unexpected argument stray"),
+])
+def test_option_parsing_rejects_unknown_duplicate_and_malformed(audit_bin, tmp_path, extra, message):
+    # catches: a parser that silently ignores a misspelled option or lets a later duplicate
+    # override an earlier value (for example a second --project)
+    args = ["fingerprint", "--project", "/x", "--spec-hash", "00", "--toolchain", "t",
+            "--out", str(tmp_path / "x.json")]
+    if extra == ["--out"]:
+        args = args[:-2]  # drop the --out pair, then end with a dangling --out
+    result = _run_tool(audit_bin, *args, *extra)
+    assert result.returncode == 2, result.stderr
+    assert message in result.stderr
+    assert not (tmp_path / "x.json").exists()
