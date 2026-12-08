@@ -322,7 +322,9 @@ def test_out_in_tmp_is_refused(tmp_path, trusted):
 def test_out_symlink_escaping_build_root_is_refused(tmp_path, trusted):
     sub = tmp_path / "sub"
     sub.mkdir()
-    elsewhere = tmp_path / "elsewhere"
+    # pytest's tmp_path lives under $AEGIS_BUILD (Makefile --basetemp), so the escape target
+    # must be a directory outside the build root: a scratch directory in the checkout root.
+    elsewhere = repo_root() / ("assemble-escape-" + uuid.uuid4().hex[:8])
     elsewhere.mkdir()
     (elsewhere / "keep.txt").write_text("keep")
     link = aegis_build() / ("test-assemble-link-" + uuid.uuid4().hex[:8])
@@ -333,6 +335,7 @@ def test_out_symlink_escaping_build_root_is_refused(tmp_path, trusted):
         assert (elsewhere / "keep.txt").read_text() == "keep"
     finally:
         link.unlink()
+        shutil.rmtree(elsewhere, ignore_errors=True)
 
 
 def test_out_containing_the_submission_is_refused(trusted, out_dir):

@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from authoring.testsupport import builds  # noqa: E402
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -65,43 +68,19 @@ def run_assemble(args, env=None):
 def toy_bin():
     """Path of the compiled toy-engine binary (a runtime fixture, not a reference engine).
 
-    Built once per session through scripts/build_solution.sh, whose last stdout line is the
-    binary path. AEGIS_BUILD_NAME keeps the output apart from a solution with the same name.
+    Built once per session through authoring/testsupport/builds.py. The build name keeps the
+    output apart from a solution with the same directory name.
     """
     aegis_build()  # fail early with a clear message when AEGIS_BUILD is not set
-    env = dict(os.environ, AEGIS_BUILD_NAME="toy_engine_cli")
-    result = subprocess.run(
-        ["sh", str(repo_root() / "scripts" / "build_solution.sh"),
-         str(repo_root() / "authoring" / "fixtures" / "toy_engine")],
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"toy engine build failed:\n{result.stdout}\n{result.stderr}")
-    binary = Path(result.stdout.strip().splitlines()[-1])
-    if not binary.is_file():
-        raise RuntimeError(f"toy engine binary not found: {binary}")
-    return binary
+    return build_fixture("toy_engine", "toy_engine_cli")
 
 
 def build_fixture(fixture: str, build_name: str, extra_env=None) -> Path:
-    """Build `authoring/fixtures/<fixture>` through scripts/build_solution.sh and return the binary."""
+    """Build `authoring/fixtures/<fixture>` through the shared build helper; return the binary."""
     aegis_build()
-    env = dict(os.environ, AEGIS_BUILD_NAME=build_name, **(extra_env or {}))
-    result = subprocess.run(
-        ["sh", str(repo_root() / "scripts" / "build_solution.sh"),
-         str(repo_root() / "authoring" / "fixtures" / fixture)],
-        capture_output=True,
-        text=True,
-        env=env,
+    return builds.build(
+        repo_root() / "authoring" / "fixtures" / fixture, name=build_name, extra_env=extra_env
     )
-    if result.returncode != 0:
-        raise RuntimeError(f"{fixture} build failed:\n{result.stdout}\n{result.stderr}")
-    binary = Path(result.stdout.strip().splitlines()[-1])
-    if not binary.is_file():
-        raise RuntimeError(f"{fixture} binary not found: {binary}")
-    return binary
 
 
 @pytest.fixture(scope="session")
