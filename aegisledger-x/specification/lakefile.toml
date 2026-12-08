@@ -1,0 +1,16 @@
+name = "aegis"
+version = "0.1.0"
+defaultTargets = ["Aegis", "aegis"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Aegis"
+
+[[lean_lib]]
+name = "SpecTests"
+
+[[lean_exe]]
+name = "aegis"
+root = "Main"
