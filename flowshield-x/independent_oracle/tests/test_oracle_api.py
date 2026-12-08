@@ -142,8 +142,27 @@ def test_customers_surface_reflects_erasure_from_the_end_of_its_day(surfaces):
     assert surfaces.customers_at(17)["C00001"]["erased"] == 1
 
 
-def test_staging_days_touched_by_the_erasure_are_flagged_as_not_pinned_down(surfaces):
-    assert surfaces.ambiguous_staging_days == {14, 15}  # operations deliveries staged 3 and 2 days before
+def test_staging_purge_counts_are_exact_two_artifacts_per_delivery_on_its_delivered_day(surfaces):
+    # data-lifecycle.md section 4: csv + json per delivery, staged_day = delivered_day, erasure never
+    # re-stages; the erasure on day 17 does not change any staging_purge count.
+    per_day = Counter(d.delivered_day for d in surfaces.deliveries)
+    purges = {e["operation_day"]: (e["reference"], e["records_affected"])
+              for e in surfaces.ledger.values()
+              if e["kind"] == "lifecycle" and e["op"] == "staging_purge"}
+    expected = {}
+    for staged_day, deliveries_that_day in per_day.items():
+        expected.setdefault(staged_day + 7, set()).add((f"day:{staged_day}", 2 * deliveries_that_day))
+    got = {}
+    for e in surfaces.ledger.values():
+        if e["kind"] == "lifecycle" and e["op"] == "staging_purge":
+            got.setdefault(e["operation_day"], set()).add((e["reference"], e["records_affected"]))
+    # the schedule runs to day 59, so every staged day <= 52 has been purged
+    assert got == {d: v for d, v in expected.items() if d <= SCHEDULE[-1]}
+    assert purges  # the schedule does purge something
+
+
+def test_the_surfaces_carry_no_staging_ambiguity_escape_hatch(surfaces):
+    assert not hasattr(surfaces, "ambiguous_staging_days")
 
 
 def test_expected_surfaces_are_deterministic(fixture, surfaces):

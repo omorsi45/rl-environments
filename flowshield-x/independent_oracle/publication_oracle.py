@@ -25,13 +25,11 @@ from independent_oracle.lifecycle_checker import (
     IGNORED_LOG_KEYS,
     PERSONAL_COLUMNS,
     customers_expected,
-    erasure_applications,
     expired_as_of,
     ledger_expected,
     processing_days,
     project_jobs_for_recovery,
     project_logs_for_recovery,
-    staging_purge_ambiguous_days,
 )
 from independent_oracle.model import Fixture
 from independent_oracle.publication_history import Delivery, deliveries
@@ -83,7 +81,6 @@ class ExpectedSurfaces:
     ledger: dict  # ledger key -> entry
     logs: LogExpectation
     customers: dict  # operator customers table at the end of the last day
-    ambiguous_staging_days: set  # staged days whose staging_purge records_affected is not pinned down
 
     def customers_at(self, day: int) -> dict:
         return customers_expected(self.fixture, day, self.days)
@@ -206,7 +203,6 @@ def expected_surfaces(fixture: Fixture, schedule: Iterable) -> ExpectedSurfaces:
         ledger=ledger,
         logs=_log_expectation(fixture, days, ds, ledger),
         customers=customers_expected(fixture, last, days) if days else {},
-        ambiguous_staging_days=staging_purge_ambiguous_days(erasure_applications(fixture, days), ds),
     )
 
 

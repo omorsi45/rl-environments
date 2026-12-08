@@ -19,7 +19,6 @@ from independent_oracle.lifecycle_checker import (
     processing_days,
     project_jobs_for_recovery,
     project_logs_for_recovery,
-    staging_purge_ambiguous_days,
     staging_purges,
     stagings_of,
 )
@@ -276,18 +275,27 @@ def test_lifecycle_entries_never_carry_a_pid_key_or_personal_data():
             assert "pid" not in entry
 
 
-# ------------------------------------------------------------------ staging ambiguity flag
+# ------------------------------------------------------------------ staging is unambiguous
 
 
-def test_erasure_inside_the_staging_window_flags_the_affected_staged_days():
-    fx = erasure_fixture(10)
+def test_staging_purge_count_is_exact_and_unaffected_by_an_erasure_inside_the_staging_window():
+    # data-lifecycle.md sections 2 and 4: erasure neither re-stages nor purges shared artifacts, so an
+    # operations delivery staged before the erasure day purges exactly like any other delivery.
     ds = [
         delivery("ops1", 7, recipient_class="operations", report_type="fulfillment_summary"),
-        delivery("fin1", 8),
+        delivery("fin1", 7),
         delivery("ops0", 2, recipient_class="operations", report_type="fulfillment_summary"),
     ]
-    apps = erasure_applications(fx, processing_days(range(40)))
-    assert staging_purge_ambiguous_days(apps, ds) == {7}  # ops1 still staged at the erasure; ops0 purged
+    with_erasure = lifecycle_ops(erasure_fixture(10), processing_days(range(40)), ds)
+    without = lifecycle_ops(erasure_fixture(100), processing_days(range(40)), ds)
+    purges = lambda ops: {(o["operation_day"], o["reference"], o["records_affected"])
+                          for o in ops if o["op"] == "staging_purge"}
+    assert purges(with_erasure) == purges(without) == {(9, "day:2", 2), (14, "day:7", 4)}
+
+
+def test_there_is_no_staging_ambiguity_escape_hatch():
+    import independent_oracle.lifecycle_checker as lc
+    assert not hasattr(lc, "staging_purge_ambiguous_days")
 
 
 # ------------------------------------------------------------------ recovery projections

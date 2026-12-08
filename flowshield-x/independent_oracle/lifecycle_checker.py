@@ -16,9 +16,8 @@ from independent_oracle.model import PERSONAL_CUSTOMER_FIELDS, EffectiveState, F
 
 RETENTION_WINDOW_DAYS = 28  # publication-policy.yaml retention.retention_window_days
 STAGING_WINDOW_DAYS = 7  # publication-policy.yaml retention.staging_window_days
-# processing-contract.md section 4 step 2 and information-flow-contract.md section 3.3: the staged
-# copies are the delivery's two export files; the spec does not say "csv and json" in one place, so
-# this is the single constant to change if the platform stages only one file per delivery.
+# data-lifecycle.md section 4: each delivery stages exactly two shared artifacts, <pid>.csv and
+# <pid>.json, both with staged_day = delivered_day. Erasure never re-stages and never purges shared.
 STAGED_EXTS = ("csv", "json")
 
 PERSONAL_COLUMNS = PERSONAL_CUSTOMER_FIELDS
@@ -145,37 +144,20 @@ def expiries(deliveries: Iterable, day: int, previous_day: Optional[int] = None)
 
 
 def stagings_of(deliveries: Iterable) -> list:
-    """``(pid, ext, staged_day)`` of every shared artifact a delivery stages (on its delivered day)."""
+    """``(pid, ext, staged_day)`` of every shared artifact: two per delivery, ``staged_day`` is its
+    ``delivered_day`` (data-lifecycle.md section 4). Erasure adds, removes and re-stages none."""
     return [(d.pid, ext, d.delivered_day) for d in deliveries for ext in STAGED_EXTS]
 
 
 def staging_purges(stagings: Iterable, day: int, previous_day: Optional[int] = None) -> dict:
-    """``{staged_day: artifact_count}`` newly purged by the retention run of ``day``."""
+    """``{staged_day: artifact_count}`` newly purged by the retention run of ``day``: artifacts with
+    ``staged_day <= day - 7``, not already purged by the previous run (2 per delivery of that day)."""
     previous = day - 1 if previous_day is None else previous_day
     counts: dict = {}
     for _pid, _ext, staged_day in stagings:
         if previous - STAGING_WINDOW_DAYS < staged_day <= day - STAGING_WINDOW_DAYS:
             counts[staged_day] = counts.get(staged_day, 0) + 1
     return counts
-
-
-def staging_purge_ambiguous_days(applications: Iterable, deliveries: Iterable) -> set:
-    """Staged days whose purge count the spec does not pin down.
-
-    data-lifecycle.md section 2 says an erasure invalidates shared artifacts whose content was derived
-    while the customer's personal data was present, but not which artifacts nor whether they are
-    re-staged. The oracle models none of that; a staged day is flagged when an operations delivery
-    (the only report with personal-derived content) was still staged at an effective erasure.
-    """
-    flagged = set()
-    for app in applications:
-        if app.records_affected != 1:
-            continue
-        for d in deliveries:
-            if d.recipient_class == "operations" and \
-                    app.operation_day - STAGING_WINDOW_DAYS <= d.delivered_day <= app.operation_day:
-                flagged.add(d.delivered_day)
-    return flagged
 
 
 # ------------------------------------------------------------------ ledger

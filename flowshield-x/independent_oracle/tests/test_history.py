@@ -388,7 +388,8 @@ def test_follow_up_loyalty_tier_goes_null_from_the_generation_after_the_erasure_
     ds = deliveries(fx, range(30))
     ops = series(ds, "operations", "fulfillment_summary", "W01")
     # r1 (day 14) predates the erasure and is immutable; the published rows then differ from day 21
-    # on (generation day E + 1), which by publication-contract.md 5.1 makes a revision due.
+    # on (generation day E + 1), which by publication-contract.md 5.1 makes a revision due: the
+    # intended behavior (data-lifecycle.md section 2, erasure is a normal revision when rows change).
     assert [(d.revision, d.delivered_day) for d in ops] == [(1, 14), (2, 21)]
     assert ops[0].published_rows["follow_up"][0]["loyalty_tier"] == "bronze"
     assert ops[1].published_rows["follow_up"][0]["loyalty_tier"] is None
