@@ -1,4 +1,4 @@
-"""Engine A against the policy scan: the graded tree is clean, the checks overlay is not."""
+"""Engines A and B against the policy scan: the graded trees are clean, the checks overlays are not."""
 
 import json
 import os
@@ -50,3 +50,28 @@ def test_policy_scan_cli_reports_ok_on_engine_a(tmp_path):
                          capture_output=True, text=True, cwd=REPO, env=env)
     assert run.returncode == 0, run.stdout
     assert json.loads(run.stdout) == {"ok": True, "violations": []}
+
+
+ENGINE_B = REPO / "reference_solutions" / "snapshot_oriented"
+CHECKS_B = REPO / "reference_solutions" / "snapshot_oriented_checks"
+
+
+def test_engine_b_graded_tree_passes_the_policy_scan(tmp_path):
+    # catches: a `#guard` or other banned command in engine B's graded files
+    project = merged(ENGINE_B, COMMON, dest=tmp_path / "graded")
+    assert (project / "Aegis" / "Impl" / "Snapshot" / "Engine.lean").is_file()
+    assert scan_project(project) == {"ok": True, "violations": []}
+    assert not (project / "Aegis" / "Proofs" / "Sanity.lean").exists()
+
+
+def test_engine_b_checks_overlay_reports_the_sanity_guards(tmp_path):
+    # catches: a checks overlay for engine B without guards, or guards leaking elsewhere
+    project = merged(ENGINE_B, COMMON, CHECKS_B, dest=tmp_path / "checked")
+    result = scan_project(project)
+    guards = sum(1 for line in (CHECKS_B / "Aegis" / "Proofs" / "Sanity.lean").read_text().splitlines()
+                 if line.startswith("#guard"))
+    assert result["ok"] is False
+    assert {v["rule"] for v in result["violations"]} == {"hash-command"}
+    assert {v["text"] for v in result["violations"]} == {"#guard"}
+    assert {Path(v["file"]).name for v in result["violations"]} == {"Sanity.lean"}
+    assert len(result["violations"]) == guards >= 12

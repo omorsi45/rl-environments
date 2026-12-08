@@ -65,7 +65,7 @@ clean-scratch:
 		cd "$$AEGIS_BUILD" && \
 		rm -rf fixtures audit-mutant-* pytest-* grade-* ref-a-proofs-* ref-a-checks-* p4-engine-a-* \
 			p4-toy-* p4-wf-* trusted-ref trusted-ref-* trusted-ref.tmp-* tamper-* test-assemble-* \
-			test-assemble-link-* bs-* sorry-* policy-*.json behavioral-* trusted-only oracle_engine_a \
+			test-assemble-link-* bs-* sorry-* policy-*.json behavioral-* trusted-only oracle_engine_a oracle_engine_b \
 			oracle_toy toy_engine_cli down_engine_cli mutants && \
 		for m in $$(ls "$$AEGIS_REPO/qa/incorrect_controls"); do rm -rf "./$$m"; done && \
 		echo "[make $@] $$(du -sh "$$AEGIS_BUILD" | cut -f1) left in $$AEGIS_BUILD"; \

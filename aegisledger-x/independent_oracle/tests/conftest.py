@@ -33,6 +33,26 @@ def engine_a_bin() -> Path:
 
 
 @pytest.fixture(scope="session")
+def engine_b_bin() -> Path:
+    """Compiled engine B (snapshot_oriented plus the `common` proof overlay), built once per session."""
+    _require_build_dir()
+    with scratch.Scope("engine_b_bin") as owner:  # removed at the end of the session
+        owner.add(Path(os.environ["AEGIS_BUILD"]) / "oracle_engine_b")
+        yield builds.build(
+            _REPO_ROOT / "reference_solutions" / "snapshot_oriented",
+            _REPO_ROOT / "reference_solutions" / "common",
+            name="oracle_engine_b",
+        )
+
+
+@pytest.fixture(params=["a", pytest.param("b", marks=pytest.mark.slow)])
+def reference_bin(request) -> Path:
+    """A reference engine as a positive control: engine A, and engine B (marked slow, so that
+    `make test-fast` does not build it)."""
+    return request.getfixturevalue(f"engine_{request.param}_bin")
+
+
+@pytest.fixture(scope="session")
 def toy_bin() -> Path:
     """Compiled toy engine (authoring/fixtures/toy_engine), built once per session."""
     _require_build_dir()

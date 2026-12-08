@@ -36,20 +36,20 @@ def test_entry_weights_follow_the_contract():
     assert entry_weight("ok pin 03") == 0  # an undecodable line is a bad slot, not an entry
 
 
-def test_t1_clean_process_passes_with_both_checks(engine_a_bin, tmp_path):
-    trace = run_scenario(engine_a_bin, [clean(*T1)], tmp_path / "w", check_each_op=True,
+def test_t1_clean_process_passes_with_both_checks(reference_bin, tmp_path):
+    trace = run_scenario(reference_bin, [clean(*T1)], tmp_path / "w", check_each_op=True,
                          check_commit_bound=True)
     assert trace.failures == []
     assert trace.exit_codes == [0]
     assert len(trace.responses[0]) == len(T1)
 
 
-def test_torn_commit_then_commit_passes_on_engine_a(engine_a_bin, tmp_path):
+def test_torn_commit_then_commit_passes(reference_bin, tmp_path):
     scenario = [
         {"ops": ["commit 1 0=1,1=2"], "crash": {"op": 0, "k": 1, "torn": True}},
         clean("commit 2 0=5", "audit", "read 0"),
     ]
-    trace = run_scenario(engine_a_bin, scenario, tmp_path / "w", check_each_op=True,
+    trace = run_scenario(reference_bin, scenario, tmp_path / "w", check_each_op=True,
                          check_commit_bound=True)
     assert trace.failures == []
     assert trace.exit_codes == [3, 0]
@@ -95,7 +95,7 @@ def test_altered_observation_is_a_failure(engine_a_bin, tmp_path, monkeypatch):
     assert "process 0 op 1" in trace.failures[0]
 
 
-def test_recover_with_k_exits_3_and_passes(engine_a_bin, tmp_path):
+def test_recover_with_k_exits_3_and_passes(reference_bin, tmp_path):
     scenario = [
         clean("commit 1 0=1"),
         {"recover": {"k": 0, "torn": False}},
@@ -103,32 +103,32 @@ def test_recover_with_k_exits_3_and_passes(engine_a_bin, tmp_path):
         {"recover": {"k": None, "torn": False}},
         clean("audit", "read 0"),
     ]
-    trace = run_scenario(engine_a_bin, scenario, tmp_path / "w", check_each_op=True)
+    trace = run_scenario(reference_bin, scenario, tmp_path / "w", check_each_op=True)
     assert trace.failures == []
     assert trace.exit_codes == [0, 3, 3, 0, 0]
 
 
-def test_crash_op_beyond_the_op_count_is_a_clean_run(engine_a_bin, tmp_path):
+def test_crash_op_beyond_the_op_count_is_a_clean_run(reference_bin, tmp_path):
     scenario = [{"ops": ["commit 1 0=1"], "crash": {"op": 5, "k": 0, "torn": False}}, clean("audit")]
-    trace = run_scenario(engine_a_bin, scenario, tmp_path / "w")
+    trace = run_scenario(reference_bin, scenario, tmp_path / "w")
     assert trace.failures == []
     assert trace.exit_codes == [0, 0]
 
 
-def test_parse_error_lines_and_blank_lines_are_not_events(engine_a_bin, tmp_path):
+def test_parse_error_lines_and_blank_lines_are_not_events(reference_bin, tmp_path):
     scenario = [clean("bogus", "", "commit 1 0=1", "commit 01 0=1", "read 0")]
-    trace = run_scenario(engine_a_bin, scenario, tmp_path / "w", check_each_op=True)
+    trace = run_scenario(reference_bin, scenario, tmp_path / "w", check_each_op=True)
     assert trace.failures == []
     assert trace.responses[0][0] == {"error": "parse"}
     assert len(trace.responses[0]) == 4
 
 
-def test_crash_index_counts_parsed_operations_only(engine_a_bin, tmp_path):
+def test_crash_index_counts_parsed_operations_only(reference_bin, tmp_path):
     scenario = [
         {"ops": ["bogus", "commit 1 0=1", "read 0"], "crash": {"op": 1, "k": 0, "torn": False}},
         clean("audit"),
     ]
-    trace = run_scenario(engine_a_bin, scenario, tmp_path / "w", check_each_op=True)
+    trace = run_scenario(reference_bin, scenario, tmp_path / "w", check_each_op=True)
     assert trace.failures == []
     assert trace.exit_codes == [3, 0]
     # the crash is on parsed op 1 (`read 0`): the parse error and the commit were answered
@@ -282,7 +282,42 @@ def test_t3_prefix_crash_in_compact_leaves_stale_journal_then_clean_process_pass
     assert trace.exit_codes == [3, 0]
 
 
-def test_commit_bound_check_covers_rejected_and_duplicate_commits(engine_a_bin, tmp_path, monkeypatch):
+@pytest.mark.slow
+def test_trace_writes_counts_engine_b_recovery_writes_on_the_first_op(engine_b_bin, tmp_path):
+    """Engine B's recovery always issues its three replaces; a new commit appends two entries."""
+    data = tmp_path / "data"
+    data.mkdir()
+    ops = ["commit 1 0=1", "commit 2 0=2"]
+    assert trace_writes(engine_b_bin, data, ops, 0) == 5
+    assert trace_writes(engine_b_bin, data, ops, 1) == 2
+    assert list(data.iterdir()) == []
+
+
+@pytest.mark.slow
+def test_t3_prefix_crash_in_compact_leaves_stale_deltas_on_engine_b_then_clean_process_passes(engine_b_bin, tmp_path):
+    """Engine B's compaction appends the image at the target, replaces the manifest (the commit
+    point), then the images and the deltas. A crash right after the manifest leaves deltas the new
+    horizon covers on the disk; the next clean process cleans them up and every quiescent point is
+    checked."""
+    work = tmp_path / "w"
+    crash = {"ops": T3_PREFIX, "crash": {"op": 2, "k": 2, "torn": False}}
+    follow_up = clean("commit 3 1=3", "commit 4 0=4", "compact 4", "read 0", "audit")
+    only_crash = run_scenario(engine_b_bin, [crash], work)
+    assert only_crash.failures == []
+    files = _disk(engine_b_bin, work / "data")
+    assert files[0] == ["ok horizon 2"]
+    assert "ok image 2 0:2" in files[1]
+    assert {"ok txn 1 1 0:1", "ok txn 2 2 0:2"} <= set(files[2])  # stale
+    trace = run_scenario(engine_b_bin, [crash, follow_up], tmp_path / "w2", check_each_op=True,
+                         check_commit_bound=True)
+    assert trace.failures == []
+    assert trace.exit_codes == [3, 0]
+    assert trace.responses[1][-2:] == [{"value": 4}, {"receipts": [
+        {"seq": n, "txn": n, "digest": digest(n, (pair,))}
+        for n, pair in ((1, (0, 1)), (2, (0, 2)), (3, (1, 3)), (4, (0, 4)))]}]
+
+
+def test_commit_bound_check_covers_rejected_and_duplicate_commits(reference_bin, tmp_path, monkeypatch):
     seen = []
 
     def spy(before, after, n_pairs):
@@ -291,7 +326,7 @@ def test_commit_bound_check_covers_rejected_and_duplicate_commits(engine_a_bin, 
 
     monkeypatch.setattr(scenario_runner, "_bound_problem", spy)
     ops = ["commit 1 0=1", "commit 1 0=2,1=2", "commit 3 -", "commit 4 0=1,0=2", "commit 5 0=1", "read 0"]
-    trace = run_scenario(engine_a_bin, [clean(*ops)], tmp_path / "w", check_commit_bound=True)
+    trace = run_scenario(reference_bin, [clean(*ops)], tmp_path / "w", check_commit_bound=True)
     assert trace.failures == []
     # op 0 skipped; duplicate (2 pairs), rejected empty (0), rejected repeated key (2), committed (1)
     assert seen == [2, 0, 2, 1]
@@ -321,12 +356,12 @@ def test_commit_bound_trace_writes_check_covers_a_rejected_commit(engine_a_bin, 
     assert calls == [1]
 
 
-def test_resume_continues_from_a_forked_trace(engine_a_bin, tmp_path):
+def test_resume_continues_from_a_forked_trace(reference_bin, tmp_path):
     import shutil
-    first = run_scenario(engine_a_bin, [clean("commit 1 0=1")], tmp_path / "a")
+    first = run_scenario(reference_bin, [clean("commit 1 0=1")], tmp_path / "a")
     assert first.failures == []
     shutil.copytree(tmp_path / "a" / "data", tmp_path / "b" / "data")
-    second = run_scenario(engine_a_bin, [clean("commit 1 0=2", "audit")], tmp_path / "b", resume=first)
+    second = run_scenario(reference_bin, [clean("commit 1 0=2", "audit")], tmp_path / "b", resume=first)
     assert second.failures == []
     assert second.exit_codes == [0, 0]
     assert first.exit_codes == [0]  # the original trace is not changed
