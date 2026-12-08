@@ -30,7 +30,7 @@ import re
 import sys
 from pathlib import Path
 
-from verifier.formal.policy_scan import COMMAND_ALLOWLIST, SPECIAL_COMMANDS, banned_commands
+from verifier.formal.policy_scan import COMMAND_ALLOWLIST, SPECIAL_COMMANDS
 
 TOOLCHAIN = "leanprover--lean4---v4.36.0"
 

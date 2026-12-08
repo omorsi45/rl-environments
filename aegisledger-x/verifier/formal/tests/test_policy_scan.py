@@ -59,9 +59,15 @@ def test_banned_word_after_nested_string_in_interpolation():
 
 
 def test_raw_string_contents_are_scanned():
-    # catches: raw strings treated as escapes, hiding the closing quote
-    assert "banned-token" in rules('def x := r"c:\\" ++ "export"')
+    # catches: raw string contents treated as inert (the banned word is inside the raw literal)
+    assert "banned-token" in rules('def x := r"c:\\ export"')
     assert "banned-token" in rules('def x := r#"a "quoted" macro"#')
+    assert "banned-token" in rules('def x := r##"a "# unsafeCast "##')
+
+
+def test_raw_string_closing_quote_is_not_hidden_by_backslash():
+    # catches: a raw string read with escapes, so its closing quote is missed
+    assert "banned-token" in rules('def x := r"c:\\" ++ "export"')
 
 
 def test_raw_string_backslash_does_not_escape_the_quote():
@@ -292,17 +298,25 @@ def test_char_literal_with_comment_markers_is_not_a_comment():
     assert "hash-command" in rules("def c := '-'\ndef d := '/' -- c\n#eval 1")
 
 
-def test_comment_start_after_arrow_follows_longest_match():
-    # catches: `<--` read as a comment start (Lean reads `<-` then `-`), which would hide code
+def test_comment_start_inside_an_operator_run_is_reported():
+    # catches: `<--` read as a comment start while Lean reads the token `<-` then `-`, which
+    # would hide code. Any run containing `--` after its first character is `lexer-ambiguity`
+    # (the old longest-match special case is gone), and the code after it is still scanned.
+    for text in ("def x := a <--b #eval 1", "def x := a <-- c #eval 1", "def x := a <--- c #eval 1\ndef y := 1"):
+        assert "lexer-ambiguity" in rules(text)
     assert "hash-command" in rules("def x := a <--b #eval 1")
-    assert "hash-command" in rules("def x := a <-- c #eval 1")
-    assert not violations("def x := a <--- c #eval 1\ndef y := 1")
 
 
 def test_guillemet_identifier_hides_nothing():
     # catches: `«a -- b»` read as a comment
     assert "hash-command" in rules("def «a -- b» := 1 #eval 1")
     assert "banned-token" in rules("def «x».macro := 1")
+
+
+def test_guillemet_identifier_is_scanned_like_its_plain_form():
+    # catches: relaxing guillemet names (intended stricter than design section 6: `«macro»`
+    # is banned exactly like `macro`)
+    assert "banned-token" in rules("def «macro» := 1")
 
 
 def test_string_with_escapes():
@@ -435,27 +449,29 @@ def test_cli_json_and_exit_code(tmp_path):
 
 
 def test_reference_engine_a_passes_the_scan_except_known_self_checks():
-    # catches: a rule that rejects the reference solution's legitimate source. Today the only
-    # violations are `#guard` (Sanity.lean) and `#guard_msgs` self-checks in the Kit files; they
-    # must leave the graded tree (design section 8 item 5 names Sanity.lean, the Kit files are a
-    # follow-up for the plan task that restructures the reference). When that lands, this test
-    # becomes "no violations at all" (empty `KNOWN_SELF_CHECKS`).
+    # catches: a rule that rejects the reference solution's legitimate source, or a rule change
+    # that starts (or stops) reporting something in it. The only violations today are the
+    # `#guard` (Sanity.lean) and `#guard_msgs` (Kit) self-checks, pinned per file with the exact
+    # counts the scanner reports. P4 Task 2 removes them from the graded tree; the table then
+    # becomes empty and the assertion "no violations at all".
     known = {
-        "journal_oriented/Aegis/Proofs/Sanity.lean": {"#guard"},
-        "journal_oriented/Aegis/Proofs/Kit/DeriveRefinement.lean": {"#guard_msgs"},
-        "journal_oriented/Aegis/Proofs/Kit/DeriveFacets.lean": {"#guard_msgs"},
-        "journal_oriented/Aegis/Proofs/Kit/DeriveRelational.lean": {"#guard_msgs"},
-        "journal_oriented/Aegis/Proofs/Kit/Simulation.lean": {"#guard_msgs"},
+        "journal_oriented/Aegis/Proofs/Sanity.lean": ("#guard", 31),
+        "journal_oriented/Aegis/Proofs/Kit/DeriveRefinement.lean": ("#guard_msgs", 7),
+        "journal_oriented/Aegis/Proofs/Kit/DeriveFacets.lean": ("#guard_msgs", 6),
+        "journal_oriented/Aegis/Proofs/Kit/DeriveRelational.lean": ("#guard_msgs", 4),
+        "journal_oriented/Aegis/Proofs/Kit/Simulation.lean": ("#guard_msgs", 3),
     }
     files = []
     for tree in ("journal_oriented", "common"):
         files += sorted((REPO / "reference_solutions" / tree).rglob("*.lean"))
-    unexpected = []
+    assert files, "no reference files found: the scan would pass vacuously"
+    assert len(files) == 19, [f.name for f in files]
+    counts = {}
     for v in scan_files(files)["violations"]:
         rel = Path(v["file"]).relative_to(REPO / "reference_solutions").as_posix()
-        if not (v["rule"] == "hash-command" and v["text"] in known.get(rel, set())):
-            unexpected.append(v)
-    assert not unexpected, unexpected[:5]
+        assert v["rule"] == "hash-command", v
+        counts[(rel, v["text"])] = counts.get((rel, v["text"]), 0) + 1
+    assert counts == {(rel, word): n for rel, (word, n) in known.items()}
 
 
 # ---------------------------------------------------------------------------------------------

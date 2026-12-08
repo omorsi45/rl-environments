@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Policy scanner for submitted Lean files (defense in depth before the semantic audit).
+r"""Policy scanner for submitted Lean files (defense in depth before the semantic audit).
 
     python -m verifier.formal.policy_scan <project>      JSON on stdout, exit 0 iff ok
 
@@ -22,14 +22,30 @@ Rules (violation `rule` ids):
                   `import all`) of a module that does not start with `Aegis.`.
   attribute       an attribute outside the allowlist, or an argument outside the allowed forms,
                   inside `@[ ... ]` or `attribute [ ... ]`.
+  lexer-error     a lexical error Lean would report and recover from: an invalid string escape
+                  (valid: `\\ \" \' \n \t \r \xHH \uHHHH`, a backslash-newline gap, and `\{` in
+                  interpolated strings), a malformed character literal, an unterminated `«`, a
+                  tab or isolated carriage return in whitespace, or strings nested too deeply.
+  lexer-ambiguity a place where the scanner cannot be sure how Lean lexes: a string whose plain
+                  and interpolated readings end at different positions, or an operator run with
+                  `--` or `/-` after its first character.
+  Also under `banned-token`: `native_decide`, `ofReduceBool`, `ofReduceNat`, `reduceBool`,
+  `reduceNat`, and `decide` followed by a config that enables `native`.
 
-Tokenizer: comments (`--`, nested `/- -/`, doc comments) are removed. String literals (escapes,
-interpolated `s!"..."`, `m!"..."`, `f!"..."` with their `{...}` code, raw `r"..."` and
-`r#"..."#`) are not removed: their words are scanned like code, so a banned word inside a string
-is a violation (conservative, documented to solvers). Char literals (`'x'`, `'\\n'`) are skipped
-only when the `'` does not follow an identifier character, so primes such as `h'` stay part of
-identifiers. A dotted identifier is checked component by component. Guillemets are stripped
-before any name is matched (`@[«csimp»]` counts as `csimp`).
+Design rule (section 9): Lean's parser recovers from errors and elaborates the later commands, so
+any span read differently here than by Lean can hide code. Where this scanner is unsure it
+reports a violation. The authoritative check is the Lean-parser layer of the audit tool.
+
+Tokenizer: comments (`--`, nested `/- -/`, doc comments `/--` and `/-!` whose nesting scan starts
+after the three-character opener) are removed. String literals are not removed: their words are
+scanned like code, so a banned word inside a string is a violation (conservative, documented to
+solvers). A string after an identifier ending in `!` (`s!`, `m!`, `f!`, ...), with whitespace and
+comments between, is interpolated and its `{...}` code is lexed as code; every string is also read
+in the other mode and must end at the same place. Raw strings `r"..."`, `r#"..."#` are scanned too.
+Char literals (`'x'`, `'\n'`) occur only where the `'` does not follow an identifier character
+(primes such as `h'` stay part of identifiers). A dotted identifier is checked component by
+component. Guillemets are stripped before any name is matched (`@[«csimp»]` counts as `csimp`;
+this is stricter than design section 6 and intended).
 
 Standard library only.
 """
@@ -59,7 +75,7 @@ BANNED_TOKENS = frozenset(
     """macro macro_rules syntax declare_syntax_cat binder_predicate declare_simp_like_tactic
     notation infix infixl infixr elab elab_rules run_cmd run_elab run_meta run_tac by_elab
     simproc dsimproc initialize builtin_initialize implemented_by extern export axiom opaque
-    prelude partial ptrAddrUnsafe""".split()
+    prelude partial ptrAddrUnsafe native_decide ofReduceBool ofReduceNat reduceBool reduceNat""".split()
 )
 BANNED_PREFIX = "unsafe"
 
@@ -150,25 +166,51 @@ def id_rest(c: str) -> bool:
 
 OP_CHARS = frozenset("<>=-+*/\\^%&|~:!$?")
 NUM_RE = re.compile(r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
-CHAR_LIT = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'\n])'")
+
+
+HEX = frozenset("0123456789abcdefABCDEF")
+SIMPLE_ESCAPES = frozenset('\\"\'nrt')
+# `'` at token start: one char (not `'` or `\`) or one escape, then `'`. Lean's quoted char for a
+# char literal has no `\{` and no line gap.
+CHAR_LIT = re.compile(r"'(?:\\(?:[\\\"'nrt]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4})|[^\\'])'")
 STRING_WORD = re.compile(r"#?[^\W\d]['\w!?]*(?:\.[^\W\d]['\w!?]*)*")
-INTERP_PREFIXES = frozenset({"s!", "m!", "f!"})
+MAX_NESTING = 48  # nested interpolated strings; deeper is a `lexer-error` (and bounds recursion)
 
 
 class Lexer:
-    def __init__(self, text: str):
+    """Lexes one Lean file the way Lean's own lexer would, as far as the rules need.
+
+    Wherever the reading is uncertain a violation is recorded (`lexer-error`, `lexer-ambiguity`):
+    Lean recovers from lexical errors and keeps elaborating later commands, so a span read
+    differently here than there could hide code.
+
+    A string literal is lexed in its primary reading (interpolated when it follows an identifier
+    ending in `!`, plain otherwise) and in the other reading, with a sub-lexer that records
+    nothing. When the two readings end at different positions the string is ambiguous.
+    """
+
+    def __init__(self, text: str, memo=None, record: bool = True, depth: int = 0):
         self.t = text
         self.n = len(text)
         self.i = 0
         self.toks: List[Tok] = []
         self.extra: List[tuple] = []  # (line, rule, text) found while lexing
         self.nl = [m.start() for m in re.finditer("\n", text)]
+        self.memo = {} if memo is None else memo  # (pos, interp) -> end of the string or None
+        self.record = record
+        self.depth = depth
+        self.interp_at = -1  # position of a `"` that opens an interpolated string
 
     def line(self, pos: int) -> int:
         return bisect.bisect_left(self.nl, pos) + 1
 
     def add(self, kind, text, pos, parts=(), in_str=False):
-        self.toks.append(Tok(kind, text, tuple(parts), self.line(pos), pos, in_str))
+        if self.record:
+            self.toks.append(Tok(kind, text, tuple(parts), self.line(pos), pos, in_str))
+
+    def err(self, pos: int, rule: str, text: str):
+        if self.record:
+            self.extra.append((self.line(pos), rule, text))
 
     # -- entry --------------------------------------------------------------------------------
     def run(self):
@@ -184,6 +226,10 @@ class Lexer:
             i = self.i
             c = t[i]
             if c.isspace():
+                if c == "\t":
+                    self.err(i, "lexer-error", "<tab in whitespace>")
+                elif c == "\r" and not t.startswith("\r\n", i):
+                    self.err(i, "lexer-error", "<isolated carriage return>")
                 self.i += 1
             elif t.startswith("--", i):
                 j = t.find("\n", i)
@@ -191,7 +237,7 @@ class Lexer:
             elif t.startswith("/-", i):
                 self.block_comment()
             elif c == '"':
-                self.string(i, interp=False)
+                self.string(i, interp=(i == self.interp_at))
             elif c == "«" or id_first(c):
                 self.ident(i)
             elif c == "#" and i + 1 < n and id_first(t[i + 1]):
@@ -209,6 +255,7 @@ class Lexer:
                 if m:
                     self.i = m.end()
                 else:
+                    self.err(i, "lexer-error", "<malformed character literal>")
                     self.add("sym", c, i)
                     self.i += 1
             elif interp and c == "{":
@@ -227,24 +274,30 @@ class Lexer:
                 self.add("sym", c, i)
                 self.i += 1
         if interp:
-            self.extra.append((self.line(n), "banned-token", "<unterminated interpolation>"))
+            self.err(n, "banned-token", "<unterminated interpolation>")
 
     def operator(self, i: int):
-        """A run of operator characters, cut before `--` or `/-` (a comment start) unless the
-        pending `-` completes the token `<-`, as Lean's longest match does."""
+        """A maximal run of operator characters. Lean matches the longest token and then reads
+        trailing whitespace, so a `--` or `/-` inside a run may or may not start a comment
+        depending on the token table. That is not decided here: any run with `--` or `/-` after
+        its first character is reported (a run that starts with either is a comment, handled by
+        the caller)."""
         t, n = self.t, self.n
-        j = i
+        j = i + 1
         while j < n and t[j] in OP_CHARS:
-            if j > i and (t.startswith("--", j) or t.startswith("/-", j)) and t[j - 1] != "<":
-                break
             j += 1
-        self.add("sym", t[i:j], i)
+        run = t[i:j]
+        if "--" in run[1:] or "/-" in run[1:]:
+            self.err(i, "lexer-ambiguity", run)
+        self.add("sym", run, i)
         self.i = j
 
-    def block_comment(self):
+    def comment_end(self, start: int):
+        """(end, closed) of the block comment that starts at `start` (`/-`, `/--` or `/-!`).
+        The nesting scan starts after the opening token: `/--` and `/-!` are three characters."""
         t, n = self.t, self.n
-        start = self.i
-        depth, j = 1, start + 2
+        j = start + (3 if t.startswith("/--", start) or t.startswith("/-!", start) else 2)
+        depth = 1
         while j < n and depth:
             if t.startswith("/-", j):
                 depth, j = depth + 1, j + 2
@@ -252,9 +305,28 @@ class Lexer:
                 depth, j = depth - 1, j + 2
             else:
                 j += 1
-        if depth:
-            self.extra.append((self.line(start), "banned-token", "<unterminated comment>"))
-        self.i = j
+        return j, depth == 0
+
+    def block_comment(self):
+        start = self.i
+        self.i, closed = self.comment_end(start)
+        if not closed:
+            self.err(start, "banned-token", "<unterminated comment>")
+
+    def skip_ws(self, j: int) -> int:
+        """Position after whitespace and (non-doc) comments from `j`, without recording."""
+        t, n = self.t, self.n
+        while j < n:
+            if t[j].isspace():
+                j += 1
+            elif t.startswith("--", j):
+                k = t.find("\n", j)
+                j = n if k < 0 else k
+            elif t.startswith("/-", j) and not (t.startswith("/--", j) or t.startswith("/-!", j)):
+                j, _ = self.comment_end(j)
+            else:
+                break
+        return j
 
     def ident(self, i: int):
         t, n = self.t, self.n
@@ -262,9 +334,14 @@ class Lexer:
         j = i
         while True:
             if j < n and t[j] == "«":
+                # Guillemet names are read like their plain form (stricter than design
+                # section 6, intended): `«macro»` is banned exactly like `macro`.
                 k = t.find("»", j)
                 if k < 0:
-                    k = n - 1
+                    self.err(j, "lexer-error", "<unterminated guillemet>")
+                    parts.append(t[j + 1 :])
+                    j = n
+                    break
                 parts.append(t[j + 1 : k])
                 j = k + 1
             else:
@@ -279,22 +356,24 @@ class Lexer:
             break
         text = t[i:j]
         self.i = j
-        if text in INTERP_PREFIXES and j < n and t[j] == '"':
-            self.add("ident", text, i, parts)
-            self.string(j, interp=True)
-            return
-        if text == "r" and j < n and t[j] in '"#':
+        self.add("ident", text, i, parts)
+        if text.endswith("!"):
+            # `s!`, `m!`, `f!` and any other `name!` may be followed by whitespace and comments
+            # before the string; treat the string as interpolated.
+            k = self.skip_ws(j)
+            if k < n and t[k] == '"':
+                self.interp_at = k
+        elif text == "r" and j < n and t[j] in '"#':
             k = j
             while k < n and t[k] == "#":
                 k += 1
             if k < n and t[k] == '"':
-                self.add("ident", text, i, parts)
                 self.raw_string(j, k - j)
-                return
-        self.add("ident", text, i, parts)
 
     # -- strings ------------------------------------------------------------------------------
     def string_words(self, content: str, pos: int):
+        if not self.record:
+            return
         for m in STRING_WORD.finditer(content):
             word = m.group(0)
             if word.startswith("#"):
@@ -302,29 +381,83 @@ class Lexer:
             else:
                 self.add("ident", word, pos, parts=tuple(word.split(".")), in_str=True)
 
+    def other_end(self, i: int, interp: bool):
+        """End of the string at `i` read in the given mode (None when unterminated); memoized."""
+        key = (i, interp)
+        if key not in self.memo:
+            sub = Lexer(self.t, self.memo, record=False, depth=self.depth)
+            sub.nl = self.nl
+            self.memo[key] = sub.read_string(i, interp)
+        return self.memo[key]
+
     def string(self, i: int, interp: bool):
+        """A string literal in its primary reading, then the ambiguity check against the other."""
+        end = self.read_string(i, interp)
+        if self.other_end(i, not interp) != end:
+            self.err(i, "lexer-ambiguity", "<string read two ways>")
+
+    def read_string(self, i: int, interp: bool):
+        """Lex the string whose opening quote is at `i`. Sets self.i after it (or at the end of
+        the text when unterminated) and returns that end, or None when unterminated."""
         t, n = self.t, self.n
-        self.add("str", '"', i)
-        j = i + 1
-        seg = j
-        while j < n:
-            c = t[j]
-            if c == "\\":
-                j += 2
-            elif c == '"':
-                self.string_words(t[seg:j], seg)
-                self.i = j + 1
-                return
-            elif interp and c == "{":
-                self.string_words(t[seg:j], seg)
-                self.i = j + 1
-                self.code(True)
-                j = seg = self.i
-            else:
-                j += 1
-        self.string_words(t[seg:n], seg)
-        self.extra.append((self.line(i), "banned-token", "<unterminated string>"))
-        self.i = n
+        if self.depth >= MAX_NESTING:
+            self.err(i, "lexer-error", "<strings nested too deeply>")
+            self.i = n
+            return None
+        self.depth += 1
+        try:
+            self.add("str", '"', i)
+            j = i + 1
+            seg = j
+            while j < n:
+                c = t[j]
+                if c == "\\":
+                    j = self.escape(j, interp)
+                elif c == '"':
+                    self.string_words(t[seg:j], seg)
+                    self.i = j + 1
+                    return self.i
+                elif interp and c == "{":
+                    self.string_words(t[seg:j], seg)
+                    self.i = j + 1
+                    self.code(True)
+                    j = seg = self.i
+                else:
+                    j += 1
+            self.string_words(t[seg:n], seg)
+            self.err(i, "banned-token", "<unterminated string>")
+            self.i = n
+            return None
+        finally:
+            self.depth -= 1
+
+    def escape(self, j: int, interp: bool) -> int:
+        r"""Validate the escape whose backslash is at `j`; return the position after it. Lean
+        accepts `\\ \" \' \n \t \r`, `\xHH`, `\uHHHH`, a backslash-newline gap and, in
+        interpolated strings, `\{`; anything else is an error (reported, then skipped)."""
+        t, n = self.t, self.n
+        c = t[j + 1] if j + 1 < n else ""
+        if c and c in SIMPLE_ESCAPES:
+            return j + 2
+        if c == "{" and interp:
+            return j + 2
+        for letter, count in (("x", 2), ("u", 4)):
+            if c == letter:
+                digits = t[j + 2 : j + 2 + count]
+                if len(digits) == count and all(d in HEX for d in digits):
+                    return j + 2 + count
+                self.err(j, "lexer-error", f"<invalid \\{letter} escape>")
+                return j + 2
+        if c == "\n":
+            k = j + 2
+            while k < n and t[k].isspace():
+                if t[k] == "\n":
+                    self.err(j, "lexer-error", "<second newline in a string gap>")
+                    break
+                k += 1
+            return k
+        self.err(j, "lexer-error", "<invalid escape sequence>")
+        return j + 2
 
     def raw_string(self, i: int, hashes: int):
         t, n = self.t, self.n
@@ -334,7 +467,7 @@ class Lexer:
         k = t.find(closer, start)
         if k < 0:
             self.string_words(t[start:n], start)
-            self.extra.append((self.line(i), "banned-token", "<unterminated string>"))
+            self.err(i, "banned-token", "<unterminated string>")
             self.i = n
             return
         self.string_words(t[start:k], start)
@@ -411,9 +544,42 @@ def _check_attribute_item(item: List[Tok]) -> Optional[str]:
     return None
 
 
+def _decide_native(code: List[Tok], k: int) -> bool:
+    """True when the config items right after `decide` (tokens from index k) enable `native`:
+    `+native`, or a parenthesized `(config := ...)` mentioning `native`. Position is ignored
+    (a config may sit on the next line); `+ident` and `-ident` items and parenthesized blocks
+    are followed until the first token that is neither."""
+    n = len(code)
+    while k < n:
+        tok = code[k]
+        if tok.kind == "sym" and tok.text in ("+", "-") and k + 1 < n and code[k + 1].kind == "ident":
+            if "native" in code[k + 1].parts:
+                return True
+            k += 2
+        elif _is_sym(tok, "("):
+            depth, j = 0, k
+            while j < n:
+                if _is_sym(code[j], "("):
+                    depth += 1
+                elif _is_sym(code[j], ")"):
+                    depth -= 1
+                    if depth == 0:
+                        break
+                elif code[j].kind == "ident" and "native" in code[j].parts:
+                    return True
+                j += 1
+            k = j + 1
+        else:
+            return False
+    return False
+
+
 def scan_text(text: str, filename: str = "<text>") -> list:
     commands = banned_command_set()
-    toks, extra = Lexer(text).run()
+    try:
+        toks, extra = Lexer(text).run()
+    except RecursionError:  # fail closed on pathological nesting
+        toks, extra = [], [(1, "lexer-error", "<nesting too deep to lex>")]
     out = [{"file": filename, "line": ln, "rule": rule, "text": txt} for ln, rule, txt in extra]
 
     def add(tok: Tok, rule: str, txt: str):
@@ -459,6 +625,8 @@ def scan_text(text: str, filename: str = "<text>") -> list:
                         bad = _check_attribute_item(item)
                         if bad is not None:
                             add(tok, "attribute", bad)
+        elif tok.kind == "ident" and tok.parts == ("decide",) and _decide_native(code, k + 1):
+            add(tok, "banned-token", "decide +native")
     out.sort(key=lambda v: (v["line"], v["rule"], v["text"]))
     return out
 
