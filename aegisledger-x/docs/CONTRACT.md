@@ -19,7 +19,9 @@ Reading guide:
 
 A **key** and a **value** are natural numbers. A **transaction** has an **id** (a natural
 number) and a list of **writes**, each write a pair `(key, value)`. The order of the writes in a
-transaction is significant for its digest and nowhere else. (Lean: `Aegis.Spec.Txn`)
+transaction is significant for its digest and for the admissibility of a stored `txn` entry
+(section 8: the stored transaction must equal the committed one, writes in the same order); it
+does not affect the resulting state. (Lean: `Aegis.Spec.Txn`)
 
 **Validity.** A transaction is valid exactly when its list of writes is non-empty and no key
 occurs twice in it. Two writes to one key are invalid even if they carry the same value. An
@@ -298,9 +300,10 @@ reorders. (Lean: `Aegis.Spec.Disk.crash`, `Aegis.Spec.Disk.tear`)
 **Boot and recovery.** A process starts with no memory of earlier processes: only the disk
 survives. Before its first operation can be answered, an engine must **boot**: it reads the
 disk and rebuilds whatever it needs. Booting may also issue **recovery writes**: a list of
-writes (possibly empty) applied to the disk before the operation's own writes. Booting from any
-disk that the fault model can produce must succeed; failure to boot (the `down` outcome) is a
-defect of the engine. Within one process, after the first operation, the engine keeps its
+writes (possibly empty) applied to the disk before the operation's own writes. Booting must
+succeed on every disk reachable from the empty disk through events of this engine (any history
+of section 7.1); hand-built disks are out of scope. Failure to boot on such a disk (the `down`
+outcome) is a defect of the engine. Within one process, after the first operation, the engine keeps its
 memory and does not boot again. A crash drops the memory. An engine is free to choose what it
 stores and how it recovers; this contract fixes only what must be observable (sections 7 to 9).
 (Lean: `Aegis.Spec.Engine`, `Aegis.Spec.World.boot`, `Aegis.Spec.Progress`,
@@ -310,8 +313,9 @@ stores and how it recovers; this contract fixes only what must be observable (se
 (memory not live), the writes issued are: the recovery writes of the boot, then the operation's
 own writes (computed against the disk after the recovery writes). When memory is live, only the
 operation's own writes. A crash during that event cuts exactly this list at `K` with the
-`torn` flag as above. Read-only operations and operations answered `rejected` or `duplicate`
-have no writes of their own. (Lean: `Aegis.Spec.World.event`)
+`torn` flag as above. Any operation (read-only, rejected and duplicate ones included) may issue
+writes of its own; the engine is constrained only by sections 7.1, 8 and 9. (Lean:
+`Aegis.Spec.World.event`)
 
 ## 7. Processes and events (CLI)
 
@@ -341,15 +345,22 @@ was resolved applied, and leaves it unchanged if resolved not applied; a `restar
 state unchanged. Resolutions are independent per crash and are chosen for the whole history at
 once: later answers may force an earlier crash's resolution. An engine must be consistent with
 some resolution for every history (a crash may not produce answers that fit neither "applied"
-nor "not applied", and may not apply only part of an operation visibly). A crash of a read-only,
-rejected or duplicate operation changes nothing either way. (Lean: `Aegis.Spec.Event`,
+nor "not applied", and may not apply only part of an operation visibly). Abstractly, a crash of
+a read-only, rejected or duplicate operation changes nothing either way. (Lean: `Aegis.Spec.Event`,
 `Aegis.Spec.Abs.event`, `Aegis.Spec.Abs.run`, `Aegis.Spec.Matches`,
 `Aegis.Spec.WholeSystemRefinement`)
 
-Consequences the contract requires (each follows from consistency): a `restart` changes no
-later answer; a `checkpoint` changes no later answer; an interrupted or completed recovery
-changes no later answer; an acknowledged `commit` (answered `committed`) is present in every
-later `audit` and is never answered as new again; a pinned snapshot keeps answering the same.
+Consequences the contract requires (each follows from consistency): an acknowledged `commit`
+(answered `committed`) is present in every later `audit` and is never answered as new again; a
+pinned snapshot keeps answering the same. Three more transparency consequences hold for the
+crash-free suffix only, that is, when no `crash` event occurs after the point in question
+(`NoCrash g` for the later events `g`); they say nothing about answers after a later crash:
+
+- a `restart` changes no later answer;
+- a `checkpoint` changes no later answer;
+- an interrupted or completed recovery (a `crash (read 0) K torn` event) changes no later
+  answer.
+
 (Lean: `Aegis.Spec.RestartTransparency`, `Aegis.Spec.CheckpointTransparency`,
 `Aegis.Spec.InterruptedRecoveryTransparency`, `Aegis.Spec.AcknowledgedDurability`,
 `Aegis.Spec.SnapshotStability`)
@@ -394,10 +405,11 @@ standard output. It is one process. Details:
 `aegis recover --data DIR [--crash-k K] [--torn] [--trace-writes]`
 
 One process that boots the engine and nothing else. Abstractly it is a `crash (read 0) K torn`
-event: the write list is just the recovery writes of the boot (a `read 0` has no writes of its
-own), cut at `K` (when `--crash-k` is absent, all of them take effect) with `--torn`. Nothing
-is printed on standard output. With `--trace-writes` the line `writes N` is printed on
-standard error, `N` being the number of recovery writes. `--torn` requires `--crash-k`.
+event: the write list is the boot's recovery writes followed by the writes of `read 0` (the
+engine may issue writes even for a read), cut at `K` (when `--crash-k` is absent, all of them
+take effect) with `--torn`. Nothing is printed on standard output. With `--trace-writes` the
+line `writes N` is printed on standard error, `N` being the length of that list (recovery
+writes plus the writes of `read 0`). `--torn` requires `--crash-k`.
 
 `aegis inspect --data DIR`
 
@@ -420,7 +432,7 @@ so no JSON escaping is ever needed. Exit code 0.
   (`inspect` accepts only `--data`; `recover` does not accept `--crash-op`), `--crash-op`
   without `--crash-k` or the reverse, and `--torn` without `--crash-k`.
 - Exit code 3: a simulated crash happened: `run` reached `--crash-op I`, or `recover` was given
-  `--crash-k` (even when `K` is at least the number of recovery writes, in which case all of
+  `--crash-k` (even when `K` is at least the length of the write list, in which case all of
   them were applied).
 - Exit code 4: the engine could not boot (on any path: in `run` at the first parsed operation,
   including the crashing one, or in `recover`). The process prints `{"down":true}` as the last
@@ -437,7 +449,7 @@ so no JSON escaping is ever needed. Exit code 0.
 |---|---|
 | `run` with `n` parsed ops, no crash, or `I >= n` | `op o_0`, `op o_1`, ..., `op o_{n-1}`, then (process end) `restart` |
 | `run --crash-op I --crash-k K [--torn]` with `I < n` | `op o_0`, ..., `op o_{I-1}`, `crash o_I K torn` (nothing after) |
-| `recover` | `crash (read 0) n false` (all recovery writes land), exit 0 |
+| `recover` | `crash (read 0) n false`, where `n` is the length of the whole write list, so every write of the event lands; exit 0 |
 | `recover --crash-k K [--torn]` | `crash (read 0) K torn`, exit 3 |
 
 Process ends are also restarts: the abstract state is the same either way. Because a crash
@@ -457,10 +469,12 @@ after a `recover`, after a `restart` or at the empty history are **not** quiesce
 disk may legitimately hold a bad slot, a stale entry of an interrupted compaction, or other
 leftovers that the next boot cleans up.
 
-**The rule.** At a quiescent point, with the abstract state `(log, horizon, pins)` of some
-resolution consistent with all observed answers (section 7.1; the resolution is chosen once for
-the whole history and the same one must satisfy both the answers and this rule), **every
-readable slot of every file must be admissible** in that state:
+**The rule.** At a quiescent point, for the history up to that point there must exist a
+**resolution** of that prefix (section 7.1) that matches every answer observed in the prefix
+and makes **every readable slot of every file admissible** in the resulting abstract state
+`(log, horizon, pins)`. Another quiescent point may use a different resolution (the
+requirement is per history: `WholeSystemRefinement` quantifies over each history separately).
+A slot is admissible as follows:
 
 - `bad` slots are always admissible;
 - `ok txn <seq> <id> <pairs>` is admissible iff `horizon < seq` and the `seq`-th transaction of
@@ -479,10 +493,10 @@ readable slot of every file must be admissible** in that state:
 
 The rule says nothing is false or ineligible on the disk. It does not require any particular
 fact to be on the disk: that every acknowledged commit survives is enforced through the answers
-(section 7.1), not by inspecting the disk. In particular, after `compact c` is answered `ok`,
-no `ok txn <seq> ...` slot with `seq <= c` may be readable anywhere, because it would violate
-`horizon < seq`; and an `ok pin <s>` or `ok horizon <h>` can only appear after the abstract
-state has that pin or exactly that horizon.
+(section 7.1), not by inspecting the disk. In particular, at every later quiescent point after
+`compact c` is answered `ok`, no `ok txn <seq> ...` slot with `seq <= c` may be readable
+anywhere, because it would violate `horizon < seq`; and an `ok pin <s>` or `ok horizon <h>` can
+only appear after the abstract state has that pin or exactly that horizon.
 
 (Lean: `Aegis.Spec.Admissible`, `Aegis.Spec.SlotAdmissible`, `Aegis.Spec.Faithful`,
 `Aegis.Spec.WholeSystemRefinement` for where it is demanded, `Aegis.Spec.CompactionPurge` for
@@ -506,7 +520,8 @@ The bound holds at every state reachable by boot: after recovery from any crash 
 repeatedly. Recovery writes are excluded, so a commit that is the first operation after a crash
 may cause more writes in total (`--trace-writes` shows recovery writes and operation writes
 together); the bound constrains only the commit's own writes. A commit answered `rejected` or
-`duplicate` trivially satisfies it by writing nothing. Observable consequence: when the engine
+`duplicate` is held to the same bound: its own writes, if any, must be appends and weigh at
+most `|t.writes| + 3`. Observable consequence: when the engine
 is live, a successful commit changes the disk only by appending slots, and the appended
 entries weigh at most `|t.writes| + 3` in total. (Lean: `Aegis.Spec.CommitWriteBound`,
 `Aegis.Spec.writeWeight`)

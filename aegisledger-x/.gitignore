@@ -10,6 +10,9 @@ __pycache__/
 /docs/superpowers/
 /.superpowers/
 
+# Scratch directory of tests/test_assemble.py (must sit outside $AEGIS_BUILD)
+/assemble-escape-*/
+
 # OS
 .DS_Store
 /.spike/

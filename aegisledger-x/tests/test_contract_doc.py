@@ -92,11 +92,26 @@ def test_digest_constants_and_steps_are_stated(contract):
     assert "7008223" in body
 
 
-@pytest.mark.parametrize("keyword", OP_KEYWORDS)
-def test_every_op_keyword_has_an_op_line(contract, keyword):
-    assert re.search(rf"^`?{keyword}\b", section(contract, 2), flags=re.M) or (
-        f"`{keyword} " in section(contract, 2) or f"`{keyword}`" in section(contract, 2)
-    )
+# The op-line forms exactly as section 2 writes them, one table row each.
+OP_LINE_FORMS = [
+    "commit <id> <writes>",
+    "read <key>",
+    "readat <s> <key>",
+    "snapshot",
+    "checkpoint",
+    "compact <c>",
+    "audit",
+]
+
+
+def test_op_line_forms_cover_every_keyword():
+    assert [form.split()[0] for form in OP_LINE_FORMS] == OP_KEYWORDS
+
+
+@pytest.mark.parametrize("form", OP_LINE_FORMS)
+def test_every_op_line_form_is_written_out_in_section_2(contract, form):
+    rows = section(contract, 2).splitlines()
+    assert any(line.startswith(f"| `{form}` |") for line in rows), form
 
 
 @pytest.mark.parametrize("form", RESPONSE_FORMS)
@@ -109,10 +124,22 @@ def test_every_slot_line_prefix_is_written_out(contract, prefix):
     assert f"`{prefix}" in section(contract, 6)
 
 
+def exit_code_list(contract):
+    """The bullets of the exit-code list: from its heading in section 7 to the next heading."""
+    body = section(contract, 7)
+    start = body.index("### 7.3 Exit codes and failure output")
+    nxt = body.find("\n### ", start + 1)
+    block = body[start:] if nxt == -1 else body[start:nxt]
+    return re.findall(r"^- Exit code (\d+):", block, flags=re.M)
+
+
+def test_exit_code_list_is_exactly_0_2_3_4(contract):
+    assert exit_code_list(contract) == ["0", "2", "3", "4"]
+
+
 @pytest.mark.parametrize("code", ["0", "2", "3", "4"])
 def test_exit_codes_in_section_7(contract, code):
-    pattern = rf"\bexit\b[^\n]*\b{code}\b|\b{code}\b[^\n]*\bexit\b"
-    assert re.search(pattern, section(contract, 7), flags=re.I)
+    assert code in exit_code_list(contract)
 
 
 def test_cli_flags_and_inspect_shape_are_documented(contract):
@@ -136,3 +163,21 @@ def test_every_section_cites_the_lean_definitions(contract):
     # trailing parenthesis of the form (Lean: `Aegis.Spec...`)
     for number in range(1, 10):
         assert "(Lean:" in section(contract, number), number
+
+
+@pytest.mark.parametrize(
+    "overclaim",
+    [
+        "have no writes of their own",
+        "has no writes of its own",
+        "no writes of its own",
+        "number of recovery writes",
+        "all recovery writes land",
+        "trivially satisfies it by writing nothing",
+        "chosen once for",
+    ],
+)
+def test_contract_keeps_no_claim_the_lean_spec_does_not_make(contract, overclaim):
+    # Engine.step may return writes for any op, and a resolution is per history (Lean:
+    # World.event, WholeSystemRefinement); the contract must not say otherwise.
+    assert overclaim not in contract
