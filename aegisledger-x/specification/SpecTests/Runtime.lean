@@ -107,4 +107,13 @@ def samples : List Slot :=
 #guard renderResp (.receipts [⟨1, 5, 9⟩, ⟨2, 6, 10⟩]) ==
   "{\"receipts\":[{\"seq\":1,\"txn\":5,\"digest\":9},{\"seq\":2,\"txn\":6,\"digest\":10}]}"
 
+-- Canonicity edge cases: none of these lines may decode to a readable slot.
+#guard decodeSlot "ok txn 1 5 -,1:2" == .bad
+#guard decodeSlot "ok txn 1 5 1:2,,1:3" == .bad
+#guard decodeSlot "ok pin 1\r" == .bad
+#guard decodeSlot "ok bad" == .bad
+#guard decodeSlot "ok pin\t1" == .bad
+#guard parseNat "" == none
+#guard parseNat "0" == some 0
+
 end SpecTests.Runtime
