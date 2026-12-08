@@ -60,6 +60,9 @@ structure ReplayResult where
   /-- how many of the obligation theorems were among the replayed constants -/
   obligationsChecked : Nat
   error : Option String
+  /-- the kernel environment the replay produced (the base plus every replayed constant); `none`
+  when the kernel rejected a constant -/
+  env : Option Kernel.Environment
 
 /-- The kind of a replay error, for the grader's resource classification: `deep_recursion` when the
 kernel ran out of recursion depth (`(kernel) deep recursion detected`), `kernel` for any other
@@ -92,12 +95,15 @@ def replaySolver (env base : Environment) (obligations : Array Name) : IO Replay
         skipped := skipped + 1
   let outcome ← runOnLargeStack do
     try
-      let _ ← Lean.Kernel.Environment.replay constants base.toKernelEnv
-      pure (none : Option String)
-    catch e => pure (some (toString e))
+      let replayed ← Lean.Kernel.Environment.replay constants base.toKernelEnv
+      pure (Except.ok replayed : Except String Kernel.Environment)
+    catch e => pure (Except.error (toString e))
   let obligationsChecked := (obligations.filter fun n => match constants[n]? with
     | some c => !(c.isUnsafe || c.isPartial)
     | none => false).size
-  return { checked := constants.size - skipped, skipped, obligationsChecked, error := outcome }
+  let (error, replayed) := match outcome with
+    | .ok kenv => (none, some kenv)
+    | .error msg => (some msg, none)
+  return { checked := constants.size - skipped, skipped, obligationsChecked, error, env := replayed }
 
 end AegisAudit

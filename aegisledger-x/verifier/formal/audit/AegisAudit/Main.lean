@@ -16,7 +16,8 @@ Commands:
 * `selftest` (serializer self-test: pairs of constants differing in one field)
 * `audit --project DIR --fingerprint PATH --obligations PATH --out PATH [--sysroot DIR]` (loads the
   built `Aegis` and `Main`, checks the module whitelist, the trusted equality and the kernel replay
-  of the solver constants, writes `audit.json`)
+  of the solver constants, the obligations and the axioms they depend on, the defect witness;
+  writes `audit.json`)
 
 The sysroot is required: `--sysroot DIR` or else the `LEAN_SYSROOT` environment variable. There is
 no `lean --print-prefix` fallback.

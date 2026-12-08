@@ -2,10 +2,12 @@ import Lean
 import AegisAudit.Serialize
 import AegisAudit.Env
 import AegisAudit.Replay
+import AegisAudit.Obligations
 
 /-!
 The `audit` command: loading a built submission environment, the module whitelist and the trusted
-equality check (design section 4 steps 1-3 and 9).
+equality check (design section 4 steps 1-3 and 9); the replay stage is in `AegisAudit.Replay` and
+the obligation and axiom stage in `AegisAudit.Obligations`.
 
 Toolchain API used (Lean v4.36.0): `Lean.importModules` (through `AegisAudit.importEnv`),
 `Environment.header` with `EnvironmentHeader.moduleNames` / `moduleData`, `ModuleData.constants`,
@@ -187,15 +189,20 @@ def reasonJson : Option String → Json
   | none => Json.null
 
 /-- `audit.json` of this stage. The fields of later stages are `null`. `ok` is `false` as soon as a
-check of this stage failed and `null` otherwise: it becomes a real `true` only when every check of
-the design exists. A failed check has a `…_reason` (the replay: `replay_error`, with `replay_error_kind`). -/
+check of this stage failed (the module whitelist, the trusted equality, the replay, any obligation)
+and `null` otherwise: it becomes a real `true` only when every check of the design exists. A failed
+check has a `…_reason` (the replay: `replay_error`, with `replay_error_kind`; an obligation: its
+`reason`). `obligations` is `null` only when the environment was not loaded. -/
 def auditJson (modulesReason trustedReason : Option String) (replay : Option ReplayResult)
-    (replayNote : Option String) : Json :=
+    (replayNote : Option String) (report : Option ObligationReport := none) : Json :=
   let replayError : Option String := match replay with
     | some r => r.error
     | none => replayNote
   let replayOk := replayError.isNone
-  let failed := modulesReason.isSome || trustedReason.isSome || !replayOk
+  let obligationsFailed := match report with
+    | some r => !r.allOk
+    | none => false
+  let failed := modulesReason.isSome || trustedReason.isSome || !replayOk || obligationsFailed
   Json.mkObj [
     ("ok", if failed then Json.bool false else Json.null),
     ("modules_ok", Json.bool modulesReason.isNone),
@@ -215,8 +222,8 @@ def auditJson (modulesReason trustedReason : Option String) (replay : Option Rep
     ("main_ok", Json.null),
     ("dependency_ok", Json.null),
     ("dependency_violations", Json.null),
-    ("obligations", Json.null),
-    ("defect_witness", Json.null)]
+    ("obligations", match report with | some r => Json.arr r.rows | none => Json.null),
+    ("defect_witness", match report with | some r => r.defect | none => Json.null)]
 
 /-- Run the audit of the project at `project` and write `out`. Loading `Aegis` and `Main` is the
 first step; when the import itself fails (a solver defining a name twice, a missing module) the
@@ -226,11 +233,12 @@ def runAudit (sysroot : System.FilePath) (project fingerprint obligations out : 
   if (← System.FilePath.pathExists out) then IO.FS.removeFile out
   -- inputs of the later stages are read now, so a bad path fails before any work is done
   let fp ← readFingerprint fingerprint
-  let obligationNames : Array Name ← match Json.parse (← IO.FS.readFile obligations) with
+  let obligationSpecs : Array ObligationSpec ← match Json.parse (← IO.FS.readFile obligations) with
     | .ok (.arr items) =>
-      items.mapM fun item => match item.getObjValAs? String "theorem" with
-        | .ok n => pure n.toName
-        | .error _ => throw (IO.userError s!"obligations {obligations}: an entry has no string `theorem`")
+      items.mapM fun item => match item.getObjValAs? String "theorem", item.getObjValAs? String "prop" with
+        | .ok n, .ok p => pure { theoremName := n.toName, prop := p.toName }
+        | _, _ => throw (IO.userError
+            s!"obligations {obligations}: an entry has no string `theorem` and `prop`")
     | .ok _ => throw (IO.userError s!"obligations {obligations}: not a JSON array")
     | .error e => throw (IO.userError s!"obligations {obligations}: not valid JSON: {e}")
   setSearchPath sysroot (some (System.FilePath.mk project))
@@ -248,11 +256,21 @@ def runAudit (sysroot : System.FilePath) (project fingerprint obligations out : 
         (← trustedImports env) fp
       -- the base of the replay: the trusted modules of this same build, and nothing else
       let base ← importEnv [`Aegis.Spec, `Aegis.Runtime]
+      -- the obligations are read from the replayed kernel environment when there is one; when the
+      -- replay did not run or failed, from the loaded environment's kernel view (the same `Expr`s:
+      -- the replay's own failure already fails the audit, and the grader gates on `replay_ok`)
+      let loaded : Name → Option ConstantInfo := fun n => env.toKernelEnv.constants.find? n
       match checkReplayBase base with
-      | some why => pure (auditJson modulesReason trustedReason none (some why))
+      | some why =>
+        let report ← auditObligations loaded obligationSpecs
+        pure (auditJson modulesReason trustedReason none (some why) (some report))
       | none =>
-        let replay ← replaySolver env base obligationNames
-        pure (auditJson modulesReason trustedReason (some replay) none)
+        let replay ← replaySolver env base (obligationSpecs.map (·.theoremName))
+        let find : Name → Option ConstantInfo := match replay.env with
+          | some kenv => fun n => kenv.constants.find? n
+          | none => loaded
+        let report ← auditObligations find obligationSpecs
+        pure (auditJson modulesReason trustedReason (some replay) none (some report))
   IO.FS.writeFile out (json.compress ++ "\n")
 
 end AegisAudit

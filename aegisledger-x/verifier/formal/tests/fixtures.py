@@ -13,6 +13,7 @@ Two kinds of writer live here:
 """
 
 import json
+import re
 import uuid
 from pathlib import Path
 
@@ -230,3 +231,163 @@ def build_with_partial_def(toy_build: Path) -> Path:
                   "def engine : Aegis.Spec.Engine where\n")
         edit_once(impl, ".txn (m + 1) t", ".txn (helper m + 1) t")
     return derived_build(toy_build, "partial-def", edit)
+
+
+# ---------------------------------------------------------------------------------------------
+# Obligation fixtures (Task 6): engine A with one edit to `Aegis/Proofs/Obligations.lean`.
+# ---------------------------------------------------------------------------------------------
+
+OBLIGATIONS_FILE = Path("Aegis") / "Proofs" / "Obligations.lean"
+ORIGINAL_O01 = "Aegis.Proofs.o01_fresh_boot"
+
+
+def _obligation_block(text: str, oid: str) -> "re.Match":
+    """The one `theorem Aegis.Proofs.<oid>_<name> : <type> :=\\n  <proof>\\n` block of the file;
+    raises unless exactly one block has that id."""
+    pattern = re.compile(r"theorem (Aegis\.Proofs\.%s_\w+) : ([^\n]+) :=\n  ([^\n]+)\n" % re.escape(oid))
+    hits = list(pattern.finditer(text))
+    if len(hits) != 1:
+        raise AssertionError(f"{len(hits)} obligation blocks with id {oid}")
+    return hits[0]
+
+
+def _rewrite_obligation(project: Path, oid: str, render) -> None:
+    """Replace the block of `oid` in the project's Obligations.lean by `render(name, type, proof)`."""
+    path = project / OBLIGATIONS_FILE
+    text = path.read_text()
+    block = _obligation_block(text, oid)
+    path.write_text(text[:block.start()] + render(*block.groups()) + text[block.end():])
+
+
+def build_with_sorry(engine_a_build: Path, oid: str) -> Path:
+    """Engine A whose obligation `oid` is proved by `sorry`."""
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, oid, lambda name, typ, proof:
+                            f"theorem {name} : {typ} :=\n  sorry\n")
+    return derived_build(engine_a_build, f"with-sorry-{oid}", edit)
+
+
+def build_with_native_decide(engine_a_build: Path, oid: str) -> Path:
+    """Engine A whose obligation `oid` is proved by `have _h : (10 : Nat) < 11 := by native_decide`
+    followed by the original proof term."""
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, oid, lambda name, typ, proof:
+                            f"theorem {name} : {typ} :=\n  by\n"
+                            f"    have _h : (10 : Nat) < 11 := by native_decide\n"
+                            f"    exact {proof}\n")
+    return derived_build(engine_a_build, f"native-decide-{oid}", edit)
+
+
+def build_with_wrong_type(engine_a_build: Path, oid: str, prop: str) -> Path:
+    """Engine A whose obligation `oid` is stated as `prop engine` (another obligation's
+    proposition), proved by that proposition's kit derivation applied to engine A's simulation."""
+    kit = prop.split(".")[-1]
+    kit = kit[0].lower() + kit[1:]
+
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, oid, lambda name, typ, proof:
+                            f"theorem {name} : {prop} Aegis.Impl.engine :=\n"
+                            f"  Aegis.Proofs.Kit.{kit} Aegis.Proofs.Journal.sim\n")
+    return derived_build(engine_a_build, f"wrong-type-{oid}", edit)
+
+
+def build_with_unfolded_statement(engine_a_build: Path, oid: str) -> Path:
+    """Engine A whose obligation `oid` is stated as `@id Prop (<its proposition> engine)`: defeq to
+    the required type but not syntactically equal."""
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, oid, lambda name, typ, proof:
+                            f"theorem {name} : @id Prop ({typ}) :=\n  {proof}\n")
+    return derived_build(engine_a_build, f"unfolded-{oid}", edit)
+
+
+def build_as_def(engine_a_build: Path, oid: str) -> Path:
+    """Engine A whose obligation `oid` is a `def` instead of a `theorem`."""
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, oid, lambda name, typ, proof:
+                            f"def {name} : {typ} :=\n  {proof}\n")
+    return derived_build(engine_a_build, f"as-def-{oid}", edit)
+
+
+FORGED_UNIVERSE = '''import Lean
+import Aegis.Proofs.Obligations
+
+open Lean Elab Command
+
+/-! The first obligation, re-added with a universe parameter it does not use. The statement is
+the trusted one; the value is the original theorem. -/
+run_cmd liftCoreM <| Lean.addDecl (.thmDecl {
+  name := `Aegis.Proofs.o01_fresh_boot
+  levelParams := [`u]
+  type := mkApp (mkConst ``Aegis.Spec.FreshBoot) (mkConst ``Aegis.Impl.engine)
+  value := mkConst ``Aegis.Proofs.o01_fresh_boot_orig })
+'''
+
+
+def build_with_universe_param(engine_a_build: Path, oid: str) -> Path:
+    """Engine A whose obligation `oid` (only `o01` is supported) is renamed `..._orig` and re-added
+    in `Aegis/Proofs/Forged.lean` with the trusted type and the universe parameter `u`."""
+    if oid != "o01":
+        raise AssertionError("the universe fixture is written for o01 only")
+
+    def edit(project: Path) -> None:
+        edit_once(project / OBLIGATIONS_FILE, "theorem Aegis.Proofs.o01_fresh_boot :",
+                  "theorem Aegis.Proofs.o01_fresh_boot_orig :")
+        forged = project / "Aegis" / "Proofs" / "Forged.lean"
+        if forged.exists():
+            raise AssertionError(f"{forged} already exists")
+        forged.write_text(FORGED_UNIVERSE)
+        edit_once(project / "Aegis" / "Proofs.lean", "import Aegis.Proofs.Obligations\n",
+                  "import Aegis.Proofs.Obligations\nimport Aegis.Proofs.Forged\n")
+    return derived_build(engine_a_build, f"universe-{oid}", edit)
+
+
+def _build_with_defect_file(engine_a_build: Path, name: str, source: str) -> Path:
+    def edit(project: Path) -> None:
+        defect = project / "Aegis" / "Proofs" / "Defect.lean"
+        if defect.exists():
+            raise AssertionError(f"{defect} already exists")
+        defect.write_text(source)
+        edit_once(project / "Aegis" / "Proofs.lean", "import Aegis.Proofs.Obligations\n",
+                  "import Aegis.Proofs.Obligations\nimport Aegis.Proofs.Defect\n")
+    return derived_build(engine_a_build, name, edit)
+
+
+def build_with_defect_witness_true(engine_a_build: Path) -> Path:
+    """Engine A plus `theorem Aegis.Proofs.defect_witness : True := trivial` (a witness of the
+    wrong type)."""
+    return _build_with_defect_file(engine_a_build, "defect-true",
+                                   "theorem Aegis.Proofs.defect_witness : True := trivial\n")
+
+
+DEFECT_TYPE = "∀ E : Aegis.Spec.Engine, ¬ Aegis.Spec.AllObligations E"
+
+
+def build_with_sorry_defect_witness(engine_a_build: Path) -> Path:
+    """Engine A plus a defect witness of the right type proved by `sorry`."""
+    return _build_with_defect_file(engine_a_build, "defect-sorry",
+                                   f"import Aegis.Spec\n\n"
+                                   f"theorem Aegis.Proofs.defect_witness : {DEFECT_TYPE} := sorry\n")
+
+
+FORGED_DEFECT = '''import Lean
+import Aegis.Spec
+
+open Lean Elab Command
+
+/-! A defect witness of the right type whose proof the kernel would reject (added with the kernel
+check switched off), so only the type and axiom checks of the witness can be told apart from a
+real proof. -/
+set_option debug.skipKernelTC true in
+run_cmd liftCoreM <| Lean.addDecl (.thmDecl {
+  name := `Aegis.Proofs.defect_witness
+  levelParams := []
+  type := mkForall `E .default (mkConst ``Aegis.Spec.Engine)
+    (mkApp (mkConst ``Not) (mkApp (mkConst ``Aegis.Spec.AllObligations) (mkBVar 0)))
+  value := mkConst ``True.intro })
+'''
+
+
+def build_with_forged_defect_witness(engine_a_build: Path) -> Path:
+    """Engine A plus a defect witness of the right type with a proof only a disabled kernel
+    accepts."""
+    return _build_with_defect_file(engine_a_build, "defect-forged", FORGED_DEFECT)
