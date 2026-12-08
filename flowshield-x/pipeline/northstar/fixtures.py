@@ -107,7 +107,8 @@ def _load_sources(lay: Layout) -> None:
                 obj = json.loads(line)
                 rows.append((obj["seq"], obj["day"], obj["type"],
                              json.dumps(obj["data"], ensure_ascii=False, separators=(",", ":"))))
-        con.executemany("INSERT INTO events VALUES (?, ?, ?, ?)", rows)
+        if rows:  # a world with no events at all (a paired world) leaves the table empty
+            con.executemany("INSERT INTO events VALUES (?, ?, ?, ?)", rows)
     finally:
         con.close()
 

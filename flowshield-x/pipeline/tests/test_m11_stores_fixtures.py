@@ -157,6 +157,15 @@ def test_reset_clears_surfaces_and_is_idempotent(home):
     con.close()
 
 
+def test_reset_accepts_a_fixture_with_no_events(home):
+    """A paired world (P7) has no events at all: reset must load an empty events table, not crash."""
+    (home / "fixture" / "events.jsonl").write_text("", encoding="utf-8")
+    fixtures.reset()
+    con = duckdb.connect(str(home / "analytics.duckdb"), read_only=True)
+    assert con.execute("SELECT count(*) FROM events").fetchone() == (0,)
+    con.close()
+
+
 def test_reset_leaves_fixture_untouched(home):
     before = {p.name: p.read_bytes() for p in sorted((home / "fixture").rglob("*")) if p.is_file()}
     fixtures.reset()
