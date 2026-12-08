@@ -59,13 +59,31 @@ def l6_oracle(l6_source):
 
 
 @pytest.fixture(scope="session")
-def l6_run(tmp_path_factory, l6_source):
-    """One uninterrupted run of the whole L6 schedule; the layout of its ``$NORTHSTAR_HOME``."""
-    from support import L6_DAYS, make_world, run_days
+def l6_pass(tmp_path_factory, l6_source):
+    """One uninterrupted run of the whole L6 schedule, with a copy of ``$NORTHSTAR_HOME`` taken after
+    each day a fault test restarts from. Returns ``(layout, {day: snapshot root})``."""
+    import shutil
 
-    lay = make_world(tmp_path_factory.mktemp("l6_run") / "state", l6_source)
-    run_days(lay, L6_DAYS)
-    return lay
+    from support import L6_DAYS, fault_days, make_world
+
+    from northstar import scheduler
+
+    wanted = {d - 1 for d in fault_days(l6_source)}
+    base = tmp_path_factory.mktemp("l6_run")
+    lay = make_world(base / "state", l6_source)
+    snapshots = {}
+    for day in L6_DAYS:
+        scheduler.run_day(day, lay)
+        if day in wanted:
+            snapshots[day] = base / f"snapshot_after_day_{day}"
+            shutil.copytree(lay.root, snapshots[day])
+    return lay, snapshots
+
+
+@pytest.fixture(scope="session")
+def l6_run(l6_pass):
+    """The layout of the uninterrupted L6 run."""
+    return l6_pass[0]
 
 
 @pytest.fixture()
