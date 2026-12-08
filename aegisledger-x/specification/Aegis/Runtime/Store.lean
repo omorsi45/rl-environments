@@ -5,6 +5,12 @@ import Aegis.Runtime.Codec
 one `encodeSlot` line per slot. A changed file is written as `<file>.tmp` and then
 renamed over the real file. -/
 
+/-!
+Only interruptions simulated through `Spec.Disk.crash` are modelled. A real process
+kill between two file renames, or an OS crash without fsync, is outside the published
+fault model: each file is replaced atomically, but a multi-file update is not.
+-/
+
 namespace Aegis.Runtime
 
 open Aegis.Spec

@@ -219,3 +219,34 @@ def test_usage_errors_exit_2(cli, args):
     assert code == 2
     assert out == []
     assert err.strip() != ""
+
+
+def test_run_crash_cut_counts_recovery_writes_first(cli):
+    # Recovery writes come before the op's writes in the crash cut: k=1 keeps only
+    # recovery's `replace 1 []`; the checkpoint's own writes never land.
+    cli.write_file(1, "", ["ok pin 3"])
+    code, out, _ = cli.on_data("run", "--crash-op", "0", "--crash-k", "1", stdin="checkpoint\n")
+    assert code == 3 and out == []
+    files = cli.files()
+    assert files[1] == [] and files[2] == []
+
+
+def test_run_crash_cut_two_includes_first_op_write(cli):
+    cli.write_file(1, "", ["ok pin 3"])
+    code, _, _ = cli.on_data("run", "--crash-op", "0", "--crash-k", "2", stdin="checkpoint\n")
+    assert code == 3
+    files = cli.files()
+    assert files[1] == ["ok pin 0"] and files[2] == []
+
+
+def test_memory_carries_across_ops_in_one_process(cli):
+    # Only the first op of a process boots through recovery.
+    cli.write_file(1, "", ["ok pin 3"])
+    code, out, err = cli.on_data("run", "--trace-writes", stdin="checkpoint\ncheckpoint\n")
+    assert code == 0 and out == ['{"ok":true}', '{"ok":true}']
+    assert [l for l in err.splitlines() if l.startswith("writes")] == ["writes 3", "writes 2"]
+
+
+def test_data_flag_value_cannot_be_another_flag(cli):
+    code, _, err = cli.run(["run", "--data", "--torn"])
+    assert code == 2 and "usage" in err

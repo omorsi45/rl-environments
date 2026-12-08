@@ -30,7 +30,7 @@ def parseOpts (allowed : List String) (o : Opts) : List String → Option Opts
       parseOpts allowed { o with trace := true } rest
     else none
   | "--data" :: v :: rest =>
-    if allowed.contains "--data" && o.data.isNone then
+    if allowed.contains "--data" && o.data.isNone && !v.startsWith "--" then
       parseOpts allowed { o with data := some v } rest
     else none
   | "--crash-op" :: v :: rest =>
