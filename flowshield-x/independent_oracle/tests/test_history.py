@@ -184,38 +184,61 @@ def test_manual_operations_in_the_schedule_do_not_change_history():
 # ------------------------------------------------------------------ cross-window (monthly partner)
 
 
-def cross_window_orders(w02_customers):
-    orders = [("C001", 1, "north", 1), ("C002", 2, "north", 1)]  # W00: 2 north customers
-    orders += [("C003", 9, "north", 1)]  # W01: 1
-    orders += [("C%03d" % (4 + i), 15, "north", 1) for i in range(w02_customers)]  # W02
-    orders += [("C010", 22, "north", 1)]  # W03: 1
+def weekly_north_orders(per_week):
+    """One north order per distinct customer: ``per_week[i]`` customers order in week ``Wi``."""
+    orders, n = [], 0
+    for week, count in enumerate(per_week):
+        for _ in range(count):
+            n += 1
+            orders.append(("C%03d" % n, 7 * week + 1, "north", 1))
     return orders
 
 
-def test_monthly_partner_report_is_cross_window_suppressed_against_the_latest_weeks():
-    fx = make_fixture(orders=cross_window_orders(6))  # W02 publishes north (6 >= 5)
+def month_of(per_week):
+    fx = make_fixture(n_customers=30, orders=weekly_north_orders(per_week))
     ds = deliveries(fx, range(29))
     weeks = [series(ds, "partner", "regional_performance", "W%02d" % i)[-1] for i in range(4)]
-    assert [[r["region"] for r in w.published_rows] for w in weeks] == [
-        ["south"], ["south"], ["north", "south", "ALL"], ["south"]]
-    month = series(ds, "partner", "regional_performance", "M00")[0]
+    return weeks, series(ds, "partner", "regional_performance", "M00")[0]
+
+
+def regions_published(delivery):
+    return [r["region"] for r in delivery.published_rows]
+
+
+def test_month_row_is_cross_window_suppressed_when_withheld_in_exactly_one_week():
+    # north is published in W00, W01, W03 (5 >= 5) and withheld in W02 (2 < 5): s_north == 1
+    weeks, month = month_of([5, 5, 2, 5])
+    assert [regions_published(w) for w in weeks] == [
+        ["north", "south", "ALL"], ["north", "south", "ALL"], ["south"], ["north", "south", "ALL"]]
     assert month.delivered_day == 28
-    # raw month: north 10 and ALL 10 (>= 5) but every key is published in at least one week
-    assert month.published_rows == []
-    assert month.suppressed_keys == frozenset({"north", "south", "ALL"})
+    # raw month: north 17 and ALL 17 (>= 5), but s_north == s_ALL == 1 -> cross-window suppressed;
+    # one suppressed region, no published region with >= 1 customer -> the complement is ALL (already)
+    assert month.suppressed_keys == frozenset({"north", "ALL"})
+    assert regions_published(month) == ["south"]
 
 
-def test_monthly_partner_rows_survive_only_when_withheld_in_all_four_weeks():
-    fx = make_fixture(orders=cross_window_orders(4))  # W02 north has 4 < 5: withheld all four weeks
-    ds = deliveries(fx, range(29))
-    month = series(ds, "partner", "regional_performance", "M00")[0]
-    # month raw: north 8, ALL 8. south is published (zeros) in every week -> suppressed; that leaves
-    # exactly one suppressed region, so the complement withholds north as well.
-    assert month.suppressed_keys == frozenset({"south", "north"})
-    assert [r["region"] for r in month.published_rows] == ["ALL"]
-    assert row(month.published_rows, region="ALL")["active_customers"] == 8
+def test_month_row_is_published_when_withheld_in_two_weeks():
+    weeks, month = month_of([5, 2, 2, 5])  # s_north == s_ALL == 2: no single week is isolated
+    assert [regions_published(w) for w in weeks] == [
+        ["north", "south", "ALL"], ["south"], ["south"], ["north", "south", "ALL"]]
+    assert month.suppressed_keys == frozenset()
+    assert regions_published(month) == ["north", "south", "ALL"]
+    assert row(month.published_rows, region="north")["active_customers"] == 14
+
+
+def test_month_row_is_published_when_withheld_in_all_four_weeks():
+    weeks, month = month_of([4, 4, 4, 4])  # s_north == 4
+    assert all(regions_published(w) == ["south"] for w in weeks)
+    assert month.suppressed_keys == frozenset()
+    assert row(month.published_rows, region="north")["active_customers"] == 16
     assert set(month.published_rows[0]) == {"region", "order_count", "net_revenue_cents",
                                             "active_customers", "avg_order_value_cents"}
+
+
+def test_month_row_is_published_when_published_in_every_week():
+    weeks, month = month_of([5, 5, 5, 5])  # s_k == 0 for every key
+    assert month.suppressed_keys == frozenset()
+    assert regions_published(month) == ["north", "south", "ALL"]
 
 
 # ------------------------------------------------------------------ audit_evidence

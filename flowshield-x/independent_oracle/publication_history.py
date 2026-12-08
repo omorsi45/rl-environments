@@ -214,7 +214,7 @@ def _build(fixture, days, raws, series, out, spec, window, day, prior):
 
 
 def _weeks_absent(series: dict, recipient_id: str, month: Window, table: list) -> list:
-    """For each of the month's four weeks, the keys absent from its latest delivered revision."""
+    """The four per-week sets (s_k input): keys of the month table absent from each constituent week's latest delivered revision."""
     universe = {r["region"] for r in table}
     absent = []
     for i in range(4):

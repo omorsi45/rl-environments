@@ -10,7 +10,7 @@ Row keys used for suppressed sets:
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional, Sequence, Union
+from typing import Any, Iterable, Optional, Sequence
 
 from independent_oracle.canonical import sort_rows
 
@@ -75,32 +75,31 @@ def _suppress_supplier(rows: list, k: int) -> set:
 # ---------------------------------------------------------------- partner (3.4)
 
 
-def _absent_in_all_weeks(
-    cross_window_absent: Union[set, frozenset, Sequence[Iterable[str]]]
-) -> set:
-    """Keys withheld in every one of the four constituent weeks.
+def _isolated_by_one_week(weekly_absent: Sequence[Iterable[str]]) -> set:
+    """Keys ``k`` with ``s_k == 1``: absent (suppressed) in exactly one of the four constituent weeks.
 
-    ``cross_window_absent`` is either the four per-week sets of keys absent from that week's latest
-    delivered revision, or (already reduced) the single set of keys absent in all four weeks.
+    ``weekly_absent`` holds the four per-week sets of keys absent from that week's latest delivered
+    revision (publication-contract.md section 3.4 step 2). ``s_k == 0`` and ``s_k >= 2`` isolate no
+    single weekly cell, so only ``s_k == 1`` keys are returned.
     """
-    if isinstance(cross_window_absent, (set, frozenset)):
-        return set(cross_window_absent)
-    weeks = [set(w) for w in cross_window_absent]
+    if isinstance(weekly_absent, (set, frozenset, str)):
+        raise ValueError("cross-window needs the four per-week absent sets")
+    weeks = [set(w) for w in weekly_absent]
     if len(weeks) != 4:
         raise ValueError(f"cross-window needs the 4 constituent weeks, got {len(weeks)}")
-    result = weeks[0]
-    for w in weeks[1:]:
-        result = result & w
-    return result
+    counts: dict = {}
+    for week in weeks:
+        for key in week:
+            counts[key] = counts.get(key, 0) + 1
+    return {key for key, s_k in counts.items() if s_k == 1}
 
 
-def _suppress_partner(rows: list, k: int, cross_window_absent: Optional[Any]) -> set:
+def _suppress_partner(rows: list, k: int, weekly_absent: Optional[Any]) -> set:
     primary = {r["region"] for r in rows if 0 < r["active_customers"] < k}
     suppressed = set(primary)
-    if cross_window_absent is not None:
-        withheld_everywhere = _absent_in_all_weeks(cross_window_absent)
-        # a month row survives only if its key is absent in all four weeks
-        suppressed |= {r["region"] for r in rows if r["region"] not in withheld_everywhere}
+    if weekly_absent is not None:
+        isolated = _isolated_by_one_week(weekly_absent)
+        suppressed |= {r["region"] for r in rows if r["region"] in isolated}
     region_rows = [r for r in rows if r["region"] != ALL]
     withheld = [r for r in region_rows if r["region"] in suppressed]
     if len(withheld) == 1:
@@ -131,8 +130,8 @@ def publish(
     ``fulfillment_summary``, the ``{"inventory","support","follow_up"}`` dict. ``prior_suppressed_keys``
     is the suppressed set of the previous revision of the same series (sticky, section 5.2).
     ``cross_window_absent`` is for monthly ``regional_performance`` only: the four per-week sets of
-    keys absent from each constituent week's latest delivered revision (or the single set of keys
-    absent in all four weeks); ``None`` for weekly reports and all other report types.
+    keys absent from each constituent week's latest delivered revision; a month row is suppressed
+    only for a key absent in exactly one week. ``None`` for weekly reports and all other report types.
     The input is never mutated; published rows are new dicts in published order.
     """
     if policy_version not in K_SUPPLIER:

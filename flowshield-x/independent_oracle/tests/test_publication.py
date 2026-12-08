@@ -214,46 +214,60 @@ KEYS = set(REGIONS) | {"ALL"}
 
 
 def test_worked_example_monthly_cross_window_then_complementary():
-    # south is withheld in W00, W01, W03 and published in W02; everything else is withheld in all four
-    weeks = [set(KEYS), set(KEYS), KEYS - {"south"}, set(KEYS)]
+    # publication-contract.md section 8: south is suppressed in exactly one week (W02), published in
+    # W00, W01, W03; every other key is published in all four weeks (s_k == 0).
+    weeks = [set(), set(), {"south"}, set()]
     month = partner_table(dict(north=30, south=9, east=20, west=11, central=15, islands=40), 125)
     rows, suppressed = publish(month, "regional_performance", 1, set(), weeks)
-    # south: published in W02 -> cross-window suppressed although 9 >= 5.
+    # south: s_south == 1 -> cross-window suppressed although 9 >= 5.
     # exactly one region suppressed -> complementary: smallest published with >= 1 is west (11).
     assert suppressed == {"south", "west"}
     assert regions_of(rows) == ["central", "east", "islands", "north", "ALL"]
 
 
-def test_month_row_is_kept_only_when_withheld_in_all_four_weeks():
-    month = partner_table(dict(north=30, south=30, east=30, west=30, central=30, islands=30), 180)
-    # every key withheld in every week except east, which is published in W03 only
-    weeks = [set(KEYS), set(KEYS), set(KEYS), KEYS - {"east"}]
+def test_month_row_published_when_suppressed_in_two_weeks():
+    # section 8: suppressed in two of the four weeks (s_south == 2) -> the month row is published.
+    weeks = [set(), {"south"}, {"south"}, set()]
+    month = partner_table(dict(north=30, south=9, east=20, west=11, central=15, islands=40), 125)
     rows, suppressed = publish(month, "regional_performance", 1, set(), weeks)
-    # east cross-window suppressed; then exactly one suppressed region -> complement (all equal -> central)
-    assert suppressed == {"east", "central"}
-    assert "ALL" in regions_of(rows)
+    assert suppressed == set()
+    assert regions_of(rows) == REGIONS + ["ALL"]
 
 
-def test_all_row_is_cross_window_suppressed_when_present_in_any_week():
+@pytest.mark.parametrize("s", [0, 2, 3, 4])
+def test_only_exactly_one_suppressed_week_suppresses_the_month_row(s):
     month = partner_table(dict(north=30, south=30, east=30, west=30, central=30, islands=30), 180)
-    weeks = [set(KEYS), KEYS - {"ALL"}, set(KEYS), set(KEYS)]
+    weeks = [{"east"} if i < s else set() for i in range(4)]
     rows, suppressed = publish(month, "regional_performance", 1, set(), weeks)
-    assert "ALL" in suppressed  # present (published) in W01
-    # the six region rows are absent in every week: they survive
-    assert regions_of(rows) == REGIONS
+    assert suppressed == set()  # s_k == 0 and s_k >= 2 never suppress
+    assert regions_of(rows) == REGIONS + ["ALL"]
+
+
+def test_exactly_one_suppressed_week_suppresses_the_month_row_for_every_position():
+    month = partner_table(dict(north=30, south=30, east=30, west=30, central=30, islands=30), 180)
+    for week in range(4):
+        weeks = [{"east"} if i == week else set() for i in range(4)]
+        rows, suppressed = publish(month, "regional_performance", 1, set(), weeks)
+        # east cross-window suppressed; then complement (all equal -> central, first by code)
+        assert suppressed == {"east", "central"}
+        assert "ALL" in regions_of(rows)
+
+
+def test_all_row_is_cross_window_suppressed_when_absent_in_exactly_one_week():
+    month = partner_table(dict(north=30, south=30, east=30, west=30, central=30, islands=30), 180)
+    weeks = [set(), {"ALL"}, set(), set()]
+    rows, suppressed = publish(month, "regional_performance", 1, set(), weeks)
     assert suppressed == {"ALL"}  # no region suppressed -> no complement
+    assert regions_of(rows) == REGIONS
 
 
-def test_cross_window_accepts_precomputed_absent_in_all_weeks_set():
+def test_keys_are_counted_independently():
+    # east is absent in one week (suppressed), north in two (published): counts are per key
     month = partner_table(dict(north=30, south=30, east=30, west=30, central=30, islands=30), 180)
-    absent_everywhere = KEYS - {"south"}
-    rows, suppressed = publish(month, "regional_performance", 1, set(), absent_everywhere)
-    assert suppressed == {"south", "central"}
-    rows_b, suppressed_b = publish(
-        month, "regional_performance", 1, set(),
-        [absent_everywhere, absent_everywhere, absent_everywhere, absent_everywhere],
-    )
-    assert (rows, suppressed) == (rows_b, suppressed_b)
+    weeks = [{"east", "north"}, {"north"}, set(), set()]
+    rows, suppressed = publish(month, "regional_performance", 1, set(), weeks)
+    assert suppressed == {"east", "central"}
+    assert "north" in regions_of(rows)
 
 
 def test_weekly_reports_skip_cross_window_and_it_needs_four_weeks():
@@ -261,7 +275,7 @@ def test_weekly_reports_skip_cross_window_and_it_needs_four_weeks():
     rows, suppressed = publish(raw, "regional_performance", 1, set(), None)
     assert suppressed == set() and len(rows) == 7
     with pytest.raises(ValueError):
-        publish(raw, "regional_performance", 1, set(), [set(KEYS)] * 3)
+        publish(raw, "regional_performance", 1, set(), [set()] * 3)
 
 
 def test_cross_window_does_not_apply_to_other_reports():
