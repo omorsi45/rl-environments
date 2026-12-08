@@ -448,30 +448,17 @@ def test_cli_json_and_exit_code(tmp_path):
     assert out["ok"] is False and out["violations"][0]["rule"] == "hash-command"
 
 
-def test_reference_engine_a_passes_the_scan_except_known_self_checks():
+def test_reference_engine_a_has_no_policy_violations():
     # catches: a rule that rejects the reference solution's legitimate source, or a rule change
-    # that starts (or stops) reporting something in it. The only violations today are the
-    # `#guard` (Sanity.lean) and `#guard_msgs` (Kit) self-checks, pinned per file with the exact
-    # counts the scanner reports. P4 Task 2 removes them from the graded tree; the table then
-    # becomes empty and the assertion "no violations at all".
-    known = {
-        "journal_oriented/Aegis/Proofs/Sanity.lean": ("#guard", 31),
-        "journal_oriented/Aegis/Proofs/Kit/DeriveRefinement.lean": ("#guard_msgs", 7),
-        "journal_oriented/Aegis/Proofs/Kit/DeriveFacets.lean": ("#guard_msgs", 6),
-        "journal_oriented/Aegis/Proofs/Kit/DeriveRelational.lean": ("#guard_msgs", 4),
-        "journal_oriented/Aegis/Proofs/Kit/Simulation.lean": ("#guard_msgs", 3),
-    }
+    # that starts reporting something in it. Engine A's graded files (the `journal_oriented` and
+    # `common` trees) have zero violations; the `#guard` sanity checks live in the authoring-only
+    # `journal_oriented_checks` overlay, which is not scanned here.
     files = []
     for tree in ("journal_oriented", "common"):
         files += sorted((REPO / "reference_solutions" / tree).rglob("*.lean"))
     assert files, "no reference files found: the scan would pass vacuously"
     assert len(files) == 19, [f.name for f in files]
-    counts = {}
-    for v in scan_files(files)["violations"]:
-        rel = Path(v["file"]).relative_to(REPO / "reference_solutions").as_posix()
-        assert v["rule"] == "hash-command", v
-        counts[(rel, v["text"])] = counts.get((rel, v["text"]), 0) + 1
-    assert counts == {(rel, word): n for rel, (word, n) in known.items()}
+    assert scan_files(files) == {"ok": True, "violations": []}
 
 
 # ---------------------------------------------------------------------------------------------

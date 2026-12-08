@@ -143,17 +143,4 @@ theorem resps_append_cons_getElem (E : Engine) (h : List Event) (e : Event)
   rw [hl, Nat.sub_self]
   simp [World.run]
 
-
-/-- info: 'Aegis.Proofs.Kit.event_sim' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.event_sim
-
-/-- info: 'Aegis.Proofs.Kit.run_sim' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.run_sim
-
-/-- info: 'Aegis.Proofs.Kit.run_noCrash_det' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.run_noCrash_det
-
 end Aegis.Proofs.Kit

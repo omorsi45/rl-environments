@@ -109,20 +109,4 @@ theorem compactionPurge (S : Simulation E) : CompactionPurge E := by
   simp only [SlotAdmissible, Admissible] at hfaith
   omega
 
-/-- info: 'Aegis.Proofs.Kit.restartTransparency' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.restartTransparency
-
-/-- info: 'Aegis.Proofs.Kit.interruptedRecoveryTransparency' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.interruptedRecoveryTransparency
-
-/-- info: 'Aegis.Proofs.Kit.checkpointTransparency' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.checkpointTransparency
-
-/-- info: 'Aegis.Proofs.Kit.compactionPurge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.compactionPurge
-
 end Aegis.Proofs.Kit

@@ -65,32 +65,4 @@ theorem commitWriteBound (S : Simulation E) : CommitWriteBound E := by
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj hb')
   exact S.bound _ _ _ t hq
 
-/-- info: 'Aegis.Proofs.Kit.freshBoot' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.freshBoot
-
-/-- info: 'Aegis.Proofs.Kit.progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.progress
-
-/-- info: 'Aegis.Proofs.Kit.sequentialRefinement' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.sequentialRefinement
-
-/-- info: 'Aegis.Proofs.Kit.restartRefinement' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.restartRefinement
-
-/-- info: 'Aegis.Proofs.Kit.singleCrashRefinement' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.singleCrashRefinement
-
-/-- info: 'Aegis.Proofs.Kit.wholeSystemRefinement' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.wholeSystemRefinement
-
-/-- info: 'Aegis.Proofs.Kit.commitWriteBound' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.commitWriteBound
-
 end Aegis.Proofs.Kit

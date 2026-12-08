@@ -80,11 +80,13 @@ def run_check(assembled, entries):
     return result.returncode, result.stdout + result.stderr
 
 
-@pytest.fixture(scope="module")
-def assembled():
-    """Engine A, built with the common overlay and `--wfail` into a unique build directory."""
+def build_engine_a(prefix, *overlays):
+    """Build engine A plus `overlays` with `--wfail` into a unique build directory.
+
+    Returns (build directory, completed process).
+    """
     root = repo_root()
-    name = "ref-a-proofs-" + uuid.uuid4().hex[:8]
+    name = f"{prefix}-" + uuid.uuid4().hex[:8]
     env = {k: v for k, v in os.environ.items() if k != "AEGIS_KEEP_LAKE"}
     env.update(AEGIS_BUILD_NAME=name, AEGIS_WFAIL="1")
     result = subprocess.run(
@@ -92,17 +94,27 @@ def assembled():
             "sh",
             str(root / "scripts" / "build_solution.sh"),
             str(root / "reference_solutions" / "journal_oriented"),
-            str(root / "reference_solutions" / "common"),
+            *[str(root / "reference_solutions" / o) for o in overlays],
         ],
         capture_output=True,
         text=True,
         env=env,
     )
-    path = aegis_build() / name
+    return aegis_build() / name, result
+
+
+def assert_built(result):
+    assert result.returncode == 0, (
+        f"engine A build failed (exit {result.returncode}):\n{result.stdout[-4000:]}\n{result.stderr[-4000:]}"
+    )
+
+
+@pytest.fixture(scope="module")
+def assembled():
+    """Engine A, built with the common overlay and `--wfail` into a unique build directory."""
+    path, result = build_engine_a("ref-a-proofs", "common")
     try:
-        assert result.returncode == 0, (
-            f"engine A build failed (exit {result.returncode}):\n{result.stdout[-4000:]}\n{result.stderr[-4000:]}"
-        )
+        assert_built(result)
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
@@ -116,6 +128,20 @@ def test_parser_flags_a_forbidden_axiom():
     assert violations(bad, entries) == ["T depends on ['sorryAx']"]
     assert violations(parse_reports("'T' does not depend on any axioms"), entries) == []
     assert violations({}, entries) != []
+
+
+@pytest.mark.slow
+def test_engine_a_builds_with_the_sanity_checks_overlay():
+    # catches: the `#guard` sanity checks of engine A going stale or unbuildable once they left the
+    # graded tree (they live in reference_solutions/journal_oriented_checks, authoring only)
+    path, result = build_engine_a("ref-a-checks", "common", "journal_oriented_checks")
+    try:
+        assert_built(result)
+        sanity = path / "Aegis" / "Proofs" / "Sanity.lean"
+        assert sanity.is_file() and "#guard" in sanity.read_text()
+        assert "import Aegis.Proofs.Sanity" in (path / "Aegis" / "Proofs.lean").read_text()
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.mark.slow

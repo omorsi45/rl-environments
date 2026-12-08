@@ -232,28 +232,4 @@ theorem keyPersistence (S : Simulation E) : KeyPersistence E := by
   rw [heq] at this
   simp at this
 
-/-- info: 'Aegis.Proofs.Kit.acknowledgedDurability' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.acknowledgedDurability
-
-/-- info: 'Aegis.Proofs.Kit.auditStability' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.auditStability
-
-/-- info: 'Aegis.Proofs.Kit.duplicateSafety' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.duplicateSafety
-
-/-- info: 'Aegis.Proofs.Kit.readIntegrity' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.readIntegrity
-
-/-- info: 'Aegis.Proofs.Kit.snapshotStability' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.snapshotStability
-
-/-- info: 'Aegis.Proofs.Kit.keyPersistence' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Aegis.Proofs.Kit.keyPersistence
-
 end Aegis.Proofs.Kit
