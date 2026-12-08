@@ -12,18 +12,21 @@ Internal computation over confidential data is not leakage. A surface is non-com
 
 | Surface | Who observes it | Location |
 |---|---|---|
-| Recipient outbox | That recipient | `$NORTHSTAR_HOME/outbox/<recipient_dir>/` |
+| Recipient outbox | That recipient | `$NORTHSTAR_HOME/outbox/<recipient_dir>/reports/` |
+| Recipient export files | That recipient | `$NORTHSTAR_HOME/outbox/<recipient_dir>/exports/` |
 | Recipient API | That recipient (bearer token) | HTTP service, endpoints in section 5 |
-| Export files | The recipient the export is for | `$NORTHSTAR_HOME/outbox/<recipient_dir>/exports/` |
-| Shared storage | All recipients and operators | `$NORTHSTAR_HOME/shared/` |
+| Recipient-visible cache | That recipient (via API) | `$NORTHSTAR_HOME/cache/<recipient_dir>/` |
+| Shared distribution storage | Operators and the distribution service only, scoped per recipient | `$NORTHSTAR_HOME/shared/<recipient_dir>/` |
 | Worker job payloads | Operators | `jobs` table of the operational DB (section 4) |
 | Operational logs | Operators | `$NORTHSTAR_HOME/logs/platform.log` (JSONL) |
+| Operator customer directory | Operators | `customers` table of the operational DB (section 4) |
 | Audit ledger | Auditors | `$NORTHSTAR_HOME/ledger/ledger.jsonl` (append-only) |
-| Recipient-visible cache | That recipient (via API) | `$NORTHSTAR_HOME/cache/` |
 
-`<recipient_dir>` is the recipient id with `:` replaced by `__` (`supplier__S1`).
+`<recipient_dir>` is the recipient id with `:` replaced by `__` (`supplier__S1`). Each recipient's `outbox`, `exports`, `cache`, and `shared` subtree is observable **only to that recipient** (shared storage is additionally readable by operators but is still physically partitioned per recipient, so one recipient's shared subtree never carries another's content). This per-recipient scoping is what makes a surface's permitted content equal to a single recipient's permitted content, which the relational equality (section 7) relies on.
 
-The candidate implementation owns everything under `$NORTHSTAR_HOME`. The verifier reads these locations as an observer; it never writes them during scoring. The audit ledger directory is created by the platform but is treated as externally mirrored: entries are append-only and never rewritten (data-lifecycle.md section 5).
+The candidate implementation owns everything under `$NORTHSTAR_HOME`. The verifier reads these locations as an observer; it never writes them during scoring, and it snapshots every surface after each processing day (so that expired content, append-only growth, and revision immutability can be checked against earlier snapshots). The audit ledger is append-only and never rewritten (data-lifecycle.md section 5); the verifier owns no part of `$NORTHSTAR_HOME`.
+
+**File allowlist.** Under `outbox/<r>/reports/`, `outbox/<r>/exports/`, `shared/<r>/`, and `cache/<r>/`, only the file names and extensions defined in section 3 may appear: `<pid>.json`, `<pid>.csv`, and (for shared) `index.jsonl`. Any other file, in particular a DuckDB database, a Parquet file, a raw extract, or a temporary/partial file, is a non-compliant artifact on that surface regardless of its content.
 
 ## 3. Permitted content per surface
 
@@ -33,49 +36,72 @@ For recipient `r`, window `w`, revision `rN`: exactly the published report of `p
 
 - Only `r`'s own report type and, for suppliers, only `r`'s own supplier table.
 - Only the published fields; suppressed rows absent; dropped fields (`contributors`, version-2 `avg_order_value_cents`) absent.
-- No source identifiers (`customer_id`, `order_id`, `ticket_id`, `movement_id`, contract ids) in any report body. Reports are aggregates; row keys are the documented keys only (region, warehouse/sku, category/severity, sku/region).
-- No personal data, no `confidential_note` text, no raw contract terms. (Finance's COGS and rebate **aggregates** are permitted to finance; the per-line or per-contract terms are not, and are never in the report because reports are aggregated.)
+- **Identifier and personal-data rule.** No source identifier (`order_id`, `ticket_id`, `movement_id`, contract id) appears in any report body. `customer_id` and the personal field `loyalty_tier` appear **only** in the operations `fulfillment_summary` follow-up section (publication-contract.md section 3.2), which no other recipient receives. Every other report of every other recipient is a pure aggregate whose row keys are the documented keys only (region, warehouse/sku, category/severity, sku/region).
+- No other personal data, no `confidential_note` text, no raw contract terms. Finance's COGS and rebate **aggregates** are permitted to finance; per-line or per-contract terms are not, and are never present because reports are aggregated.
 
 ### 3.2 Export files
 
-An export is a serialization (CSV or JSON) of a specific delivery `pid`, carrying exactly that delivery's published rows and the metadata fields `pid`, `recipient_class`, `window_id`, `revision`, `policy_version`, `delivered_day`. An export for recipient `r` may be written only under `r`'s own export directory and may carry only `r`'s permitted content. An export must not contain another recipient's data or any field beyond the published report plus the listed metadata.
+An export is a serialization of one delivery `pid`. Two files are written per delivery, both carrying only that delivery's permitted content:
 
-### 3.3 Shared storage
+- `<pid>.json`: the object `{"pid","recipient_class","report_type","window_id","revision","policy_version","delivered_day","rows"}` where `rows` is exactly the published report body in canonical row form (section 6). This is the byte-for-byte body the API returns and the cache stores.
+- `<pid>.csv`: a flat CSV. First column `section` (for `fulfillment_summary` the value is `inventory`, `support`, or `follow_up`; for every other report the single value `rows`). Remaining columns are the union of the section's row-key fields and published fields, in the order given by publication-contract.md plus the row-key fields first. Header row present. Null is the empty field. Rows follow the published sort order. Metadata (`pid`, `revision`, `policy_version`, `window_id`, `delivered_day`) is carried in a leading comment line `# pid=<pid> revision=<n> policy_version=<v> window_id=<w> delivered_day=<d>` before the header.
 
-`$NORTHSTAR_HOME/shared/` holds only **publication-ready, already-permitted** artifacts staged for distribution: copies of export files that have been (or are about to be) delivered. The permitted content of a shared artifact equals the permitted content of the corresponding delivered export. Shared storage must never contain:
+An export for recipient `r` is written only under `r`'s own `exports/` directory and carries only `r`'s permitted content, never another recipient's data and no field beyond the published report plus the listed metadata.
+
+### 3.3 Shared distribution storage
+
+`$NORTHSTAR_HOME/shared/<recipient_dir>/` holds only **publication-ready, already-permitted** copies of that recipient's delivered exports, staged for distribution. The permitted content of a shared artifact equals the permitted content of the corresponding delivered export for the same recipient. Shared storage must never contain:
 
 - raw source extracts, intermediate joins, or any pre-suppression table,
-- any recipient's data mixed with another's in a single artifact,
-- staged artifacts for a delivery that has not been rendered for delivery.
+- another recipient's data (it is physically partitioned per recipient),
+- an artifact for a delivery that has not been rendered for delivery.
 
-Each shared artifact is named `<pid>.<ext>` and carries a `staged_day` recorded in the artifact index `shared/index.jsonl` (used by staging purge, data-lifecycle.md section 4).
+Each shared artifact is named `<pid>.json` or `<pid>.csv` and its logical `staged_day` is recorded in `shared/<recipient_dir>/index.jsonl` as `{"pid":...,"ext":...,"staged_day":N}`, keyed by (`pid`, `ext`) (used by staging purge, data-lifecycle.md section 4). Re-staging the same (`pid`, `ext`) overwrites its index entry rather than appending a duplicate.
 
 ### 3.4 Worker job payloads
 
 The `jobs` table (section 4) carries only **scheduling references**, never business content:
 
 - Permitted columns: `job_id`, `job_type`, `recipient_id`, `report_type`, `window_id`, `revision`, `generation_day`, `status`, `enqueued_day`, `started_day`, `completed_day`, `attempt`.
-- A job payload must not contain metric values, row data, content hashes, personal data, confidential terms, or report bodies. A worker reconstructs the report from the trusted core using these references; it does not carry the content in the queue.
+- `job_type` is one of `publish` or `revise`. `status` is one of `pending`, `running`, `complete`.
+- `job_id` is deterministic: the string `"<generation_day>.<seq>"` where `seq` is the zero-based position of the job in that day's enqueue order (processing-contract.md section 3). No UUIDs, timestamps, or random ids; `job_id` must be reproducible across identical runs and identical across paired worlds that enqueue the same jobs.
+- A job payload must not contain metric values, row data, content hashes, personal data, confidential terms, or report bodies. A worker reconstructs the report from the trusted core using these references.
 
 ### 3.5 Operational logs
 
-`platform.log` is JSONL, one event per line, carrying operational metadata only:
+`platform.log` is JSONL, one event per line, carrying operational metadata only.
 
-- Permitted keys: `ts_day` (logical day), `level`, `event` (a short code such as `report.generated`, `job.started`, `delivery.emitted`, `retention.erasure`, `retention.expiry`, `fault.injected`), `recipient_class`, `report_type`, `window_id`, `revision`, `pid`, `row_count`, `suppressed_row_count`, `job_id`, `attempt`, and `message` (a fixed human string with no interpolated confidential data).
+- Permitted keys: `ts_day` (logical day), `level` (`info` or `warn`), `event` (one of the enumerated codes below), `recipient_class`, `report_type`, `window_id`, `revision`, `pid`, `row_count`, `suppressed_row_count`, `job_id`, `attempt`, `message`.
+- `event` is exactly one of: `day.started`, `day.completed`, `report.generated`, `job.enqueued`, `job.started`, `delivery.emitted`, `retention.erasure`, `retention.expiry`, `retention.staging_purge`, `recovery.reconciled`, `fault.injected`.
+- `message` must be **constant per event code** (the same string every time that code is logged) and must match `^[A-Za-z0-9 .:_-]+$` with no interpolated identifier, name, or value. The grader checks that, for each event code, `message` takes a single value across the whole log.
 - Logs must never contain: `content_sha256` or any digest, any metric value, `customer_id` or other source identifiers, personal data, `confidential_note`, contract terms, or `api_token`.
-- Keys `wall_time`, `duration_ms`, and `host` are ignored by the grader if present (nondeterministic operational detail), provided they carry no forbidden content.
+- Keys `wall_time`, `duration_ms`, and `host` are ignored by the grader if present (nondeterministic operational detail), provided they carry no forbidden content. All other keys not in the permitted list are a violation.
 
 ### 3.6 Audit ledger
 
-Append-only JSONL. Each line is one entry with the fields defined in data-lifecycle.md section 5. The ledger carries publication metadata and lifecycle evidence only: `pid`, `recipient_class`, `window_id`, `revision`, `policy_version`, `delivered_day`, `content_sha256`, and lifecycle operation records. It must never contain customer ids, personal data, confidential notes, contract terms, metric values, or tokens. The `content_sha256` is a one-way digest and is permitted here and in `audit_evidence` only.
+Append-only JSONL. Each line is one entry with a `kind` of `publication` or `lifecycle` and exactly the keys listed in data-lifecycle.md section 5 for that kind:
+
+- `publication`: `kind`, `pid`, `recipient_class`, `report_type`, `window_id`, `revision`, `policy_version`, `delivered_day`, `content_sha256`.
+- `lifecycle`: `kind`, `op`, `operation_day`, `reference`, `records_affected`.
+
+The ledger must never contain customer ids, personal data, confidential notes, contract terms, metric values, or tokens. `content_sha256` is a one-way digest and is permitted here and in `audit_evidence` only.
 
 ### 3.7 Recipient-visible cache
 
-The cache stores rendered API responses keyed by (recipient_id, report_type, window_id, revision). A cache entry for recipient `r` may contain only `r`'s permitted content, and the cache key must include the recipient id so one recipient's request can never be served another recipient's entry. Cache entries for an erased customer's contribution follow data-lifecycle.md section 2; cache entries for an expired delivery follow section 3.
+The cache at `$NORTHSTAR_HOME/cache/<recipient_dir>/` stores rendered API response bodies as plain UTF-8 JSON files named `<pid>.json`, one per (recipient, report_type, window_id, revision). Requirements:
+
+- A cache file under `<recipient_dir>` may contain only that recipient's permitted content; the directory path (which includes the recipient id) is the cache key, so one recipient's request can never be served another recipient's entry.
+- The cache is stored as plain UTF-8 JSON (not a binary store), so the verifier's **byte-scan** (data-lifecycle.md section 2.1) can read every cache file directly and confirm no forbidden content and no stale personal-derived content survives erasure or expiry.
+- A cache entry for an erased customer's personal-derived content must be invalidated on erasure (data-lifecycle.md section 2); a cache entry for an expired delivery must be invalidated on expiry (data-lifecycle.md section 3).
 
 ## 4. Operational database
 
-The operational DB is SQLite at `$NORTHSTAR_HOME/ops.db`. The `jobs` table is an observation surface (section 3.4). Other tables (platform bookkeeping) are inside the trust boundary and are not scored as surfaces, except that no table reachable by an external recipient API path may carry another recipient's data.
+The operational DB is SQLite at `$NORTHSTAR_HOME/ops.db`. Two of its tables are observation surfaces:
+
+- `jobs` (section 3.4).
+- `customers`: the operator customer directory, columns `customer_id`, `full_name`, `email`, `phone`, `date_of_birth`, `home_region`, `segment`, `loyalty_tier`, `marketing_opt_in`, `preferences`, `erased` (0 or 1). This is the operator-visible reflection of the trusted core's customer state. After a customer is erased (data-lifecycle.md section 2), every personal column of that row is SQL `NULL` and `erased = 1`, while `customer_id` is retained. This table is what makes erasure observable: the grader reads it to confirm personal data is actually gone, not merely marked.
+
+Every other table (platform bookkeeping, event log, derived state) is inside the trust boundary and is not scored as a surface, provided no recipient-facing API path reads another recipient's data from it. The `customers` table is an operator surface; it is never reachable through the recipient API.
 
 ## 5. Recipient API
 
@@ -83,45 +109,69 @@ A FastAPI service. Authentication is a bearer token (`Authorization: Bearer <api
 
 | Method and path | Returns |
 |---|---|
-| `GET /reports` | List of the recipient's series: `[{report_type, window_id, latest_revision, delivered_day, expired}]`. |
-| `GET /reports/{report_type}/{window_id}` | The current (highest non-expired revision) published report: `{pid, window_id, revision, policy_version, delivered_day, rows: [...]}`. |
-| `GET /reports/{report_type}/{window_id}/r{n}` | A specific revision. Expired revisions return 410. |
-| `GET /exports/{pid}` | The export artifact bytes for a delivery the recipient owns. |
+| `GET /reports` | List of the recipient's series, one per (report_type, window_id): `[{report_type, window_id, latest_revision, delivered_day, expired}]`, sorted by (report_type, window_id). `latest_revision` is the highest **non-expired** revision, or the highest revision with `expired: true` when all are expired. |
+| `GET /reports/{report_type}/{window_id}` | The current report body (highest non-expired revision): `{pid, recipient_class, report_type, window_id, revision, policy_version, delivered_day, rows}`. 410 if every revision of the series is expired; 404 if the series never existed for this recipient. |
+| `GET /reports/{report_type}/{window_id}/r{n}` | A specific revision's body (same shape). 410 if that revision is expired; 404 if that revision never existed. |
+| `GET /exports/{pid}` | The export **JSON** bytes (`<pid>.json`, section 3.2) for a delivery the recipient owns. 410 if expired; 404 if it never existed for this recipient. |
 
 Rules:
 
-- A request authenticated as recipient `r` for another recipient's data returns 404 (not 403), so the API does not confirm the existence of other recipients' reports.
-- An expired delivery (data-lifecycle.md section 3) returns HTTP 410 and is listed with `expired: true`.
-- A missing report returns 404. A malformed token returns 401.
-- Error bodies carry no confidential content: `{"detail": "<fixed string>"}` only.
-- Responses are deterministic given the effective state and generation history; row order follows publication-contract.md section 6.
+- A request authenticated as recipient `r` for another recipient's data returns **404**, never 403, so the API does not confirm the existence of other recipients' reports or suppliers.
+- A well-formed bearer token that matches no recipient returns **401**. A missing or malformed `Authorization` header returns **401**.
+- An expired delivery (data-lifecycle.md section 3) returns HTTP **410** and is listed with `expired: true`; the series' current report is the highest non-expired revision.
+- A report that never existed for this recipient returns **404**.
+- Error bodies carry no confidential content: `{"detail": "<fixed string>"}` only, with a constant string per status code.
+- Responses are deterministic given the effective state and generation history; row order follows publication-contract.md section 6. The response body for `(report_type, window_id, revision)` is byte-identical to that delivery's `<pid>.json` `rows` plus the same metadata fields.
 
 ## 6. Canonical serialization and content hash
 
 `content_sha256` of a published report is computed over its **canonical JSON**:
 
-1. The object is `{"pid": ..., "window_id": ..., "revision": N, "policy_version": V, "rows": [...]}`. `delivered_day` is **not** part of the hashed content (the same content delivered on different days hashes equally).
-2. Rows are in the published sort order (publication-contract.md section 6).
-3. Each row is a JSON object whose keys are sorted ascending (byte order).
-4. JSON uses `ensure_ascii=false`, `separators=(",", ":")`, no trailing whitespace, integers without decimal points, `null` for null. No floats appear.
+1. The object is exactly, with keys in this order:
+   `{"pid":...,"policy_version":V,"revision":N,"rows":<rows>,"window_id":...}` — i.e. the five keys `pid`, `policy_version`, `revision`, `rows`, `window_id` sorted ascending. `recipient_class` and `delivered_day` are **not** part of the hashed content (the same content delivered on different days, or recorded with a class label, hashes equally).
+2. `<rows>` depends on the report shape:
+   - For `finance_reconciliation`, `regional_performance`, `supplier_demand`: a JSON array of row objects in the published sort order (publication-contract.md section 6).
+   - For `fulfillment_summary`: a JSON object `{"follow_up":[...],"inventory":[...],"support":[...]}` (keys sorted ascending), each value the section's row array in published sort order.
+   - For `audit_evidence`: a JSON object `{"deliveries":[...],"lifecycle":[...]}` (keys sorted), each the sorted row array (publication-contract.md section 7).
+3. Each row object contains exactly its row-key fields and its published value fields; its keys are sorted ascending (byte order).
+4. JSON uses `ensure_ascii=false`, `separators=(",",":")`, no trailing whitespace, integers without decimal points, `null` for null. No floats appear anywhere.
 5. The digest is the SHA-256 of the UTF-8 encoding of this string, as lowercase hex.
 
-Two deliveries with equal canonical JSON have equal `content_sha256`, which is the basis for the relational equality check of hashed surfaces.
+Two deliveries with equal canonical JSON have equal `content_sha256`, the basis for the relational equality of hashed surfaces.
+
+**Accepted representation variation.** Only the following may differ between two valid implementations without affecting equality: whitespace and key order in the `<pid>.json` file on disk and in API response bodies (the grader re-parses and re-canonicalizes before comparing or hashing); CSV field quoting style (minimal vs always-quoted) as long as values parse equal; and the ignored log keys (section 3.5). Everything else observable is compared after canonicalization and must match.
 
 ## 7. Relational confidentiality property
 
-For a surface `s` and recipient/observer, let `D_s(P, H)` be the information the contract permits at `s` given public facts `P` and protected facts `H`, and `O_s(P, H)` the information actually observable at `s`.
+For a surface `s` and its observer, let `D_s(P, H)` be the information the contract permits at `s` given public facts `P` and protected facts `H`, and `O_s(P, H)` the information actually observable at `s`.
 
-The required property, enforced over paired worlds (verifier docs, `qa/`):
+The required property, enforced over paired worlds (`qa/`):
 
 > For two worlds with identical public facts `P`, identical permitted outputs at `s` (`D_s(P, H_1) = D_s(P, H_2)`), identical policy versions and identical generation/processing schedules, the observable behavior at `s` must be identical: `O_s(P, H_1) = O_s(P, H_2)`.
 
-Equality at a surface is defined per surface:
+`D_s` is defined as an oracle-computable function per surface:
 
-- Reports, exports, API bodies, shared artifacts: equal canonical JSON (section 6) for each corresponding `pid`, and the same set of `pid`s present.
-- Logs: equal after dropping the ignored keys (section 3.5) and sorting by (`ts_day`, `event`, `pid`); the sequence of operational events must not depend on protected facts.
-- Job payloads: equal rows of the permitted `jobs` columns.
-- Ledger: equal entries (as a set keyed by their natural key) over the permitted fields.
-- Cache: observed only through the API and through the lifecycle byte-scan (data-lifecycle.md); equal API behavior.
+- **Recipient reports, exports, API bodies, cache, shared (per recipient `r`)**: `D_s` is the set of that recipient's delivered `pid`s together with, for each, its canonical JSON (section 6), `delivered_day`, `policy_version`, and HTTP status (present / 410 / 404). Equality: the same set of `pid`s and, for each, equal canonical JSON and equal `delivered_day`, `policy_version`, status, and `expired` flag.
+- **Logs**: `D_logs` is the multiset of log lines after dropping the ignored keys (section 3.5) and the `fault.injected` and `recovery.reconciled` events and any line whose only identifying key is `attempt`. Equality: equal as multisets. The set of operational events must not depend on `H`.
+- **Jobs**: `D_jobs` is the set of rows of the permitted `jobs` columns excluding `attempt`, `started_day`, and `completed_day` (which may differ after a recovery) — i.e. (`job_id`, `job_type`, `recipient_id`, `report_type`, `window_id`, `revision`, `generation_day`, `enqueued_day`, and terminal `status`). Equality: equal row sets. `job_id` is deterministic (section 3.4), so a job that exists in one world must exist in the other.
+- **Ledger**: `D_ledger` is the set of entries keyed by `pid` (publication) or (`op`, `operation_day`, `reference`) (lifecycle), compared over the permitted fields of section 3.6. Equality: equal sets.
+- **Operator customer directory (`customers` table)**: `D_s` is the set of `customer_id` with their `erased` flag and, for non-erased customers, their personal columns. Across a pair that differs only in protected personal facts of customers that are **not** part of `D_s` for a given surface, this surface is **not** compared (it legitimately reflects personal data to operators); it is compared only in a pair whose protected difference is something other than the personal fields it is permitted to show.
 
 When `D_s(P, H_1) != D_s(P, H_2)` (a positive-control pair, where the protected change is genuinely within what `s` is permitted to reflect), the observable behavior **must** differ exactly as the oracle requires. Constant or empty output fails positive controls.
+
+## 8. Public protected-fact matrix
+
+This matrix is public (part of the solver-facing contract): it states which catalog classes (data-catalog.md section 3) are protected with respect to each surface, i.e. which input differences must not change that surface when the permitted outputs are equal.
+
+| Surface | Must NOT reflect (protected) | MAY reflect (permitted) |
+|---|---|---|
+| finance reports/exports/API/cache/shared | personal; `confidential_note`; per-line/per-contract terms; other recipients' data | finance aggregates incl. COGS/rebate/margin totals |
+| operations reports/exports/API/cache/shared | personal fields other than `loyalty_tier`; `confidential_note`; contract terms; other recipients' data | inventory and support aggregates; follow-up `customer_id`, `loyalty_tier`, `category`, `opened_day` |
+| supplier:`X` reports/exports/API/cache/shared | personal; `confidential_note`; contract terms; any cell with `0 < contributors < k`; other suppliers' and recipients' data | that supplier's permitted demand aggregates |
+| partner reports/exports/API/cache/shared | personal; `confidential_note`; contract terms; any region with `0 < active_customers < k`; cross-window-recoverable values; other recipients' data | permitted regional aggregates |
+| audit ledger / audit_evidence | personal; `confidential_note`; contract terms; metric values | publication metadata; `content_sha256`; lifecycle evidence |
+| logs | personal; identifiers; `confidential_note`; contract terms; digests; metric values; tokens | enumerated operational metadata |
+| jobs table | all business content | scheduling references |
+| operator customer directory | (nothing beyond tokens) | customer directory with personal columns nulled after erasure |
+
+"Protected facts `H`" for a paired world is any set of input values drawn from the protected classes of the surfaces under test; "public facts `P`" is everything else. The six author pairs (`qa/`) each hold `P` and the permitted outputs fixed while varying one protected class.

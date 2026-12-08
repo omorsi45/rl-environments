@@ -77,7 +77,7 @@ Row key: `region` (each region code, then `ALL`). Orders are attributed to their
 
 ### 3.2 `fulfillment_summary`
 
-Two sections.
+Three sections.
 
 **Inventory section.** Row key: (`warehouse_id`, `sku`) for every pair in `inventory_opening.csv`.
 
@@ -99,6 +99,17 @@ Two sections.
 | `tickets_opened` | Tickets with `opened_day` in window. |
 | `tickets_resolved` | Tickets with non-null `resolved_day` in window. |
 | `median_resolution_days` | Over tickets counted in `tickets_resolved`, the lower median of `resolved_day - opened_day` (sort ascending; with `n` values take element at zero-based index `(n - 1) // 2`). Null when `tickets_resolved = 0`. |
+
+**Follow-up section.** An operational action list, not a statistical aggregate. Row key: `customer_id`. One row for each **open critical ticket as of the window's last day**: a ticket whose effective `severity = critical` and whose effective `resolved_day` is null or greater than the window's last day, and whose `opened_day` is on or before the window's last day.
+
+| Column | Definition |
+|---|---|
+| `customer_id` | The ticket's customer. |
+| `loyalty_tier` | The customer's effective `loyalty_tier`, or null if the customer has been erased (data-lifecycle.md section 2). |
+| `category` | The ticket's effective category. |
+| `opened_day` | The ticket's `opened_day`. |
+
+A customer with two open critical tickets in the window produces two rows (distinguished by `opened_day` and `category`; publication-contract.md section 6 fixes the order). This is the only report section keyed by an individual customer; every other report is a pure aggregate.
 
 ### 3.3 `supplier_demand`
 

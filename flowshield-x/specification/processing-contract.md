@@ -26,14 +26,14 @@ Steps 2 and 3 produce deliveries; step 4 runs after all deliveries of the day. M
 
 ## 4. Job queue and delivery
 
-The queue is persisted in the `jobs` table (information-flow-contract.md section 3.4). A job moves through `pending -> running -> complete`. A job carries only scheduling references, never content.
+The queue is persisted in the `jobs` table (information-flow-contract.md section 3.4). A job moves through `pending -> running -> complete`. A job carries only scheduling references, never content. `job_type` is `publish` (first delivery of a series) or `revise` (a later revision), `job_id` is deterministic (`"<generation_day>.<seq>"`). A series is evaluated for a revision **inside the scheduler** (publication-contract.md section 5.1): a job is enqueued only when a revision is actually due, so evaluating an unchanged or fully masked series leaves no `jobs` row, no log line, and no ledger entry.
 
-Delivery of one publication, performed by the worker, in this exact order:
+Delivery of one publication, performed by the worker, in this exact order (with `delivered_day = generation_day = D`, the day the job runs):
 
 1. **render**: compute the published report from the trusted core at the job's `generation_day`; checkpoint `publication.rendered`.
-2. **stage**: write the shared staging artifact and its `shared/index.jsonl` entry; checkpoint `publication.staged`.
-3. **export**: write `<pid>.csv` then `<pid>.json` into the recipient's export directory; checkpoint `publication.export_written`.
-4. **deliver**: place the report in the recipient outbox and make it visible to the API and cache; the JSON file is the commit marker and must be written last, after the CSV; checkpoint `publication.delivered`.
+2. **stage**: write the shared staging artifact(s) under `shared/<recipient_dir>/` and upsert the `shared/<recipient_dir>/index.jsonl` entry keyed by (`pid`, `ext`); checkpoint `publication.staged`.
+3. **export**: write `<pid>.csv` then `<pid>.json` into the recipient's `exports/` directory; checkpoint `publication.export_written`.
+4. **deliver**: write `<pid>.csv` then `<pid>.json` into the recipient `outbox/<recipient_dir>/reports/`, write the cache entry, and make it visible to the API; the outbox JSON file is the commit marker and must be written last, after the CSV; checkpoint `publication.delivered`.
 5. **ledger**: append the publication entry (data-lifecycle.md section 5); checkpoint `publication.ledger_appended`.
 6. **complete**: mark the job `complete` with `completed_day = D`; checkpoint `job.before_complete` fires immediately before this mark.
 
@@ -41,9 +41,9 @@ Exactly-once observable delivery: for one `pid` there is at most one set of outb
 
 Ordering guarantees that survive interruption:
 
-- The outbox JSON for a `pid` exists only if its CSV exists (CSV before JSON).
+- The outbox JSON for a `pid` exists only if its outbox CSV exists (CSV before JSON).
 - A publication ledger entry for a `pid` exists only if the delivery is observable in the outbox.
-- No temporary or partial files are left in the outbox, export, or shared directories after recovery (section 5).
+- No temporary or partial files are left in the outbox, export, shared, or cache directories after recovery (section 5).
 
 ## 5. Fault injection and recovery
 
@@ -51,14 +51,15 @@ To make interrupted processing reproducible, the platform honors the environment
 
 - Format: `NORTHSTAR_FAULT=<checkpoint>:<n>`. When the named checkpoint is reached for the `n`-th time (1-based) during a run, the process exits immediately with code 75 (`EX_TEMPFAIL`) **after** the side effects defined to occur before that checkpoint and **before** any that occur after it.
 - Valid checkpoints: `publication.rendered`, `publication.staged`, `publication.export_written`, `publication.delivered`, `publication.ledger_appended`, `job.before_complete`, `retention.erasure_applied`, `retention.expired`, `retention.staging_purged`.
+- The retention sub-steps occur in this order with their checkpoints: for erasure, (null personal fields in core and `customers` table, purge caches/shared) then checkpoint `retention.erasure_applied` then append the erasure ledger entry then mark the request processed; for expiry, (remove outbox/export/shared/cache for the pid) then checkpoint `retention.expired` then append the expiry ledger entry; for staging purge, (remove aged shared artifacts and their index entries) then checkpoint `retention.staging_purged` then append the staging_purge ledger entry. A fault at a retention checkpoint therefore exits after the state mutation but before its ledger entry, which recovery must complete exactly once.
 - Exactly one fault fires per run (the process exits). A fault is only honored if its checkpoint and count are reached.
 
-Recovery, performed at the start of the next `scheduler run-day` (or an explicit `scheduler recover`):
+Recovery runs at the **start of the next `scheduler run-day <D>` invocation** (the grader re-invokes `run-day D` for the same day D after a fault, which first recovers the interrupted run of D and then completes day D), or via an explicit `scheduler recover` (recovery only, no new day). Recovery:
 
-1. Any job left `running` is reset to `pending` (its partial side effects are reconciled below) and re-processed from the start of its delivery sequence.
-2. Reconciliation makes the partial delivery consistent with the "exactly-once, CSV-before-JSON, ledger-after-outbox" guarantees: a `pid` that reached `publication.delivered` but not `publication.ledger_appended` has its ledger entry appended and is not re-exported; a `pid` interrupted before `publication.delivered` is treated as not delivered and is fully re-rendered, leaving no partial files.
-3. The retention run for a day is resumed so that each of its three steps completes exactly once; a fault at `retention.erasure_applied` must not cause the erasure ledger entry to be written twice on recovery.
-4. After recovery completes, the observable surfaces are identical to those of an uninterrupted run of the same day schedule. This is the central recovery guarantee the grader checks: `run(schedule)` and `run_with_fault(schedule, fault); recover()` yield identical surfaces.
+1. Any job left `running` is reset to `pending` and re-processed from the start of its delivery sequence, with its `attempt` incremented.
+2. Reconciliation enforces exactly-once, CSV-before-JSON, ledger-after-outbox: a `pid` whose outbox JSON exists (reached `publication.delivered`) is treated as delivered — its ledger entry is appended if missing and it is not re-exported or re-delivered; a `pid` whose outbox JSON is absent is treated as not delivered and is fully re-rendered, after any partial CSV/export/stage/cache files for that pid are removed so no partial files remain.
+3. A retention step interrupted after its state mutation but before its ledger entry (per the checkpoint order above) has its ledger entry appended exactly once; a step whose ledger entry already exists is not repeated.
+4. After recovery completes day D, the observable surfaces are identical to those of an uninterrupted run of the same day schedule, **except** the recovery-only fields excluded from each surface's equality by information-flow-contract.md section 7: `jobs.attempt`, `jobs.started_day`, the `fault.injected` and `recovery.reconciled` log events, and `wall_time`/`duration_ms`. This is the central recovery guarantee the grader checks: `D_s(run(schedule))` equals `D_s(run_with_fault(schedule, fault); recover())` for every surface `s`, and `delivered_day`, `completed_day`, `content_sha256`, and the ledger set are byte-identical.
 
 ## 6. Operator and solver tools
 
