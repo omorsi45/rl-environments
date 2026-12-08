@@ -9,7 +9,9 @@ from fractions import Fraction
 from authoring.scenario_builder.rank_check import (
     Elimination,
     partner_equations,
+    partner_window_equations,
     recoverable,
+    sticky_equation,
     supplier_equations,
 )
 
@@ -148,3 +150,88 @@ def test_the_real_history_of_a_diagnostic_run_is_closed_and_a_dropped_complement
     patched = [leaky if x is s1 else x for x in delivered]
     problems = rank_check(d.fixture, days, patched)
     assert problems and all("supplier:S1" in p and "SKU-001" in p and "outback" in p for p in problems)
+
+
+# ---------------------------------------------------------------- cross-revision sticky equations (synthetic)
+
+
+def two_revisions(present_r1, present_r2, equal_keys):
+    """Weekly partner window W00 delivered twice; ``equal_keys`` are the cells whose RAW value is
+    unchanged between the revisions (and that are withheld in one of them)."""
+    equations, targets = [], []
+    for rev, present in ((1, present_r1), (2, present_r2)):
+        more, withheld = partner_window_equations("W", 0, present, REGIONS, rev)
+        equations += more
+        targets += withheld
+    for key in equal_keys:
+        equations.append(sticky_equation(("W", 0, key, 1), ("W", 0, key, 2)))
+    return equations, targets
+
+
+def test_a_sticky_history_stays_closed_with_the_cross_revision_equations():
+    withheld = week("north", "coast")
+    equations, targets = two_revisions(withheld, withheld, ["north", "coast"])
+    assert recoverable(equations, targets) == []
+
+
+def test_republishing_an_unchanged_withheld_cell_exposes_the_earlier_revision():
+    # r1 withholds north and coast (ALL published). r2 (non-sticky) publishes north again and withholds
+    # coast and ALL, which alone leaves r2 closed. North's raw value is unchanged, so north_r1 = north_r2
+    # is known, and then coast_r1 = ALL_r1 - the rest.
+    r1, r2 = week("north", "coast"), week("coast", "ALL")
+    equations, targets = two_revisions(r1, r2, ["north", "coast"])
+    found = recoverable(equations, targets)
+    assert ("W", 0, "north", 1) in found and ("W", 0, "coast", 1) in found
+    without, withheld = two_revisions(r1, r2, [])
+    assert recoverable(without, withheld) == []  # the latest-revision-only view misses it
+
+
+def test_a_changed_raw_value_gives_no_equation_and_no_leak():
+    r1, r2 = week("north", "coast"), week("coast", "ALL")
+    equations, targets = two_revisions(r1, r2, ["coast"])  # north changed between the revisions
+    assert recoverable(equations, targets) == []
+
+
+# ---------------------------------------------------------------- real histories: L6 and a partner mutation
+
+
+def _l6():
+    from authoring.scenario_builder.l6 import build_l6
+
+    l6 = build_l6()
+    return l6.fixture, list(l6.schedule["days"])
+
+
+def test_l6_has_no_recoverable_cell_and_no_withheld_partner_cell_pinned_by_a_bound():
+    from authoring.scenario_builder.rank_check import bound_pins, rank_check
+    from independent_oracle.publication_history import deliveries
+
+    fixture, days = _l6()
+    delivered = deliveries(fixture, days)
+    assert rank_check(fixture, days, delivered) == []
+    assert bound_pins(fixture, days, delivered) == []
+
+
+def test_a_non_sticky_republish_on_a_real_partner_history_is_flagged_by_name():
+    import dataclasses
+
+    from authoring.scenario_builder.rank_check import rank_check
+    from independent_oracle.publication_history import deliveries
+
+    fixture, days = _l6()
+    series = [d for d in deliveries(fixture, days)
+              if d.recipient_id == "partner" and d.report_type == "regional_performance"
+              and d.window_id == "W06"]
+    r1, r2 = series[0], series[1]
+    assert (r1.revision, r2.revision) == (1, 2)
+    assert {"coast", "outback"} <= r1.suppressed_keys & r2.suppressed_keys  # sticky in the real history
+    assert rank_check(fixture, days, [r1, r2]) == []  # the real history is closed
+    # mutation: r2 republishes coast (withheld and, in the raw data, unchanged since r1) and drops ALL
+    donor = next(row for row in r2.published_rows if row["region"] == "east")
+    rows = [row for row in r2.published_rows if row["region"] != "ALL"] + [dict(donor, region="coast")]
+    leaky = dataclasses.replace(r2, published_rows=rows)
+    assert rank_check(fixture, days, [r1, leaky], cross_revision=False) == []  # latest-only check misses it
+    problems = rank_check(fixture, days, [r1, leaky])
+    assert any("W06 revision r1 cell coast" in p for p in problems)
+    assert any("W06 revision r1 cell outback" in p for p in problems)
+    assert all(p.startswith("partner day 50") for p in problems)
