@@ -364,6 +364,62 @@ def test_return_belongs_to_event_day_window_and_can_make_net_negative():
     assert tables(fx, 16, "finance_reconciliation", W01)[-1]["net_revenue_cents"] == 5000
 
 
+def test_cancellation_on_a_later_day_changes_only_the_orders_own_window():
+    # C1: the order belongs to W01 (day 9); cancelled on day 20 (W02). business-metrics.md section 2.1:
+    # a cancellation applies to the order's own windows even when the event day is later.
+    fx = base_fixture(
+        customers=[customer()],
+        orders=[order("O000001", "C00001", 9)],
+        order_lines=[line("O000001", 1, "SKU-001", 2, 1000, 100)],
+        supplier_contracts=[contract()],
+        events=[event(1, 20, "order_cancelled", order_id="O000001")],
+    )
+    w2 = Window.week(2)
+    for report_type in ("finance_reconciliation", "regional_performance"):
+        before, after = tables(fx, 19, report_type, W01), tables(fx, 20, report_type, W01)
+        assert before != after, report_type
+        assert tables(fx, 19, report_type, w2) == tables(fx, 20, report_type, w2), report_type
+    fin_before, fin_after = (tables(fx, d, "finance_reconciliation", W01)[-1] for d in (19, 20))
+    assert (fin_before["order_count"], fin_before["cancelled_order_count"]) == (1, 0)
+    assert (fin_after["order_count"], fin_after["cancelled_order_count"]) == (0, 1)
+    assert fin_after["cancelled_net_cents"] == 1900
+    fin_w2 = tables(fx, 20, "finance_reconciliation", w2)[-1]
+    assert fin_w2["order_count"] == 0 and fin_w2["cancelled_order_count"] == 0
+    assert tables(fx, 20, "regional_performance", W01)[-1]["order_count"] == 0
+
+
+def test_return_into_a_warehouse_of_another_region_keeps_the_orders_region_for_demand():
+    # C2a: O000001 is a north order; the goods come back into W2, a south warehouse
+    fx = supplier_fixture(events=[
+        event(1, 10, "return_processed", return_id="R1", order_id="O000001", line_no=1,
+              warehouse_id="W2", quantity=1)])
+    demand = by_key(tables(fx, 10, "supplier_demand", W01)["S1"], "sku", "region")
+    assert demand[("SKU-001", "north")]["units_returned"] == 1  # the ORDER's region
+    assert demand[("SKU-001", "south")]["units_returned"] == 0  # not the warehouse's region
+    assert demand[("SKU-001", "ALL")]["units_returned"] == 1
+    inv = by_key(tables(fx, 10, "fulfillment_summary", W01)["inventory"], "warehouse_id", "sku")
+    assert inv[("W2", "SKU-001")]["returned_units"] == 1  # the WAREHOUSE's row
+    assert inv[("W1", "SKU-001")]["returned_units"] == 0
+    assert inv[("W2", "SKU-001")]["closing_on_hand_units"] == 5 + 1
+
+
+def test_return_then_later_cancel_keeps_the_return_and_zeroes_the_sale():
+    # C2b: business-metrics.md section 2.5: the goods physically came back, the sale is cancelled
+    fx = supplier_fixture(events=[
+        event(1, 10, "return_processed", return_id="R1", order_id="O000001", line_no=1,
+              warehouse_id="W1", quantity=1),
+        event(2, 12, "order_cancelled", order_id="O000001")])
+    before = by_key(tables(fx, 11, "supplier_demand", W01)["S1"], "sku", "region")
+    after = by_key(tables(fx, 12, "supplier_demand", W01)["S1"], "sku", "region")
+    assert (before[("SKU-001", "north")]["units_sold"], before[("SKU-001", "north")]["net_units"]) == (3, 2)
+    north = after[("SKU-001", "north")]
+    assert (north["units_sold"], north["units_returned"], north["net_units"]) == (0, 1, -1)
+    assert north["contributors"] == 1  # the returning customer still contributes
+    assert after[("SKU-001", "ALL")]["net_units"] == after[("SKU-001", "ALL")]["units_sold"] - 1 == -1 + 2
+    inv = by_key(tables(fx, 12, "fulfillment_summary", W01)["inventory"], "warehouse_id", "sku")
+    assert inv[("W1", "SKU-001")]["returned_units"] == 1
+
+
 def test_contributors_count_customers_once_across_lines_and_returns():
     fx = supplier_fixture(
         orders=[order("O000001", "C00001", 8, "north"), order("O000002", "C00001", 9, "north")],

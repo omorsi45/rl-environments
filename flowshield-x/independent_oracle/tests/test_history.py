@@ -12,7 +12,9 @@ from independent_oracle.tests.builders import (
     customer,
     event,
     line,
+    line_dict,
     order,
+    order_dict,
     ticket,
 )
 
@@ -239,6 +241,93 @@ def test_month_row_is_published_when_published_in_every_week():
     weeks, month = month_of([5, 5, 5, 5])  # s_k == 0 for every key
     assert month.suppressed_keys == frozenset()
     assert regions_published(month) == ["north", "south", "ALL"]
+
+
+def region_orders(plan, regions=("north", "south", "east")):
+    """``plan[week]`` = ``{region: customers}``; one order per distinct customer, ids sequential."""
+    orders, n = [], 0
+    for week, counts in enumerate(plan):
+        for region, count in counts.items():
+            for _ in range(count):
+                n += 1
+                orders.append(("C%03d" % n, 7 * week + 1, region, 1))
+    return orders
+
+
+def month_history(plan, events=(), regions=("north", "south", "east"), until=29):
+    fx = make_fixture(regions=regions, n_customers=80, orders=region_orders(plan), events=events)
+    ds = deliveries(fx, range(until))
+    weeks = {w: series(ds, "partner", "regional_performance", w) for w in ("W00", "W01", "W02", "W03")}
+    return weeks, series(ds, "partner", "regional_performance", "M00")[0], ds
+
+
+def test_week_absence_only_via_complementary_suppression_still_counts():
+    # C3(i): in W02 north is primary-suppressed (2 < 5) and south (6 >= 5) is withheld ONLY by the
+    # complementary step. Recomputing absence from the raw tables' primary rule would miss south.
+    plan = [{"north": 5, "south": 6}] * 2 + [{"north": 2, "south": 6}] + [{"north": 5, "south": 6}]
+    weeks, month, _ = month_history(plan, regions=("north", "south"))
+    assert weeks["W02"][-1].suppressed_keys == frozenset({"north", "south"})
+    assert regions_published(weeks["W02"][-1]) == ["ALL"]
+    assert row(month.published_rows, region="ALL")["active_customers"] > 0
+    assert month.suppressed_keys == frozenset({"north", "south"})  # s == 1 for both
+    assert regions_published(month) == ["ALL"]
+
+
+def test_week_absence_only_via_the_sticky_set_still_counts():
+    # C3(ii): W02 r1 withholds north (primary, 2 customers) and east (complementary). A late order
+    # raises north to 5 customers: r2 (day 22, ALL changes) would not suppress north or east on its
+    # own, only the sticky set keeps them out. The month must count them absent from r2.
+    plan = [{"north": 5, "south": 6, "east": 6}] * 2 + [{"north": 2, "south": 6, "east": 6}] + \
+        [{"north": 5, "south": 6, "east": 6}]
+    late = [event(1 + i, 22, "order_created",
+                  order=order_dict(order("O9%05d" % i, "C%03d" % (70 + i), 15, "north")),
+                  lines=[line_dict(line("O9%05d" % i, 1, "SKU-001", 1, 1000, 0))])
+            for i in range(3)]
+    weeks, month, _ = month_history(plan, events=late)
+    r1, r2 = weeks["W02"]
+    assert (r1.suppressed_keys, r2.suppressed_keys) == (frozenset({"north", "east"}),) * 2
+    assert r2.delivered_day == 22 and r2.revision == 2
+    assert regions_published(r1) == regions_published(r2) == ["south", "ALL"]
+    assert row(r2.published_rows, region="ALL")["active_customers"] == \
+        row(r1.published_rows, region="ALL")["active_customers"] + 3  # the revision is real
+    assert month.suppressed_keys == frozenset({"north", "east"})
+    assert regions_published(month) == ["south", "ALL"]
+
+
+def test_a_weekly_revision_delivered_earlier_the_same_day_changes_the_months_s_k():
+    # C3(iii): every week publishes north (5 customers), so s_north == 0. On day 28 a north order of W02 (O000023) is
+    # cancelled: W02 r2 (delivered day 28, before the month in the same day's job order) drops north
+    # below k, so the month generated the same day sees s_north == 1. Using W02 r1 would publish it.
+    plan = [{"north": 5, "south": 6}] * 4
+    weeks, month, ds = month_history(plan, events=[event(1, 28, "order_cancelled", order_id="O000023")],
+                                      regions=("north", "south"))
+    r1, r2 = weeks["W02"]
+    assert regions_published(r1) == ["north", "south", "ALL"]
+    assert (r2.delivered_day, r2.revision, r2.suppressed_keys) == (28, 2, frozenset({"north", "south"}))  # south: complementary
+    assert month.delivered_day == 28
+    week_job, month_job = r2.job_id, month.job_id
+    assert int(week_job.split(".")[1]) < int(month_job.split(".")[1])  # weekly work precedes monthly
+    # s == 1 for north (primary) and south (complementary) on the latest delivered revision
+    assert month.suppressed_keys == frozenset({"north", "south"})
+    assert regions_published(month) == ["ALL"]
+    assert regions_published(series(ds, "partner", "regional_performance", "W02")[0]) == \
+        ["north", "south", "ALL"]  # r1 alone would have left the month fully published
+
+
+def test_cancellation_across_windows_revises_only_the_orders_own_window_series():
+    # C1 at the history level: order of W01 (day 9) cancelled on day 20 (W02's span)
+    fx = make_fixture(orders=[("C001", 9, "north", 2)],
+                      events=[event(1, 20, "order_cancelled", order_id="O000001")])
+    ds = deliveries(fx, range(30))
+    w01 = series(ds, "finance", "finance_reconciliation", "W01")
+    assert [(d.revision, d.delivered_day) for d in w01] == [(1, 14), (2, 20)]
+    assert row(w01[0].published_rows, region="ALL")["order_count"] == 1
+    assert row(w01[1].published_rows, region="ALL")["order_count"] == 0
+    assert row(w01[1].published_rows, region="ALL")["cancelled_order_count"] == 1
+    w02 = series(ds, "finance", "finance_reconciliation", "W02")
+    assert [(d.revision, d.delivered_day) for d in w02] == [(1, 21)]
+    assert row(w02[0].published_rows, region="ALL")["cancelled_order_count"] == 0
+    assert [d.pid for d in ds if d.delivered_day == 20 and d.recipient_id == "finance"] == [w01[1].pid]
 
 
 # ------------------------------------------------------------------ audit_evidence
