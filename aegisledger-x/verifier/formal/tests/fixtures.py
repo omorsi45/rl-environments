@@ -374,20 +374,47 @@ import Aegis.Spec
 
 open Lean Elab Command
 
+/-- The required statement, elaborated from source (not hand-built `Expr`s). -/
+def Aegis.Proofs.defectStmt : Prop := ∀ E : Aegis.Spec.Engine, ¬ Aegis.Spec.AllObligations E
+
 /-! A defect witness of the right type whose proof the kernel would reject (added with the kernel
 check switched off), so only the type and axiom checks of the witness can be told apart from a
-real proof. -/
+real proof. The type is the value of `defectStmt`, an elaborated statement. -/
 set_option debug.skipKernelTC true in
-run_cmd liftCoreM <| Lean.addDecl (.thmDecl {
-  name := `Aegis.Proofs.defect_witness
-  levelParams := []
-  type := mkForall `E .default (mkConst ``Aegis.Spec.Engine)
-    (mkApp (mkConst ``Not) (mkApp (mkConst ``Aegis.Spec.AllObligations) (mkBVar 0)))
-  value := mkConst ``True.intro })
+run_cmd liftCoreM <| do
+  let stmt := (← getConstInfo ``Aegis.Proofs.defectStmt).value!
+  Lean.addDecl (.thmDecl {
+    name := `Aegis.Proofs.defect_witness
+    levelParams := []
+    type := stmt
+    value := mkConst ``True.intro })
 '''
 
 
 def build_with_forged_defect_witness(engine_a_build: Path) -> Path:
-    """Engine A plus a defect witness of the right type with a proof only a disabled kernel
-    accepts."""
+    """Engine A plus a defect witness of the right type (taken from an elaborated statement) with a
+    proof only a disabled kernel accepts."""
     return _build_with_defect_file(engine_a_build, "defect-forged", FORGED_DEFECT)
+
+
+def build_without_obligation(engine_a_build: Path, oid: str) -> Path:
+    """Engine A with the block of obligation `oid` deleted from `Aegis/Proofs/Obligations.lean`."""
+    def edit(project: Path) -> None:
+        path = project / OBLIGATIONS_FILE
+        text = path.read_text()
+        block = _obligation_block(text, oid)
+        path.write_text(text[:block.start()] + text[block.end():])
+    return derived_build(engine_a_build, f"without-{oid}", edit)
+
+
+def build_with_mdata_statements(engine_a_build: Path) -> Path:
+    """Engine A whose `o01` is stated as `no_index (FreshBoot engine)` (metadata on the whole
+    statement) and `o02` as `Progress (no_index engine)` (metadata nested in an argument). Both are
+    elaborated to a type that holds `mdata` nodes; the proofs are unchanged."""
+    def edit(project: Path) -> None:
+        _rewrite_obligation(project, "o01", lambda name, typ, proof:
+                            f"theorem {name} : no_index ({typ}) :=\n  {proof}\n")
+        _rewrite_obligation(project, "o02", lambda name, typ, proof:
+                            f"theorem {name} : {typ.replace('Aegis.Impl.engine', '(no_index Aegis.Impl.engine)')} :=\n"
+                            f"  {proof}\n")
+    return derived_build(engine_a_build, "mdata-statements", edit)

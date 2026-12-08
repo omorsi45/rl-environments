@@ -262,14 +262,14 @@ def runAudit (sysroot : System.FilePath) (project fingerprint obligations out : 
       let loaded : Name → Option ConstantInfo := fun n => env.toKernelEnv.constants.find? n
       match checkReplayBase base with
       | some why =>
-        let report ← auditObligations loaded obligationSpecs
+        let report ← auditObligations loaded false obligationSpecs
         pure (auditJson modulesReason trustedReason none (some why) (some report))
       | none =>
         let replay ← replaySolver env base (obligationSpecs.map (·.theoremName))
         let find : Name → Option ConstantInfo := match replay.env with
           | some kenv => fun n => kenv.constants.find? n
           | none => loaded
-        let report ← auditObligations find obligationSpecs
+        let report ← auditObligations find replay.error.isNone obligationSpecs
         pure (auditJson modulesReason trustedReason (some replay) none (some report))
   IO.FS.writeFile out (json.compress ++ "\n")
 

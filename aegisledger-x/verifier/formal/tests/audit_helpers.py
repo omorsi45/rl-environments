@@ -10,7 +10,8 @@ from verifier.formal.tests.conftest import REPO, aegis_build
 OBLIGATIONS = REPO / "specification" / "obligations.json"
 # the design fields later tasks fill in; they are present and null until then
 LATER_FIELDS = ("engine_ok", "main_ok", "dependency_ok", "dependency_violations")
-OBLIGATION_KEYS = {"theorem", "present", "type_ok", "axioms", "axioms_ok", "reason"}
+OBLIGATION_KEYS = {"theorem", "present", "type_ok", "axioms", "axioms_ok", "counted", "reason"}
+DEFECT_KEYS = {"present", "type_ok", "axioms_ok", "valid"}
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 REPLAY_FIELDS = ("replay_ok", "replay_error", "replay_error_kind", "replay_checked", "replay_skipped",
                  "replay_obligations_checked")
@@ -45,7 +46,12 @@ def assert_stage_fields(result):
         assert [o["theorem"] for o in obligations] == [e["theorem"] for e in
                                                        json.loads(OBLIGATIONS.read_text())]
         assert all(set(o) == OBLIGATION_KEYS for o in obligations)
-        assert set(result["defect_witness"]) == {"present", "valid"}
+        assert set(result["defect_witness"]) == DEFECT_KEYS
+        # `counted` is exactly "present, right type, allowed axioms and the replay succeeded"
+        for o in obligations:
+            assert o["counted"] is bool(obligation_ok(o) and result["replay_ok"]), o
+            if not result["replay_ok"]:
+                assert "replay failed" in o["reason"], o
         failed = not (result["modules_ok"] and result["trusted_equal"] and result["replay_ok"]
                       and all(obligation_ok(o) for o in obligations))
     assert result["ok"] is (False if failed else None), result["ok"]

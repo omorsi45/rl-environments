@@ -34,11 +34,13 @@ def test_engine_a_has_all_17_obligations(audit_bin, engine_a_build, trusted_fing
     for o in result["obligations"]:
         assert o["present"] is True and o["type_ok"] is True, o
         assert o["axioms_ok"] is True and o["reason"] is None, o
+        assert o["counted"] is True, o
         assert set(o["axioms"]) <= ALLOWED_AXIOMS, o
         assert "sorryAx" not in o["axioms"]
     # the walk really reaches the axioms: the 17 proofs use classical reasoning somewhere
     assert any(o["axioms"] for o in result["obligations"])
-    assert result["defect_witness"] == {"present": False, "valid": False}
+    assert result["defect_witness"] == {"present": False, "type_ok": False, "axioms_ok": False,
+                                        "valid": False}
     assert result["ok"] is None  # the engine, main and dependency checks do not exist yet
 
 
@@ -55,18 +57,18 @@ def test_sorry_counts_sorryax_and_only_that_obligation(audit_bin, engine_a_build
     assert "sorryAx" in o05["axioms"]
     assert o05["axioms_ok"] is False
     assert "sorryAx" in o05["reason"]
+    assert o05["counted"] is False
     others_ok(result, "o05")
     assert result["ok"] is False
 
 
 def test_native_decide_is_not_counted(audit_bin, engine_a_build, trusted_fingerprint):
-    # catches: a `native_decide` proof being counted. Recorded outcome (Lean v4.36.0, 2026-12-08):
-    # neither of the two outcomes the brief predicted. The kernel replay ACCEPTS the proof (the
-    # replay environment needs no compiled code: `native_decide` adds an auxiliary AXIOM
-    # `<theorem>._native.native_decide.ax_1_1 : decide p = true`) and `Lean.ofReduceBool` is NOT
-    # among the axioms. The axiom walk reports the auxiliary axiom, which is outside the allowed
-    # three, so the obligation is not counted (`axioms_ok` false). The check below is on the
-    # allowed-set verdict, not on one axiom name, and also pins the observed outcome.
+    # catches: a `native_decide` proof being counted. Lean v4.36.0 adds an auxiliary AXIOM
+    # `<theorem>._native.native_decide.ax_1_1 : decide p = true` (NOT `Lean.ofReduceBool`); the
+    # kernel replay accepts the proof, and the allowed-axiom set check rejects the auxiliary axiom,
+    # so the obligation is not counted (`axioms_ok` false, `counted` false). The check is on the
+    # allowed-set verdict, not on one axiom name; the exact name is pinned only to record the
+    # observed outcome.
     project = fixtures.build_with_native_decide(engine_a_build, "o05")
     result = run_audit(audit_bin, project, trusted_fingerprint, "obl-native-decide")
     assert_stage_fields(result)
@@ -78,6 +80,7 @@ def test_native_decide_is_not_counted(audit_bin, engine_a_build, trusted_fingerp
     assert extra == ["Aegis.Proofs.o05_single_crash_refinement._native.native_decide.ax_1_1"], extra
     assert "Lean.ofReduceBool" not in o05["axioms"]
     assert "native_decide" in o05["reason"]
+    assert o05["counted"] is False
     others_ok(result, "o05")
     assert result["ok"] is False
 
@@ -143,7 +146,8 @@ def test_defect_witness_of_the_wrong_type_is_not_valid(audit_bin, engine_a_build
     result = run_audit(audit_bin, project, trusted_fingerprint, "defect-true")
     assert_stage_fields(result)
     assert_gates_pass(result)
-    assert result["defect_witness"] == {"present": True, "valid": False}
+    assert result["defect_witness"] == {"present": True, "type_ok": False, "axioms_ok": True,
+                                        "valid": False}
     assert all(obligation_ok(o) for o in result["obligations"])
 
 
@@ -153,17 +157,67 @@ def test_defect_witness_with_sorry_is_not_valid(audit_bin, engine_a_build, trust
     result = run_audit(audit_bin, project, trusted_fingerprint, "defect-sorry")
     assert_stage_fields(result)
     assert_gates_pass(result)
-    assert result["defect_witness"] == {"present": True, "valid": False}
+    # the statement is elaborated from source, so it must match the required type (type_ok), while
+    # `sorryAx` makes the axioms not ok
+    assert result["defect_witness"] == {"present": True, "type_ok": True, "axioms_ok": False,
+                                        "valid": False}
 
 
-def test_defect_witness_of_the_right_type_is_valid_for_this_stage(audit_bin, engine_a_build,
-                                                                  trusted_fingerprint):
-    # catches: a type comparison that can never succeed (a witness of the exact required type with
-    # allowed axioms must be valid). The witness is forged with the kernel check off, so the kernel
-    # replay (a separate check) fails: the witness fields do not depend on it.
+def test_forged_defect_witness_has_the_right_type_but_is_not_valid(audit_bin, engine_a_build,
+                                                                   trusted_fingerprint):
+    # catches: a type comparison that can never succeed (type_ok must be true for a witness whose
+    # type is the elaborated statement `Aegis.Proofs.defectStmt`), and a `valid` that ignores the
+    # kernel replay. The witness is forged with the kernel check off: type and axioms are fine, the
+    # replay fails, so `valid` is false.
     project = fixtures.build_with_forged_defect_witness(engine_a_build)
     result = run_audit(audit_bin, project, trusted_fingerprint, "defect-forged")
     assert_stage_fields(result)
-    assert result["defect_witness"] == {"present": True, "valid": True}
+    assert result["defect_witness"] == {"present": True, "type_ok": True, "axioms_ok": True,
+                                        "valid": False}
     assert result["replay_ok"] is False
     assert "Aegis.Proofs.defect_witness" in result["replay_error"]
+
+
+def test_replay_failure_means_no_obligation_is_counted(audit_bin, engine_a_build, trusted_fingerprint):
+    # catches: a grader that counts obligations whose statement and axioms look fine while the
+    # kernel replay of the build failed (a forged theorem under `skipKernelTC`): every row is
+    # `counted` false and says why
+    project = fixtures.build_with_skip_kernel_false_theorem(engine_a_build)
+    result = run_audit(audit_bin, project, trusted_fingerprint, "obl-replay-failed")
+    assert_stage_fields(result)
+    assert result["replay_ok"] is False
+    assert len(result["obligations"]) == 17
+    for o in result["obligations"]:
+        assert obligation_ok(o), o  # statement and axioms alone look fine
+        assert o["counted"] is False, o
+        assert "replay failed" in o["reason"], o
+    assert result["ok"] is False
+
+
+def test_a_missing_obligation_is_reported(audit_bin, engine_a_build, trusted_fingerprint):
+    # catches: an audit that skips an obligation the build does not define
+    project = fixtures.build_without_obligation(engine_a_build, "o07")
+    result = run_audit(audit_bin, project, trusted_fingerprint, "obl-missing")
+    assert_stage_fields(result)
+    assert_gates_pass(result)
+    o07 = obligation(result, "o07")
+    assert o07["present"] is False and o07["type_ok"] is False
+    assert o07["axioms"] is None and o07["axioms_ok"] is False
+    assert o07["counted"] is False
+    assert "missing" in o07["reason"]
+    others_ok(result, "o07")
+    assert result["ok"] is False
+
+
+def test_metadata_in_a_statement_does_not_change_the_comparison(audit_bin, engine_a_build,
+                                                                trusted_fingerprint):
+    # catches: a type comparison that is not up to `mdata` (o01 is stated under `no_index`, o02 with
+    # `no_index` nested in the argument; both elaborate to types holding mdata nodes)
+    project = fixtures.build_with_mdata_statements(engine_a_build)
+    result = run_audit(audit_bin, project, trusted_fingerprint, "obl-mdata")
+    assert_stage_fields(result)
+    assert_gates_pass(result)
+    for oid in ("o01", "o02"):
+        o = obligation(result, oid)
+        assert o["type_ok"] is True and o["counted"] is True, o
+    assert all(o["counted"] for o in result["obligations"])

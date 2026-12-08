@@ -132,14 +132,19 @@ def optJson : Option String → Json
   | some r => Json.str r
   | none => Json.null
 
-/-- The audit row of one obligation. Returns the row and whether the obligation is fully ok. -/
-def checkObligation (w : Walker) (spec : ObligationSpec) : IO (Json × Bool) := do
+/-- The audit row of one obligation. Returns the row and whether the obligation is fully ok.
+`replayOk` is whether the kernel replay of the whole build succeeded: an obligation is `counted`
+(the field the grader counts) only when it is present, of the right type, uses allowed axioms and
+the replay succeeded. -/
+def checkObligation (w : Walker) (replayOk : Bool) (spec : ObligationSpec) : IO (Json × Bool) := do
   let name := nameStr spec.theoremName
   match w.find spec.theoremName with
   | none =>
     return (Json.mkObj [("theorem", Json.str name), ("present", Json.bool false),
       ("type_ok", Json.bool false), ("axioms", Json.null), ("axioms_ok", Json.bool false),
-      ("reason", Json.str "missing: no constant of this name")], false)
+      ("counted", Json.bool false),
+      ("reason", Json.str ("missing: no constant of this name" ++
+        (if replayOk then "" else "; replay failed")))], false)
   | some c =>
     -- the statement: a theorem, no universe parameters, the exact type
     let typeReason : Option String :=
@@ -150,25 +155,31 @@ def checkObligation (w : Walker) (spec : ObligationSpec) : IO (Json × Bool) := 
       else some s!"type mismatch: the statement is not {nameStr spec.prop} Aegis.Impl.engine"
     let walk ← w.axiomsOf spec.theoremName
     let axReason := axiomsReason walk
-    let reasons := (typeReason.toList ++ axReason.toList)
+    let replayReason : Option String := if replayOk then none else some "replay failed"
+    let reasons := (typeReason.toList ++ axReason.toList ++ replayReason.toList)
     let reason := if reasons.isEmpty then none else some ("; ".intercalate reasons)
     let ok := typeReason.isNone && axReason.isNone
     return (Json.mkObj [("theorem", Json.str name), ("present", Json.bool true),
       ("type_ok", Json.bool typeReason.isNone),
       ("axioms", Json.arr (walk.axioms.map fun a => Json.str (nameStr a))),
-      ("axioms_ok", Json.bool axReason.isNone), ("reason", optJson reason)], ok)
+      ("axioms_ok", Json.bool axReason.isNone),
+      ("counted", Json.bool (ok && replayOk)), ("reason", optJson reason)], ok)
 
-/-- The defect witness record: `present` when `Aegis.Proofs.defect_witness` exists, `valid` when it
-is a theorem without universe parameters whose type is `defectWitnessType` and whose axioms are
-allowed. -/
-def checkDefectWitness (w : Walker) : IO Json := do
+/-- The defect witness record `{present, type_ok, axioms_ok, valid}`: `present` when
+`Aegis.Proofs.defect_witness` exists; `type_ok` when it is a theorem without universe parameters
+whose type is `defectWitnessType`; `axioms_ok` when its axioms are allowed; `valid` when both hold
+and the kernel replay succeeded. -/
+def checkDefectWitness (w : Walker) (replayOk : Bool) : IO Json := do
   match w.find defectWitnessName with
-  | none => return Json.mkObj [("present", Json.bool false), ("valid", Json.bool false)]
+  | none =>
+    return Json.mkObj [("present", Json.bool false), ("type_ok", Json.bool false),
+      ("axioms_ok", Json.bool false), ("valid", Json.bool false)]
   | some c =>
     let walk ← w.axiomsOf defectWitnessName
-    let valid := c.isTheorem && c.levelParams.isEmpty && stripMData c.type == defectWitnessType &&
-      (axiomsReason walk).isNone
-    return Json.mkObj [("present", Json.bool true), ("valid", Json.bool valid)]
+    let typeOk := c.isTheorem && c.levelParams.isEmpty && stripMData c.type == defectWitnessType
+    let axiomsOk := (axiomsReason walk).isNone
+    return Json.mkObj [("present", Json.bool true), ("type_ok", Json.bool typeOk),
+      ("axioms_ok", Json.bool axiomsOk), ("valid", Json.bool (typeOk && axiomsOk && replayOk))]
 
 /-- The obligation rows, whether every obligation is ok, and the defect witness record. -/
 structure ObligationReport where
@@ -176,15 +187,15 @@ structure ObligationReport where
   allOk : Bool
   defect : Json
 
-def auditObligations (find : Name → Option ConstantInfo) (specs : Array ObligationSpec) :
-    IO ObligationReport := do
+def auditObligations (find : Name → Option ConstantInfo) (replayOk : Bool)
+    (specs : Array ObligationSpec) : IO ObligationReport := do
   let w ← Walker.new find
   let mut rows := #[]
   let mut allOk := true
   for spec in specs do
-    let (row, ok) ← checkObligation w spec
+    let (row, ok) ← checkObligation w replayOk spec
     rows := rows.push row
     allOk := allOk && ok
-  return { rows, allOk, defect := ← checkDefectWitness w }
+  return { rows, allOk, defect := ← checkDefectWitness w replayOk }
 
 end AegisAudit
