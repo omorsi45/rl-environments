@@ -45,6 +45,14 @@ class TraceError(Exception):
     """`trace_writes` could not obtain the write count."""
 
 
+class EngineDown(TraceError):
+    """A traced process could not boot the engine (exit 4, `{"down":true}`): a failure of the
+    engine (docs/CONTRACT.md section 6), never of the verifier. Messages start with `engine down`."""
+
+
+EXIT_DOWN = 4
+
+
 class _Fail(Exception):
     """A failure of the scenario (engine or infrastructure), reported as a failure string."""
 
@@ -152,6 +160,9 @@ def trace_writes(binary, data, ops, i):
             result = _exec([binary, "run", "--data", copy, "--trace-writes"], _stdin(ops))
         except (OSError, shutil.Error, _Fail) as exc:
             raise TraceError(str(exc)) from exc
+        if result.returncode == EXIT_DOWN:
+            raise EngineDown(f"engine down: the traced run of op {i} exited {EXIT_DOWN} "
+                             f"(stdout {result.stdout.strip()!r})")
         if result.returncode != 0:
             raise TraceError(f"traced run exited {result.returncode}")
         counts = [int(m.group(1)) for m in map(_WRITES_LINE.fullmatch, result.stderr.splitlines()) if m]
@@ -413,6 +424,8 @@ def _check_commit_bound(binary, pre, ops, p, i, op, snap):
         raise _Fail(f"process {p} op {i}: commit write bound: {problem}")
     try:
         writes = trace_writes(binary, pre, ops, i)
+    except EngineDown as exc:
+        raise _Fail(f"process {p} op {i}: commit write bound: {exc}") from exc
     except TraceError as exc:
         tag = "timeout" if str(exc).startswith("timeout:") else "infrastructure"
         raise _Fail(f"{tag}: process {p} op {i}: trace_writes: {exc}") from exc

@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 from independent_oracle.scenario_runner import (
-    TIMEOUT_SECONDS, TraceError, inspect_disk, run_scenario, trace_writes)
+    EXIT_DOWN, TIMEOUT_SECONDS, EngineDown, TraceError, inspect_disk, run_scenario, trace_writes)
 
 from .templates import TEMPLATES
 
@@ -85,8 +85,11 @@ class Limits:
 
 
 def infra(exc):
-    """The failure message of a verifier-side exception; a candidate timeout keeps its `timeout:` prefix."""
-    return str(exc) if str(exc).startswith("timeout:") else f"infrastructure: {exc}"
+    """The failure message of a verifier-side exception; a candidate timeout keeps its `timeout:`
+    prefix, and an engine that cannot boot (`EngineDown`) is an engine failure, without prefix."""
+    if isinstance(exc, EngineDown) or str(exc).startswith("timeout:"):
+        return str(exc)
+    return f"infrastructure: {exc}"
 
 
 class Start(NamedTuple):
@@ -437,6 +440,9 @@ def _recovery_writes(binary, data):
         result = subprocess.run([str(binary), "recover", "--data", str(copy), "--trace-writes"],
                                 capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
         counts = [int(m.group(1)) for m in map(_RECOVER_WRITES.fullmatch, result.stderr.splitlines()) if m]
+        if result.returncode == EXIT_DOWN:
+            raise EngineDown(f"engine down: the traced recover exited {EXIT_DOWN} "
+                             f"(stdout {result.stdout.strip()!r})")
         if result.returncode != 0 or len(counts) != 1:
             raise TraceError(f"traced recover exited {result.returncode}, stderr {result.stderr!r}")
         return counts[0]

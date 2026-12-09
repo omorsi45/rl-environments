@@ -26,7 +26,7 @@ from pathlib import Path
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from independent_oracle.scenario_runner import TraceError, run_scenario, trace_writes
+from independent_oracle.scenario_runner import EngineDown, TraceError, run_scenario, trace_writes
 
 from .cases import Case, Limits, Start, _recovery_writes
 
@@ -130,8 +130,9 @@ def histories(draw):
 
 
 def _trace_failure(what, exc):
-    """A candidate timeout keeps its `timeout:` prefix; any other trace problem is verifier-side."""
-    if str(exc).startswith("timeout:"):
+    """A candidate timeout keeps its `timeout:` prefix and an engine that cannot boot is an engine
+    failure (`EngineDown`, no prefix); any other trace problem is verifier-side."""
+    if isinstance(exc, EngineDown) or str(exc).startswith("timeout:"):
         return str(exc)
     return f"infrastructure: cannot trace {what}: {exc}"
 
