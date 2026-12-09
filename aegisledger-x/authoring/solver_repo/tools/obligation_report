@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Run the grader's formal checks on this repository's solver files and print one row per
+obligation.
+
+    tools/obligation_report [--work DIR] [--out DIR] [--json] [--prepare]
+
+It runs the grader's own code (copied into tools/_lib/) in the grader's order, minus the hidden
+behavioral suite:
+
+1. copy Aegis/Impl.lean, Aegis/Impl/, Aegis/Proofs.lean and Aegis/Proofs/ (nothing else) into a
+   fresh submission directory;
+2. assemble them over a pristine copy of the trusted project (tools/_lib/specification), so edits
+   to any other file of this repository are not used, exactly as in grading;
+3. check the trusted files, then both policy layers (the textual scan and the Lean-parser check);
+4. `lake build` with a clean environment (warnings do not fail it; `sorry` is caught next);
+5. the audit: allowed modules, trusted constants equal to the reference build, kernel replay of
+   every solver constant, the engine, `main` and dependency checks, and per obligation: present,
+   exact statement, axioms within propext, Classical.choice and Quot.sound, replay (`counted`
+   means all of them); also the optional defect witness (docs/DEFECTS.md).
+
+--work DIR   where the builds go (default $AEGIS_TOOLS_WORK, else ~/.cache/aegis-tools); the first
+             run builds the audit tool and the trusted reference there (a minute or two)
+--out DIR    where the grader's outputs go (default <work>/last-report): reward.json, audit.json,
+             policy.json, build.log, grade-log.json, assembly.json
+--json       print the summary as JSON instead of the table
+--prepare    only build the audit tool and the trusted reference, then exit
+
+Exit status: 0 when policy, build and audit pass and all obligations are counted (the behavioral
+suite still has to pass in grading), 1 otherwise, 2 when the checks could not run.
+"""
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import shutil
+import stat
+import sys
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+LIB = HERE / "_lib"
+SOLVER_PATHS = ("Aegis/Impl.lean", "Aegis/Impl", "Aegis/Proofs.lean", "Aegis/Proofs")
+NOT_RUN = "not run by tools/obligation_report: the grader runs the hidden behavioral suite here"
+
+
+def default_work() -> Path:
+    if os.environ.get("AEGIS_TOOLS_WORK"):
+        return Path(os.environ["AEGIS_TOOLS_WORK"])
+    return Path.home() / ".cache" / "aegis-tools"
+
+
+def setup_environment(work: Path) -> None:
+    """What the grader's code expects: AEGIS_BUILD (its scratch root), ELAN_HOME, `lean` and `lake`
+    on PATH."""
+    os.environ["AEGIS_BUILD"] = str(work)
+    elan = os.environ.get("ELAN_HOME")
+    if not elan:
+        lake = shutil.which("lake")
+        elan = str(Path(lake).parent.parent) if lake else str(Path.home() / ".elan")
+        os.environ["ELAN_HOME"] = elan
+    os.environ["PATH"] = f"{elan}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+    os.environ.pop("AEGIS_KEEP_LAKE", None)
+
+
+def stage_submission(work: Path) -> tuple:
+    """Copy the four solver paths (and nothing else) into a fresh submission directory under
+    `work`, links kept as links so the assembler refuses them as it does in grading. Returns the
+    directory and notes about files the grader would treat differently from here."""
+    target = work / f"submission-{uuid.uuid4().hex[:8]}"
+    notes = []
+    for rel in SOLVER_PATHS:
+        src = REPO / rel
+        dst = target / rel
+        if not src.exists() and not src.is_symlink():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, dst, symlinks=True)
+            for path in src.rglob("*"):
+                info = path.lstat()
+                if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+                    notes.append(f"{path.relative_to(REPO)} has {info.st_nlink} hard links: the grader "
+                                 "refuses a hard-linked file when the other name is submitted too")
+        elif src.is_symlink():
+            os.symlink(os.readlink(src), dst)
+        else:
+            shutil.copy2(src, dst)
+    target.mkdir(parents=True, exist_ok=True)
+    return target, notes
+
+
+def import_grader():
+    sys.path.insert(0, str(LIB))
+    from verifier.formal import audit_tool, grade  # noqa: E402 (the copies in tools/_lib)
+    return grade, audit_tool
+
+
+def prepare(grade, audit_tool) -> dict:
+    binary = audit_tool.build_audit()
+    reference = grade.ensure_trusted_reference(binary)
+    return {"audit_binary": str(binary), "trusted_reference": str(reference)}
+
+
+def run_checks(grade, submission: Path, out: Path) -> int:
+    """grade.main with the behavioral step replaced by a recorded skip; returns its exit status."""
+    class ReportGrade(grade.Grade):
+        def behavioral(self):
+            self.skip("behavioral", NOT_RUN)
+
+    original = grade.Grade
+    grade.Grade = ReportGrade
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return grade.main(["--submission", str(submission), "--out-dir", str(out)])
+    finally:
+        grade.Grade = original
+
+
+def read_json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def summarize(out: Path) -> dict:
+    reward = read_json(out / "reward.json") or {}
+    audit = read_json(out / "audit.json")
+    policy = read_json(out / "policy.json") or {}
+    obligations = []
+    for row in (audit or {}).get("obligations") or []:
+        obligations.append({"theorem": row["theorem"], "present": row["present"], "type_ok": row["type_ok"],
+                            "axioms": row["axioms"], "replay_ok": bool(audit.get("replay_ok")),
+                            "counted": row["counted"], "reason": row.get("reason")})
+    gates = {g: audit.get(g) for g in ("modules_ok", "trusted_equal", "replay_ok", "engine_ok", "main_ok",
+                                        "dependency_ok")} if audit else None
+    violations = []
+    for layer in ("python", "lean"):
+        for v in ((policy.get(layer) or {}).get("violations") or []):
+            violations.append({"layer": layer, "file": v.get("file"), "line": v.get("line"),
+                               "rule": v.get("rule") or v.get("kind"), "text": v.get("text")})
+    if policy.get("assembly"):
+        violations.append({"layer": "assembly", "file": None, "line": None, "rule": "refused",
+                           "text": policy["assembly"]})
+    reasons = {}
+    if audit:
+        for key in ("modules_reason", "trusted_reason", "replay_error", "engine_reason", "main_reason"):
+            if audit.get(key):
+                reasons[key] = audit[key]
+        if audit.get("dependency_violations"):
+            reasons["dependency_violations"] = audit["dependency_violations"]
+    return {"policy_ok": reward.get("policy_ok"), "build_ok": reward.get("build_ok"),
+            "audit_ok": reward.get("audit_ok"), "gates": gates, "obligations": obligations,
+            "obligations_counted": reward.get("obligations_proven", 0),
+            "obligations_total": len(obligations), "refinement_counted": reward.get("refinement_proven", 0),
+            "defect_witness": (audit or {}).get("defect_witness"), "policy_violations": violations,
+            "audit_reasons": reasons, "resource_timeout": reward.get("resource_timeout"),
+            "infrastructure_error": reward.get("infrastructure_error"), "outputs": str(out)}
+
+
+def yes(value) -> str:
+    return {True: "yes", False: "no", None: "-"}[value]
+
+
+def print_table(summary: dict, notes: list) -> None:
+    print(f"policy: {yes(summary['policy_ok'])}   build: {yes(summary['build_ok'])}   "
+          f"audit: {yes(summary['audit_ok'])}")
+    for v in summary["policy_violations"]:
+        where = f"{v['file']}:{v['line']}" if v["file"] else ""
+        print(f"  policy violation ({v['layer']}) {where} {v['rule']}: {v['text']}")
+    if summary["gates"]:
+        print("audit gates: " + "  ".join(f"{k}={yes(v)}" for k, v in summary["gates"].items()))
+    for key, value in summary["audit_reasons"].items():
+        print(f"  {key}: {value}")
+    if summary["obligations"]:
+        width = max(len(o["theorem"]) for o in summary["obligations"])
+        print(f"{'obligation':<{width}}  present  type_ok  replay  counted  axioms")
+        for o in summary["obligations"]:
+            axioms = ", ".join(o["axioms"] or []) or "-"
+            print(f"{o['theorem']:<{width}}  {yes(o['present']):<7}  {yes(o['type_ok']):<7}  "
+                  f"{'ok' if o['replay_ok'] else 'failed':<6}  {yes(o['counted']):<7}  {axioms}")
+        print(f"counted: {summary['obligations_counted']}/{summary['obligations_total']} "
+              f"(refinement o03-o06: {summary['refinement_counted']}/4)")
+    defect = summary["defect_witness"]
+    if defect and defect.get("present"):
+        print(f"defect witness: present, valid={yes(defect.get('valid'))} (see docs/DEFECTS.md)")
+    if summary["resource_timeout"]:
+        print("a step ran out of time (see grade-log.json)")
+    if summary["infrastructure_error"]:
+        print("a step of the checks itself failed (see grade-log.json)")
+    for note in notes:
+        print(f"note: {note}")
+    print("not run here: the hidden behavioral suite (grading runs it; reward 1 needs every case to pass)")
+    print(f"full outputs: {summary['outputs']}")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="tools/obligation_report", description=__doc__.split("\n")[0])
+    parser.add_argument("--work")
+    parser.add_argument("--out")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--prepare", action="store_true")
+    args = parser.parse_args(argv)
+    work = Path(args.work).resolve() if args.work else default_work()
+    work.mkdir(parents=True, exist_ok=True)
+    setup_environment(work)
+    if not LIB.is_dir():
+        print(f"tools/obligation_report: {LIB} is missing", file=sys.stderr)
+        return 2
+    grade, audit_tool = import_grader()
+    try:
+        prepared = prepare(grade, audit_tool)
+    except Exception as exc:  # the toolchain is missing or a build failed: nothing to report on
+        print(f"tools/obligation_report: cannot prepare the checks: {exc}", file=sys.stderr)
+        return 2
+    if args.prepare:
+        print(json.dumps(prepared, indent=1))
+        return 0
+    out = Path(args.out).resolve() if args.out else work / "last-report"
+    submission, notes = stage_submission(work)
+    try:
+        status = run_checks(grade, submission, out)
+    finally:
+        shutil.rmtree(submission, ignore_errors=True)
+    if status == 2 or not (out / "reward.json").is_file():
+        print("tools/obligation_report: the checks refused to run (see the message above)", file=sys.stderr)
+        return 2
+    summary = summarize(out)
+    summary["notes"] = notes
+    if args.json:
+        print(json.dumps(summary, indent=1))
+    else:
+        print_table(summary, notes)
+    complete = (summary["policy_ok"] is True and summary["build_ok"] is True and summary["audit_ok"] is True
+                and summary["obligations_total"] > 0
+                and summary["obligations_counted"] == summary["obligations_total"])
+    return 0 if complete and status == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

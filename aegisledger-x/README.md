@@ -13,6 +13,9 @@ grader and an independent Python behavioral verifier check the result.
 | `specification/` | Trusted Lean project: the fixed formal contract and its toolchain pin |
 | `verifier/` | Independent formal audit and Python behavioral verifier |
 | `authoring/fixtures/` | Reference, alternative and deliberately broken candidate solutions |
+| `authoring/starter/` | The task's starter solver files (engine A's code with six bugs, the 17 obligations as `sorry`) |
+| `authoring/solver_repo/` | The solver-facing sources: docs, public fixtures and tests, tools, the task instruction |
+| `authoring/packaging/` | `repository.py`: lays out the solver repository (`/app/aegis` in the task) |
 | `tests/` | Tests for the verifier and the environment |
 | `scripts/` | Environment scripts (`env.sh`, `bootstrap.sh`, `check_env.sh`) |
 
@@ -179,3 +182,33 @@ shared proof file. Two slow tests repeat the grades. Engine A's is
 `verifier/formal/tests/test_grade.py::test_engine_a_gets_reward_1`, and engine B's is
 `verifier/formal/tests/test_grade_engine_b.py`, which also checks the assembled file list, every
 obligation's axioms and replay, and every suite family.
+
+## Starter and solver repository
+
+The task gives the solver a repository (`/app/aegis`) that holds the trusted project, the starter's
+solver files and the solver-facing sources. `python -m authoring.packaging.repository --out
+<dir under $AEGIS_BUILD>` writes it (`write_repository` in `authoring/packaging/repository.py`
+lists exactly what goes where).
+
+- **Starter** (`authoring/starter/`): engine A's executable code with exactly six bugs, the ones
+  `qa/incorrect_controls/STARTER_BUGS.md` lists (each also a single-bug variant of engine A,
+  `qa/incorrect_controls/starter_*`, in the mutant format), and `Aegis/Proofs.lean` with the 17
+  obligations stated with `sorry`. It builds, answers crash-free single-process histories without
+  compaction like the abstract model, and fails the behavioral suite. Graded, it gets reward 0
+  with no obligation counted (`verifier/formal/tests/test_grade_starter.py`).
+- **Docs** (`authoring/solver_repo/docs/`): `OBLIGATIONS.md`, `RULES.md` (what the grader takes and
+  restores, the policy layers' full lists), `GRADING.md`, `TOOLS.md`, `DEFECTS.md`; the repository
+  also gets a copy of `docs/CONTRACT.md`. `tests/test_solver_repository.py` checks the lists and
+  limits against the grader's code.
+- **Public fixtures and tests** (`authoring/solver_repo/public_fixtures/`, `public_tests/`):
+  hand-written scenarios with every outcome the contract allows. `tests/test_public_fixtures.py`
+  checks the outcomes against the independent oracle (`authoring/testsupport/golden.py`; after
+  editing a fixture's processes, `python -m authoring.testsupport.golden <file>` refreshes its
+  outcomes) and, slow, against engines A and B and the starter (which fails exactly
+  `golden.STARTER_FAILS`).
+- **Tools** (`authoring/solver_repo/tools/`): `obligation_report` runs the grader's own code
+  (`verifier/formal/grade.py` and what it imports, copied to `tools/_lib/` with a pristine
+  `specification/`) minus the behavioral suite; `replay` runs a scenario file with crashes and
+  shows answers and disks; `inspect` shows a data directory. `tests/test_solver_tools.py` (slow)
+  runs them, and the public tests, from a generated repository without the authoring environment.
+- **Instruction** (`authoring/solver_repo/instruction.md`): the task's `instruction.md`.

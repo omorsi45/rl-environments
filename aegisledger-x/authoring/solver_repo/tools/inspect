@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Show the disk of a data directory: a thin wrapper of `aegis inspect --data DIR`.
+
+    tools/inspect DATA_DIR [--bin PATH] [--json]
+
+Prints every slot of the four files, one per line (`--json`: the raw `aegis inspect` line). It does
+not boot the engine and does not change the directory. A line that does not decode is shown as `bad`.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aegis_cli  # noqa: E402
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="tools/inspect", description=__doc__.split("\n")[0])
+    parser.add_argument("data")
+    parser.add_argument("--bin", default=str(aegis_cli.default_binary()))
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    binary = Path(args.bin)
+    if not binary.is_file():
+        print(f"tools/inspect: no binary at {binary}; run `lake build` first or pass --bin", file=sys.stderr)
+        return 2
+    if not Path(args.data).is_dir():
+        print(f"tools/inspect: no data directory {args.data}", file=sys.stderr)
+        return 2
+    try:
+        disk = aegis_cli.inspect(binary, args.data)
+    except (RuntimeError, ValueError, KeyError) as exc:
+        print(f"tools/inspect: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"files": disk}, separators=(",", ":")))
+    else:
+        print("\n".join(aegis_cli.format_disk(disk)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
