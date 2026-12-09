@@ -1,0 +1,69 @@
+{
+ "description": "One process: checkpoints change nothing; lines that are not operations are answered with a parse error and are not operations; blank lines are skipped.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 5=5",
+    "checkpoint",
+    "Commit 2 0=1",
+    "commit 2 0=01",
+    "",
+    "read  5",
+    "commit 2 6=6,",
+    "read 5",
+    "checkpoint",
+    "snapshot extra",
+    "audit"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "no crash",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1040964
+      }
+     },
+     {
+      "ok": true
+     },
+     {
+      "error": "parse"
+     },
+     {
+      "error": "parse"
+     },
+     {
+      "error": "parse"
+     },
+     {
+      "error": "parse"
+     },
+     {
+      "value": 5
+     },
+     {
+      "ok": true
+     },
+     {
+      "error": "parse"
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1040964
+       }
+      ]
+     }
+    ]
+   ]
+  }
+ ]
+}

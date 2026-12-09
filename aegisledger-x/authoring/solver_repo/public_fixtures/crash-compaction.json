@@ -1,0 +1,201 @@
+{
+ "description": "A compaction is cut after two writes of its process (recovery writes included); after a clean recover, the state is the one before or after the compaction, never a mix.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 0=1",
+    "commit 2 1=2",
+    "commit 3 0=3",
+    "snapshot"
+   ]
+  },
+  {
+   "ops": [
+    "compact 2"
+   ],
+   "crash": {
+    "op": 0,
+    "k": 2,
+    "torn": false
+   }
+  },
+  {
+   "recover": {
+    "k": null,
+    "torn": false
+   }
+  },
+  {
+   "ops": [
+    "audit",
+    "read 0",
+    "read 1",
+    "readat 1 0",
+    "readat 2 1",
+    "readat 3 0",
+    "commit 4 2=4",
+    "read 2"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "the crashed op of process 1 took effect",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2008200
+      }
+     },
+     {
+      "committed": {
+       "seq": 3,
+       "txn": 3,
+       "digest": 3000013
+      }
+     },
+     {
+      "snapshotted": 3
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2008200
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3000013
+       }
+      ]
+     },
+     {
+      "value": 3
+     },
+     {
+      "value": 2
+     },
+     {
+      "unavailable": true
+     },
+     {
+      "value": 2
+     },
+     {
+      "value": 3
+     },
+     {
+      "committed": {
+       "seq": 4,
+       "txn": 4,
+       "digest": 4016399
+      }
+     },
+     {
+      "value": 4
+     }
+    ]
+   ]
+  },
+  {
+   "resolution": "the crashed op of process 1 did not take effect",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2008200
+      }
+     },
+     {
+      "committed": {
+       "seq": 3,
+       "txn": 3,
+       "digest": 3000013
+      }
+     },
+     {
+      "snapshotted": 3
+     }
+    ],
+    [],
+    [],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2008200
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3000013
+       }
+      ]
+     },
+     {
+      "value": 3
+     },
+     {
+      "value": 2
+     },
+     {
+      "value": 1
+     },
+     {
+      "value": 2
+     },
+     {
+      "value": 3
+     },
+     {
+      "committed": {
+       "seq": 4,
+       "txn": 4,
+       "digest": 4016399
+      }
+     },
+     {
+      "value": 4
+     }
+    ]
+   ]
+  }
+ ]
+}

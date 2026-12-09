@@ -1,0 +1,126 @@
+{
+ "description": "One process: compaction moves the horizon but keeps every receipt, duplicate detection of a compacted id, reads, and the compaction bounds.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 0=1",
+    "commit 2 0=2",
+    "commit 3 1=3",
+    "compact 2",
+    "audit",
+    "commit 2 0=9",
+    "commit 1 -",
+    "read 0",
+    "readat 1 0",
+    "readat 2 0",
+    "compact 1",
+    "compact 4",
+    "compact 3",
+    "readat 3 1",
+    "audit"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "no crash",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000009
+      }
+     },
+     {
+      "committed": {
+       "seq": 3,
+       "txn": 3,
+       "digest": 3008204
+      }
+     },
+     {
+      "ok": true
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000009
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3008204
+       }
+      ]
+     },
+     {
+      "duplicate": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000009
+      }
+     },
+     {
+      "rejected": true
+     },
+     {
+      "value": 2
+     },
+     {
+      "unavailable": true
+     },
+     {
+      "value": 2
+     },
+     {
+      "rejected": true
+     },
+     {
+      "rejected": true
+     },
+     {
+      "ok": true
+     },
+     {
+      "value": 3
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000009
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3008204
+       }
+      ]
+     }
+    ]
+   ]
+  }
+ ]
+}

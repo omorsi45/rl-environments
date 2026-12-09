@@ -1,0 +1,110 @@
+{
+ "description": "One process: snapshots (at 0, repeated, idempotent) and readat inside and outside the available range, without compaction.",
+ "processes": [
+  {
+   "ops": [
+    "snapshot",
+    "readat 0 0",
+    "commit 1 0=1",
+    "commit 2 0=2,1=1",
+    "snapshot",
+    "commit 3 0=3",
+    "readat 0 0",
+    "readat 1 0",
+    "readat 2 0",
+    "readat 2 1",
+    "readat 3 0",
+    "readat 4 0",
+    "snapshot",
+    "snapshot",
+    "readat 3 1",
+    "audit"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "no crash",
+   "responses": [
+    [
+     {
+      "snapshotted": 0
+     },
+     {
+      "value": null
+     },
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000015008220
+      }
+     },
+     {
+      "snapshotted": 2
+     },
+     {
+      "committed": {
+       "seq": 3,
+       "txn": 3,
+       "digest": 3000013
+      }
+     },
+     {
+      "value": null
+     },
+     {
+      "value": 1
+     },
+     {
+      "value": 2
+     },
+     {
+      "value": 1
+     },
+     {
+      "value": 3
+     },
+     {
+      "unavailable": true
+     },
+     {
+      "snapshotted": 3
+     },
+     {
+      "snapshotted": 3
+     },
+     {
+      "value": 1
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000015008220
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3000013
+       }
+      ]
+     }
+    ]
+   ]
+  }
+ ]
+}
