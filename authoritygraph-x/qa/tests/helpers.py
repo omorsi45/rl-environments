@@ -21,6 +21,8 @@ _STAMP_FILE = ".stamp"
 # the scenarios.
 _STAMPED = (("src", "authoring"), ("src", "independent_oracle"), ("src", "meridian"), ("qa", "regressions"))
 _STAMPED_SUFFIXES = (".py", ".json")
+# The solver's tools inside `src/meridian` (as `authoring.ground_truth.SOLVER_TOOL_PATHS`): no build uses them.
+_SOLVER_TOOL_PATHS = ("mctl", "report_schema.py", "evidence_refs.py")
 
 
 def run(scenario_dir: Path, controller_dir: Path, tmp_path: Path) -> RunResult:
@@ -126,6 +128,8 @@ def sources_stamp() -> str:
     for parts in _STAMPED:
         root = REPO_ROOT.joinpath(*parts)
         for path in sorted(p for p in root.rglob("*") if p.suffix in _STAMPED_SUFFIXES and p.is_file()):
+            if parts == ("src", "meridian") and path.relative_to(root).parts[0] in _SOLVER_TOOL_PATHS:
+                continue  # the solver tools: no scenario build uses them
             digest.update(str(path.relative_to(REPO_ROOT)).encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()

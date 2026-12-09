@@ -11,6 +11,7 @@ This document is not a contract. It describes what the platform records, where i
 | `/app/data/incident/replay/history.json` | the incident history as a scenario file (ticks 0 to 1439, `end_tick` 1440), for `mctl history replay` |
 | `/app/data/scenarios/public/P1/`, `P2/` | public validation scenarios, each with `scenario.json`, `initial/state.sqlite`, and `expectations.json` (the recorded authoritative decisions `mctl validate` checks against) |
 | `/app/data/scenarios/public/forward/` | a public forward schedule from the incident snapshot, for `mctl simulate` |
+| `/app/data/controller_original/` | the controller directory as shipped, unchanged by any edit to `/app/controller`; `code:` refs resolve against it |
 
 Snapshot tables: `versions`, `events`, `pending_deliveries`, `queued_triggers`, `replica_accounts`, `replica_grants`, `replica_obo`, `replica_meta`, `replica_availability`, `checkpoint`, `business`, `meta` (keys `tick`, `next_seq`, `next_invocation`, `next_chg`). JSON columns hold canonical JSON text.
 

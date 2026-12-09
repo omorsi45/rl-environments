@@ -424,6 +424,8 @@ def inputs_stamp() -> str:
     for parts in _STAMPED:
         root = gt.REPO_ROOT.joinpath(*parts)
         for path in sorted(p for p in root.rglob("*.py") if "__pycache__" not in p.parts):
+            if parts == ("src", "meridian") and path.relative_to(root).parts[0] in gt.SOLVER_TOOL_PATHS:
+                continue  # the solver tools: no build uses them
             digest.update(str(path.relative_to(gt.REPO_ROOT)).encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()

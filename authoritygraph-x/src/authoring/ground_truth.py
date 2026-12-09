@@ -62,6 +62,9 @@ __all__ = [
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTROLLER = REPO_ROOT / "controller"
+# The solver's investigation and report-checking tools inside `src/meridian` (first path part below it). No run,
+# build, or replay uses them, so they are left out of every digest that decides whether a build is stale.
+SOLVER_TOOL_PATHS = ("mctl", "report_schema.py", "evidence_refs.py")
 END = 1440  # the incident history's end tick
 T0 = END - 1  # "at T0": the business phase of tick 1439
 
@@ -185,9 +188,9 @@ def recorded_check(build_dir: Path, *, business: bool = True) -> CheckResult:
     return check_log(path, PolicyOracle, BusinessModel if business else None)
 
 
-def _tree_digest(digest: Any, root: Path, suffixes: tuple[str, ...] = (".py",)) -> None:
+def _tree_digest(digest: Any, root: Path, suffixes: tuple[str, ...] = (".py",), skip: tuple[str, ...] = ()) -> None:
     for path in sorted(p for p in Path(root).rglob("*") if p.is_file() and p.suffix in suffixes
-                       and "__pycache__" not in p.parts):  # fmt: skip
+                       and "__pycache__" not in p.parts and p.relative_to(root).parts[0] not in skip):  # fmt: skip
         digest.update(str(path.relative_to(root)).encode())
         digest.update(path.read_bytes())
 
@@ -209,7 +212,7 @@ def replay_log(build_dir: Path, variants: tuple[str, ...] | str | None = None, *
         if Path(scenario).is_dir():
             _tree_digest(digest, Path(scenario), (".json", ".sqlite"))
         _tree_digest(digest, controller)
-        _tree_digest(digest, REPO_ROOT / "src" / "meridian")
+        _tree_digest(digest, REPO_ROOT / "src" / "meridian", skip=SOLVER_TOOL_PATHS)
         name = "+".join(v.replace("/", "-") for v in variants) or "shipped"
         target = cache / f"{name}-{digest.hexdigest()[:20]}"
         log = target / "observation.jsonl"
