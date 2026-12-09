@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "(.snapshotted (len m), [.append 1 (.pin (len m))],",
+ "replace": "(.snapshotted (len m), [],"
+}

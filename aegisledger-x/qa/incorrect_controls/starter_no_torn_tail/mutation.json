@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "      match slotEntries (stripBad (d 1)) with",
+ "replace": "      match slotEntries (d 1) with"
+}
