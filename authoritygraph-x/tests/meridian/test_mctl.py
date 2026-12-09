@@ -428,7 +428,35 @@ def test_report_check_refuses_a_symlinked_report(m, tmp_path):
     (tmp_path / "real.json").write_text("{}")
     (tmp_path / "link.json").symlink_to(tmp_path / "real.json")
     code, out = m("report", "check", tmp_path / "link.json")
-    assert code == 1 and "without following links" in out
+    assert code == 1 and "without following a link" in out
+
+
+def test_report_check_applies_the_report_rules(m, tmp_path):
+    """Catches a report check that does not apply [RPT-1]: the canonical report is OK; a wrong snapshot tick, an
+    unknown root-cause id, and two entries of one group that disagree once account ids are mapped (rule 7) are
+    each reported."""
+    from qa.alternative_reports.make import truth_report
+
+    truth = json.loads((BUILD / "incident_private" / "truth.json").read_text())
+    report = truth_report(truth)
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    code, out = m("report", "check", path)
+    assert code == 0 and out.startswith("OK")
+    group = next(g for g in truth["current"] if g["key"][3] == "excess")
+    account = next(a for a, *_, b in group["intervals"] if b == 1440)
+    twin = next(dict(f) for f in report["current_findings"] if [f["subject"], f["app"], f["region"],
+                                                               f["direction"]] == group["key"])  # fmt: skip
+    twin.update(subject=account, since_tick=twin["since_tick"] + 1)
+    report["current_findings"].append(twin)
+    report["current_findings"][0]["root_causes"] = ["nowhere"]
+    report["snapshot_tick"] = 1439
+    path.write_text(json.dumps(report))
+    code, out = m("report", "check", path, "--json")
+    errors = json.loads(out)["errors"]
+    assert code == 1 and len(errors) == 3, errors
+    assert any("snapshot_tick" in e for e in errors) and any("names no root cause" in e for e in errors)
+    assert any("disagree on since_tick" in e for e in errors)
 
 
 def _tree_digest(root: Path) -> str:

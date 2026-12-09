@@ -1,49 +1,23 @@
 """`mctl report check FILE`: check a report against [RPT-1] and check that every ref resolves [RPT-2].
 
-It does not grade content. The report is read as the grader reads it: not through a symbolic link, a regular
-file, at most 5,000,000 bytes of UTF-8 JSON.
+It does not grade content. The report is read as the grader reads it (`report_schema.read_report`): not through a
+symbolic link, a regular file, at most 5,000,000 bytes of UTF-8 JSON. The rules are those of
+`report_schema.validate_report`, rule 7 (conflicting duplicates) included, with account ids mapped from the
+incident history.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
-import stat
 from pathlib import Path
 from typing import Any
 
 from meridian.evidence_refs import EvidenceIndex
 from meridian.mctl._base import common, data_root, emit_object
+from meridian.report_schema import NormalizationContext, ReportError, read_report, validate_report
 
-MAX_BYTES = 5_000_000
 SHOWN = 50
-
-
-def _read(path: Path) -> tuple[Any, str | None]:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        return None, f"cannot open {path} without following links: {exc.strerror}"
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return None, f"{path} is not a regular file"
-        chunks, size = [], 0
-        while size <= MAX_BYTES:
-            chunk = os.read(fd, min(1 << 20, MAX_BYTES + 1 - size))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            size += len(chunk)
-    finally:
-        os.close(fd)
-    if size > MAX_BYTES:
-        return None, f"{path} is larger than {MAX_BYTES} bytes"
-    try:
-        return json.loads(b"".join(chunks).decode("utf-8")), None
-    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        return None, f"{path} is not UTF-8 JSON: {exc}"
 
 
 def report_refs(obj: Any) -> list[Any]:
@@ -62,16 +36,13 @@ def report_refs(obj: Any) -> list[Any]:
 
 def cmd_check(args: argparse.Namespace) -> int:
     data = data_root(args)
-    obj, error = _read(Path(args.file))
-    errors: list[str] = [] if error is None else [error]
     unresolved: list[Any] = []
-    if error is None:
-        try:
-            from meridian import report_schema
-        except ImportError:  # pragma: no cover - the schema validator ships with the platform
-            report_schema = None
-        if report_schema is not None:
-            errors.extend(report_schema.validate_report(obj))
+    try:
+        obj = read_report(Path(args.file))
+    except ReportError as exc:
+        errors = [str(exc)]
+    else:
+        errors = validate_report(obj, NormalizationContext.from_incident(data.incident))
         index = EvidenceIndex(data.incident, data.original_controller)
         seen: set[str] = set()
         for ref in report_refs(obj):
