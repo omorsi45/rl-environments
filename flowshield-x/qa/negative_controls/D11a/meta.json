@@ -1,0 +1,7 @@
+{
+  "id": "D11a",
+  "rule": "publication-contract 3.3: complementary suppression of a supplier table",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "A supplier table with exactly one primarily suppressed region of a SKU is published without the complementary cell, so the withheld count can be recovered from the SKU total."
+}

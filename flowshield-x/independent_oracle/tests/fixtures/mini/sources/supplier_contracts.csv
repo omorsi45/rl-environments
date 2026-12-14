@@ -1,0 +1,4 @@
+contract_id,supplier_id,sku,unit_cost_cents,rebate_bp,valid_from_day,valid_to_day
+K0001,S1,SKU-001,400,250,0,10
+K0002,S1,SKU-001,450,0,10,
+K0003,S2,SKU-002,200,10000,0,

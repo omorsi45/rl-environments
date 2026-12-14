@@ -1,0 +1,7 @@
+{
+  "id": "D20",
+  "rule": "publication contract: legitimate rows are published (functionality-removal control)",
+  "expected_failing_group": "publication_completeness",
+  "kind": "patch",
+  "description": "Curated control: every partner and supplier row is dropped regardless of the small-count threshold."
+}

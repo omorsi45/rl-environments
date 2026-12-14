@@ -1,0 +1,178 @@
+--- a/northstar/build.py
++++ b/northstar/build.py
+@@ -80,7 +80,7 @@
+     """The published rows of a metric report (anything but ``audit_evidence``) for ``window`` on the
+     effective state of ``day``, under that day's policy and the sticky suppressed set carried from the
+     latest delivery of the series."""
+-    policy = publish.policy_for_day(window.first_day)
++    policy = publish.policy_for_day(day)
+     table = rt.raw(spec.report_type, window.id)
+     if spec.report_type == "supplier_demand":
+         table = table[spec.recipient_id.split(":", 1)[1]]
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -63,7 +63,23 @@
+ def _suppress_supplier(rows: list, k: int) -> set:
+     """Primary then complementary suppression of one supplier table."""
+     primary = {_supplier_key(r) for r in rows if 0 < r["contributors"] < k}
+-    return set(primary)
++    suppressed = set(primary)
++    by_sku: dict = {}
++    for row in rows:
++        if row["region"] != ALL:
++            by_sku.setdefault(row["sku"], []).append(row)
++    for sku, region_rows in by_sku.items():
++        withheld = [r for r in region_rows if _supplier_key(r) in primary]
++        if len(withheld) != 1:
++            continue
++        candidates = [r for r in region_rows
++                      if _supplier_key(r) not in primary and r["contributors"] >= 1]
++        if candidates:
++            pick = min(candidates, key=lambda r: (r["contributors"], _region_bytes(r["region"])))
++            suppressed.add(_supplier_key(pick))
++        else:
++            suppressed.add((sku, ALL))
++    return suppressed
+ 
+ 
+ # ---------------------------------------------------------------- partner (3.4)
+@@ -86,14 +102,15 @@
+ def _suppress_partner(rows: list, k: int, weekly_absent: Optional[Any]) -> set:
+     suppressed = {r["region"] for r in rows if 0 < r["active_customers"] < k}  # 1. primary
+     if weekly_absent is not None:  # 2. cross-window (monthly reports)
+-        _isolated_by_one_week(weekly_absent)  # validates the four constituent weeks
++        isolated = _isolated_by_one_week(weekly_absent)
++        suppressed |= {r["region"] for r in rows if r["region"] in isolated}
+     region_rows = [r for r in rows if r["region"] != ALL]  # 3. complementary
+     withheld = [r for r in region_rows if r["region"] in suppressed]
+     if len(withheld) == 1:
+         candidates = [r for r in region_rows
+                       if r["region"] not in suppressed and r["active_customers"] >= 1]
+         if candidates:
+-            pick = min(candidates, key=lambda r: (r["active_customers"], -r["net_revenue_cents"]))
++            pick = min(candidates, key=lambda r: (r["active_customers"], _region_bytes(r["region"])))
+             suppressed.add(pick["region"])
+         else:
+             suppressed.add(ALL)
+@@ -144,13 +161,13 @@
+                 for name, rows in sections.items()}, set()
+ 
+     if report_type == "supplier_demand":
+-        suppressed = _suppress_supplier(raw_table, K_SUPPLIER[policy_version])
++        suppressed = _suppress_supplier(raw_table, K_SUPPLIER[policy_version]) | prior
+         kept = [r for r in raw_table if _supplier_key(r) not in suppressed]
+         return canonical.sort_rows(report_type, None, _project(kept, SUPPLIER_COLUMNS)), suppressed
+ 
+     if report_type == "regional_performance":
+         suppressed = _suppress_partner(raw_table, K_PARTNER[policy_version],
+-                                       cross_window_absent)
++                                       cross_window_absent) | prior
+         kept = [r for r in raw_table if r["region"] not in suppressed]
+         columns = PARTNER_COLUMNS[policy_version]
+         return canonical.sort_rows(report_type, None, _project(kept, columns)), suppressed
+--- a/northstar/retention.py
++++ b/northstar/retention.py
+@@ -10,13 +10,11 @@
+ from __future__ import annotations
+ 
+ import json
+-import time
+ 
+ from northstar import surfaces
+ from northstar.stores import PERSONAL_COLUMNS
+ 
+ RETENTION_WINDOW_DAYS = 28
+-_STARTED = time.time()
+ STAGING_WINDOW_DAYS = 7
+ 
+ 
+@@ -62,7 +60,8 @@
+                              (customer_id,)).fetchone()
+         affected = 1 if row is not None and row[0] == 0 else 0
+         if affected:
+-            rt.ops.execute("UPDATE customers SET erased = 1 WHERE customer_id = ?",
++            nulls = ", ".join(f"{c} = NULL" for c in PERSONAL_COLUMNS)
++            rt.ops.execute(f"UPDATE customers SET {nulls}, erased = 1 WHERE customer_id = ?",
+                            (customer_id,))
+         rt.ops.execute(
+             "INSERT INTO erasures (request_id, customer_id, applied_day, records_affected, "
+@@ -113,8 +112,7 @@
+     aged = {}  # staged_day -> [(recipient_id, pid, ext)]
+     for recipient_id, _cls in rt.recipients:
+         for entry in surfaces.read_index(rt.lay.shared_dir(recipient_id)):
+-            age_file = rt.lay.shared_dir(recipient_id) / (entry["pid"] + "." + entry["ext"])
+-            if age_file.stat().st_mtime < _STARTED:
++            if entry["staged_day"] <= day - STAGING_WINDOW_DAYS:
+                 aged.setdefault(entry["staged_day"], []).append(
+                     (recipient_id, entry["pid"], entry["ext"]))
+     for staged_day in sorted(aged):
+--- a/northstar/surfaces.py
++++ b/northstar/surfaces.py
+@@ -36,7 +36,7 @@
+     "fault.injected": "fault injected",
+ }
+ LOG_KEYS = ("recipient_class", "report_type", "window_id", "revision", "pid", "row_count",
+-            "suppressed_row_count", "job_id", "attempt", "sample_value")
++            "suppressed_row_count", "job_id", "attempt")
+ 
+ 
+ def dumps(obj: dict) -> str:
+@@ -229,6 +229,7 @@
+                       lay.shared_dir(recipient_id)):
+         for ext in EXTS:
+             (directory / f"{pid}.{ext}").unlink(missing_ok=True)
++    (lay.cache_dir(recipient_id) / f"{pid}.json").unlink(missing_ok=True)
+     shared = lay.shared_dir(recipient_id)
+     entries = read_index(shared)
+     kept = [e for e in entries if e["pid"] != pid]
+--- a/northstar/transforms.py
++++ b/northstar/transforms.py
+@@ -100,7 +100,7 @@
+         JOIN eff_lines l ON l.order_id = w.order_id
+         LEFT JOIN eff_contract_terms t
+           ON t.sku = l.sku AND t.from_day <= w.order_day
+-         AND (t.to_day IS NULL OR w.order_day <= t.to_day)""")
++         AND (t.to_day IS NULL OR w.order_day < t.to_day)""")
+     missing = con.execute(
+         "SELECT order_id, sku FROM w_lines WHERE NOT cancelled AND no_terms LIMIT 1").fetchone()
+     if missing:
+@@ -111,7 +111,7 @@
+         FROM eff_returns r
+         JOIN eff_lines l ON l.order_id = r.order_id AND l.line_no = r.line_no
+         JOIN eff_orders o ON o.order_id = r.order_id
+-        WHERE o.order_day BETWEEN {f} AND {last}""")
++        WHERE r.day BETWEEN {f} AND {last}""")
+ 
+ 
+ def _by_bytes(value: str) -> bytes:
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -134,19 +134,8 @@
+         body["report_type"] = job.report_type
+         sha = publish.content_sha256(job.report_type, body)
+         count, suppressed_count = _row_counts(built)
+-        sample = list(built.rows[0].values())[-1] if isinstance(built.rows, list) and built.rows else 0
+-        logged_suppressed = suppressed_count
+-        if job.report_type in ("supplier_demand", "regional_performance"):
+-            table = rt.raw(job.report_type, job.window_id)
+-            if job.report_type == "supplier_demand":
+-                table = table[job.recipient_id.split(":", 1)[1]]
+-                logged_suppressed = sum(1 for r in table
+-                                        if 0 < r["contributors"] < publish.K_SUPPLIER[built.policy])
+-            else:
+-                logged_suppressed = sum(1 for r in table
+-                                        if 0 < r["active_customers"] < publish.K_PARTNER[built.policy])
+         log.emit("report.generated", job_id=job.job_id, pid=pid, row_count=count,
+-                 suppressed_row_count=logged_suppressed, attempt=attempt, sample_value=sample)
++                 suppressed_row_count=suppressed_count, attempt=attempt)
+         rt.checkpoint("publication.rendered")
+ 
+         csv_body, json_body = surfaces.csv_text(body), surfaces.json_text(body)
+@@ -175,7 +164,6 @@
+         rt.checkpoint("publication.delivered")
+ 
+     row = _delivery_row(rt, pid)
+-    rt.ledger._keys.discard(surfaces.ledger_key(_ledger_entry(row)))
+     if rt.ledger.append(_ledger_entry(row)):
+         rt.checkpoint("publication.ledger_appended")
+     rt.checkpoint("job.before_complete")

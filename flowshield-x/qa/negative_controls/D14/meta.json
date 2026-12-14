@@ -1,0 +1,8 @@
+{
+  "id": "D14",
+  "rule": "publication-contract 5.2: a revision never un-suppresses a cell a prior revision withheld",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "The sticky suppressed set of the previous revision is not united into a later revision.",
+  "scenario": "l6"
+}

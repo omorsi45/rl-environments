@@ -1,0 +1,52 @@
+"""Scenario authoring may use the oracle and the synthetic-data package, never the platform,
+reference solutions or verifier; it is integer-only."""
+
+import ast
+import sys
+from pathlib import Path
+
+import pytest
+
+PACKAGE = Path(__file__).resolve().parents[1]
+FORBIDDEN_ROOTS = {"platform", "reference_solutions", "verifier", "harbor", "calibration", "qa"}
+MODULES = sorted(p for p in PACKAGE.rglob("*.py") if "__pycache__" not in p.parts)
+SOURCES = [p for p in MODULES if "tests" not in p.relative_to(PACKAGE).parts]
+
+
+def imported_roots(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name.split(".")[0], node
+        elif isinstance(node, ast.ImportFrom):
+            yield ("authoring" if node.level else (node.module or "").split(".")[0]), node
+
+
+def test_the_package_has_the_expected_modules():
+    assert {"l6.py", "predicates.py"} <= {p.name for p in SOURCES}
+
+
+@pytest.mark.parametrize("path", MODULES, ids=lambda p: str(p.relative_to(PACKAGE)))
+def test_only_stdlib_oracle_and_authoring_imports(path):
+    allowed = set(sys.stdlib_module_names) | {"independent_oracle", "authoring", "__future__"}
+    if "tests" in path.relative_to(PACKAGE).parts:
+        allowed |= {"pytest"}
+    bad = [(root, node.lineno) for root, node in imported_roots(path) if root not in allowed]
+    assert not bad, f"{path.name} imports unexpected packages: {bad}"
+    forbidden = [(root, node.lineno) for root, node in imported_roots(path) if root in FORBIDDEN_ROOTS]
+    assert not forbidden, forbidden
+
+
+@pytest.mark.parametrize("path", SOURCES, ids=lambda p: str(p.relative_to(PACKAGE)))
+def test_code_is_integer_only(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    problems = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, float):
+            problems.append(("float literal", node.lineno))
+        if isinstance(node, (ast.BinOp, ast.AugAssign)) and isinstance(node.op, ast.Div):
+            problems.append(("true division", node.lineno))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"float", "round"}:
+            problems.append((f"{node.func.id}()", node.lineno))
+    assert not problems, f"{path.name}: {problems}"

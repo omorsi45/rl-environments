@@ -1,0 +1,11 @@
+--- a/northstar/observe.py
++++ b/northstar/observe.py
+@@ -61,7 +61,7 @@
+         latest = live[-1] if live else revisions[-1]
+         listing.append({"report_type": report_type, "window_id": window_id,
+                         "latest_revision": latest[0], "delivered_day": latest[1],
+-                        "status": "current" if live else "expired"})
++                        "status": "current"})
+         if live:
+             path = lay.reports_dir(recipient_id) / f"{latest[3]}.json"
+             reports[f"{report_type}/{window_id}"] = json.loads(path.read_text(encoding="utf-8"))

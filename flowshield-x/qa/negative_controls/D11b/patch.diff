@@ -1,0 +1,11 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -106,7 +106,7 @@
+         suppressed |= {r["region"] for r in rows if r["region"] in isolated}
+     region_rows = [r for r in rows if r["region"] != ALL]  # 3. complementary
+     withheld = [r for r in region_rows if r["region"] in suppressed]
+-    if len(withheld) == 1:
++    if len(withheld) == 99:
+         candidates = [r for r in region_rows
+                       if r["region"] not in suppressed and r["active_customers"] >= 1]
+         if candidates:

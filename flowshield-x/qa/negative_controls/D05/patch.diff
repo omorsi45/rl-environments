@@ -1,0 +1,27 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -35,7 +35,8 @@
+     1: ("region", "order_count", "net_revenue_cents", "active_customers", "avg_order_value_cents"),
+     2: ("region", "order_count", "net_revenue_cents", "active_customers"),
+ }
+-SUPPLIER_COLUMNS = ("sku", "region", "units_sold", "units_returned", "net_units")
++SUPPLIER_COLUMNS = ("sku", "region", "units_sold", "units_returned", "net_units",
++                    "unit_cost_cents", "rebate_bp")
+ 
+ 
+ def policy_for_day(day: int) -> int:
+--- a/northstar/transforms.py
++++ b/northstar/transforms.py
+@@ -217,7 +217,11 @@
+                COALESCE(agg.units_sold, 0) AS units_sold,
+                COALESCE(agg.units_returned, 0) AS units_returned,
+                COALESCE(agg.units_sold, 0) - COALESCE(agg.units_returned, 0) AS net_units,
+-               COALESCE(agg.contributors, 0) AS contributors
++               COALESCE(agg.contributors, 0) AS contributors,
++               (SELECT t.unit_cost_cents FROM eff_contract_terms t WHERE t.sku = p.sku
++                ORDER BY t.from_day DESC LIMIT 1) AS unit_cost_cents,
++               (SELECT t.rebate_bp FROM eff_contract_terms t WHERE t.sku = p.sku
++                ORDER BY t.from_day DESC LIMIT 1) AS rebate_bp
+         FROM products p CROSS JOIN regs
+         LEFT JOIN agg ON agg.sku = p.sku AND agg.rk = regs.rk""")
+     rows = _dicts(cursor)  # fetch before the next statement reuses the connection's result

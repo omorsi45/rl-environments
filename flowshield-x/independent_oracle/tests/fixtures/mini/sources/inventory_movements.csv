@@ -1,0 +1,4 @@
+movement_id,warehouse_id,sku,movement_day,movement_type,quantity
+M000001,W1,SKU-001,1,receipt,10
+M000002,W1,SKU-001,2,shipment,4
+M000003,W2,SKU-002,3,adjustment,-2

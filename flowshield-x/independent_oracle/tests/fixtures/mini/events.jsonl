@@ -1,0 +1,5 @@
+{"seq": 1, "day": 12, "type": "order_cancelled", "data": {"order_id": "O000002"}}
+{"seq": 2, "day": 15, "type": "order_line_corrected", "data": {"order_id": "O000001", "line_no": 1, "quantity": 4}}
+{"seq": 3, "day": 15, "type": "ticket_updated", "data": {"ticket_id": "T00002", "resolved_day": null, "severity": "high"}}
+{"seq": 4, "day": 16, "type": "order_created", "data": {"order": {"order_id": "O000003", "customer_id": "C00001", "order_day": 14, "region_code": "north", "channel": "phone"}, "lines": [{"order_id": "O000003", "line_no": 1, "sku": "SKU-002", "quantity": 1, "unit_price_cents": 500, "discount_cents": 0}]}}
+{"seq": 5, "day": 17, "type": "customer_erasure_requested", "data": {"request_id": "ER0001", "customer_id": "C00001"}}

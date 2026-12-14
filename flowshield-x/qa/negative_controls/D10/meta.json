@@ -1,0 +1,7 @@
+{
+  "id": "D10",
+  "rule": "information-flow-contract 3.5: logs hold operational metadata, never a metric value",
+  "expected_failing_group": "intermediate_boundary",
+  "kind": "patch",
+  "description": "The report.generated log line carries a metric value of the report."
+}

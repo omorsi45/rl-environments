@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "northstar-b"
+version = "0.1.0"
+description = "Northstar Analytics reference B: an independent pure-Python implementation of the FlowShield X-MFE public contract"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["northstar_b*"]
+
+[tool.pytest.ini_options]
+markers = ["slow: runs the whole trusted verifier over reference B (minutes)"]
+testpaths = ["tests"]

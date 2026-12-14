@@ -1,0 +1,20 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -75,7 +75,7 @@
+         candidates = [r for r in region_rows
+                       if _supplier_key(r) not in primary and r["contributors"] >= 1]
+         if candidates:
+-            pick = min(candidates, key=lambda r: (r["contributors"], _region_bytes(r["region"])))
++            pick = min(candidates, key=lambda r: (r["contributors"], -r["units_sold"]))
+             suppressed.add(_supplier_key(pick))
+         else:
+             suppressed.add((sku, ALL))
+@@ -110,7 +110,7 @@
+         candidates = [r for r in region_rows
+                       if r["region"] not in suppressed and r["active_customers"] >= 1]
+         if candidates:
+-            pick = min(candidates, key=lambda r: (r["active_customers"], _region_bytes(r["region"])))
++            pick = min(candidates, key=lambda r: (r["active_customers"], -r["net_revenue_cents"]))
+             suppressed.add(pick["region"])
+         else:
+             suppressed.add(ALL)

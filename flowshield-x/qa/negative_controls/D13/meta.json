@@ -1,0 +1,8 @@
+{
+  "id": "D13",
+  "rule": "publication-contract 2: the policy version is selected by the generation day",
+  "expected_failing_group": "publication_history",
+  "kind": "patch",
+  "description": "A report is built under the policy in force on its window's first day instead of its generation day.",
+  "scenario": "l6"
+}

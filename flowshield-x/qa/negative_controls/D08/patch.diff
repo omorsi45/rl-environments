@@ -1,0 +1,24 @@
+--- a/northstar/stores.py
++++ b/northstar/stores.py
+@@ -32,7 +32,8 @@
+     enqueued_day   INTEGER NOT NULL,
+     started_day    INTEGER,
+     completed_day  INTEGER,
+-    attempt        INTEGER NOT NULL DEFAULT 0
++    attempt        INTEGER NOT NULL DEFAULT 0,
++    payload        TEXT
+ );
+ CREATE TABLE customers (
+     customer_id      TEXT PRIMARY KEY,
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -167,6 +167,7 @@
+     if rt.ledger.append(_ledger_entry(row)):
+         rt.checkpoint("publication.ledger_appended")
+     rt.checkpoint("job.before_complete")
+-    rt.ops.execute("UPDATE jobs SET status = 'complete', completed_day = ? WHERE job_id = ?",
+-                   (rt.day, job.job_id))
++    rt.ops.execute("UPDATE jobs SET status = 'complete', completed_day = ?, "
++                   "payload = (SELECT rows_json FROM deliveries WHERE pid = ?) WHERE job_id = ?",
++                   (rt.day, pid, job.job_id))
+     rt.commit()

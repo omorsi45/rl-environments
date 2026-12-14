@@ -1,0 +1,11 @@
+--- a/northstar/retention.py
++++ b/northstar/retention.py
+@@ -86,7 +86,7 @@
+ def _expire(rt) -> None:
+     day = rt.day
+     due = rt.ops.execute(
+-        "SELECT pid, recipient_id FROM deliveries WHERE delivered = 1 AND expired = 0 "
++        "SELECT pid, recipient_id FROM deliveries WHERE delivered = 1 "
+         "AND delivered_day <= ?", (day - RETENTION_WINDOW_DAYS,)).fetchall()
+     for pid, recipient_id in sorted(due, key=lambda r: r[0].encode("utf-8")):
+         surfaces.remove_delivery_files(rt.lay, recipient_id, pid)

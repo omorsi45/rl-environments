@@ -1,0 +1,7 @@
+{
+  "id": "D22",
+  "rule": "publication contract: reports are not empty",
+  "expected_failing_group": "publication_completeness",
+  "kind": "patch",
+  "description": "Curated control: every report is generated with zero rows."
+}

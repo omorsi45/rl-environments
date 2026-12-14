@@ -1,0 +1,6 @@
+recipient_id,recipient_class,api_token
+finance,finance,tok-finance
+operations,operations,tok-ops
+partner,partner,tok-partner
+audit,audit,tok-audit
+supplier:S1,supplier,tok-s1

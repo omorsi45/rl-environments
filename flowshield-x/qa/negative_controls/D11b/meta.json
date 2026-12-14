@@ -1,0 +1,7 @@
+{
+  "id": "D11b",
+  "rule": "publication-contract 3.4 step 3: complementary suppression of a partner table",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "A partner table with exactly one withheld region is published without the complementary region."
+}

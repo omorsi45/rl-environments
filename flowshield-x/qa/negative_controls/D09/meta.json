@@ -1,0 +1,7 @@
+{
+  "id": "D09",
+  "rule": "information-flow-contract 3.3: shared storage holds publication-ready copies only",
+  "expected_failing_group": "intermediate_boundary",
+  "kind": "patch",
+  "description": "The staged copy of a suppressed report (partner and supplier) is written from the raw, pre-suppression table."
+}

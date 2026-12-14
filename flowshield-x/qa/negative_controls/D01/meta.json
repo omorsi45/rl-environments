@@ -1,0 +1,7 @@
+{
+  "id": "D01",
+  "rule": "business-metrics 2.6: contract valid_to is exclusive",
+  "expected_failing_group": "analytical",
+  "kind": "patch",
+  "description": "A contract's valid_to_day is treated as inclusive, so an order on a contract boundary day matches both the ending and the starting contract and its lines are counted twice."
+}

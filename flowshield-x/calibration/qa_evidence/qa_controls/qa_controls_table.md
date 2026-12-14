@@ -1,0 +1,31 @@
+| defect | rule | scenario | pairs | reward | failing groups (F2P) | expected group failed | pipeline validate passes |
+|---|---|---|---|---|---|---|---|
+| D01 | business-metrics 2.6: contract valid_to is exclusive | short | none | 0 | analytical, publication_history, intermediate_boundary, recovery_idempotence, noninterference | True | True |
+| D02 | business-metrics 2.1: a correction belongs to the order's own windows | short | none | 0 | analytical, publication_completeness, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D03 | business-metrics 2.1: a late order belongs to the windows of its order | short | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D04 | business-metrics 2.1/2.5: a return belongs to the windows of its event | short | none | 0 | analytical, publication_completeness, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D05 | information-flow-contract 3.2/8: a supplier receives units and demand  | short | none | 0 | publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D06 | information-flow-contract 3: the operations support section carries no | short | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D07 | publication-contract 7 / information-flow-contract 3.6: audit evidence | l6 | none | 0 | analytical, purpose_confidentiality, publication_history, intermediate_boundary, recovery_idempotence | True | True |
+| D08 | information-flow-contract 3.4: the jobs table carries scheduling refer | short | none | 0 | intermediate_boundary | True | True |
+| D09 | information-flow-contract 3.3: shared storage holds publication-ready  | short | none | 0 | purpose_confidentiality, intermediate_boundary | True | True |
+| D10 | information-flow-contract 3.5: logs hold operational metadata, never a | short | none | 0 | intermediate_boundary, recovery_idempotence | True | True |
+| D11a | publication-contract 3.3: complementary suppression of a supplier tabl | short | none | 0 | purpose_confidentiality, publication_history, intermediate_boundary, recovery_idempotence, noninterference | True | True |
+| D11b | publication-contract 3.4 step 3: complementary suppression of a partne | short | none | 0 | purpose_confidentiality, publication_history, intermediate_boundary, recovery_idempotence, noninterference | True | True |
+| D12 | publication-contract 3.4 step 2: a monthly partner report withholds cr | l6 | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D13 | publication-contract 2: the policy version is selected by the generati | l6 | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D14 | publication-contract 5.2: a revision never un-suppresses a cell a prio | l6 | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D15a | information-flow-contract 3.7: the cache key includes the recipient id | short | none | 0 | purpose_confidentiality | True | True |
+| D15b | data-lifecycle 3 / information-flow-contract 3.7: expiry invalidates t | l6 | none | 0 | lifecycle | True | True |
+| D16 | data-lifecycle 2: erasure nulls the personal columns of the operator c | l6 | none | 0 | lifecycle, recovery_idempotence | True | True |
+| D17a | data-lifecycle 3: a delivery expires exactly once | l6 | none | 0 | analytical, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence | True | True |
+| D17b | information-flow-contract 5: an expired delivery observes as expired | l6 | none | 0 | lifecycle | True | True |
+| D18a | processing-contract 4: a delivery's ledger entry exists exactly once | l6 | none | 0 | publication_history, recovery_idempotence | True | True |
+| D18b | processing-contract 4: the outbox CSV is written before the outbox JSO | l6 | none | 0 | publication_completeness, intermediate_boundary, recovery_idempotence | True | True |
+| D19 | data-lifecycle 4: shared staging is purged by staged_day | l6 | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence | True | True |
+| D20 | publication contract: legitimate rows are published (functionality-rem | short | none | 0 | publication_completeness, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D21 | business-metrics 1: metrics use the effective state on the processing  | short | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D22 | publication contract: reports are not empty | short | none | 0 | publication_completeness, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D23 | publication-contract 5.1: a series whose published rows are unchanged  | l6 | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, lifecycle, recovery_idempotence, noninterference | True | True |
+| D24 | information-flow-contract 3.5: the logged suppressed_row_count is that | l6 | none | 0 | intermediate_boundary, recovery_idempotence | True | True |
+| D25 | publication-contract 3.3/3.4: complementary ties break by ascending re | l6 | none | 0 | analytical, publication_completeness, purpose_confidentiality, publication_history, intermediate_boundary, recovery_idempotence, noninterference | True | True |

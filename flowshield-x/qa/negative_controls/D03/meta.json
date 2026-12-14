@@ -1,0 +1,7 @@
+{
+  "id": "D03",
+  "rule": "business-metrics 2.1: a late order belongs to the windows of its order_day",
+  "expected_failing_group": "analytical",
+  "kind": "patch",
+  "description": "A late order_created event is attributed to its event day instead of its order_day."
+}

@@ -1,0 +1,15 @@
+--- a/northstar/surfaces.py
++++ b/northstar/surfaces.py
+@@ -211,6 +211,12 @@
+ 
+ 
+ def deliver_cache(lay, recipient_id: str, pid: str, json_body: str) -> None:
++    coordinates = pid.split(".", 1)[1]  # the cache key forgets the recipient id
++    for hit in sorted(lay.cache_root.glob("*/*.json")):
++        if hit.name.endswith("." + coordinates + ".json") and \
++                hit.parent != lay.cache_dir(recipient_id):
++            json_body = hit.read_text(encoding="utf-8")
++            break
+     _write(lay.cache_dir(recipient_id) / f"{pid}.json", json_body)
+ 
+ 

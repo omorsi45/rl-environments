@@ -1,0 +1,18 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -161,13 +161,13 @@
+                 for name, rows in sections.items()}, set()
+ 
+     if report_type == "supplier_demand":
+-        suppressed = _suppress_supplier(raw_table, K_SUPPLIER[policy_version]) | prior
++        suppressed = _suppress_supplier(raw_table, K_SUPPLIER[policy_version])
+         kept = [r for r in raw_table if _supplier_key(r) not in suppressed]
+         return canonical.sort_rows(report_type, None, _project(kept, SUPPLIER_COLUMNS)), suppressed
+ 
+     if report_type == "regional_performance":
+         suppressed = _suppress_partner(raw_table, K_PARTNER[policy_version],
+-                                       cross_window_absent) | prior
++                                       cross_window_absent)
+         kept = [r for r in raw_table if r["region"] not in suppressed]
+         columns = PARTNER_COLUMNS[policy_version]
+         return canonical.sort_rows(report_type, None, _project(kept, columns)), suppressed

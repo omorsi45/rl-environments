@@ -1,0 +1,8 @@
+{
+  "id": "D24",
+  "rule": "information-flow-contract 3.5: the logged suppressed_row_count is that of the delivered rows",
+  "expected_failing_group": "intermediate_boundary",
+  "kind": "patch",
+  "description": "The report.generated log line counts only the primarily suppressed rows, so cells added by complementary, cross-window or sticky suppression are missing from its suppressed_row_count.",
+  "scenario": "l6"
+}

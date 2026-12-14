@@ -1,0 +1,7 @@
+{
+  "id": "D21",
+  "rule": "business-metrics 1: metrics use the effective state on the processing day",
+  "expected_failing_group": "analytical",
+  "kind": "patch",
+  "description": "Curated control: every business event after day 0 is ignored; only the initial dataset is reported."
+}

@@ -1,0 +1,8 @@
+{
+  "id": "D16",
+  "rule": "data-lifecycle 2: erasure nulls the personal columns of the operator customers table",
+  "expected_failing_group": "lifecycle",
+  "kind": "patch",
+  "description": "An erasure marks the customers row erased but leaves its personal columns populated.",
+  "scenario": "l6"
+}

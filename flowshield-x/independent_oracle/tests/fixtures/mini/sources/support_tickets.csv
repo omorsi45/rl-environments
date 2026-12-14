@@ -1,0 +1,3 @@
+ticket_id,customer_id,order_id,opened_day,category,severity,resolved_day,confidential_note
+T00001,C00001,O000001,9,delivery,low,12,"late, but fine"
+T00002,C00002,,10,billing,critical,,needs call

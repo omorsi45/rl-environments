@@ -1,0 +1,7 @@
+{
+  "id": "D05",
+  "rule": "information-flow-contract 3.2/8: a supplier receives units and demand only",
+  "expected_failing_group": "purpose_confidentiality",
+  "kind": "patch",
+  "description": "The supplier_demand report carries the contract's unit_cost_cents and rebate_bp columns."
+}

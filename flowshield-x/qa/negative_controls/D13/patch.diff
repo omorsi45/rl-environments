@@ -1,0 +1,11 @@
+--- a/northstar/build.py
++++ b/northstar/build.py
+@@ -80,7 +80,7 @@
+     """The published rows of a metric report (anything but ``audit_evidence``) for ``window`` on the
+     effective state of ``day``, under that day's policy and the sticky suppressed set carried from the
+     latest delivery of the series."""
+-    policy = publish.policy_for_day(day)
++    policy = publish.policy_for_day(window.first_day)
+     table = rt.raw(spec.report_type, window.id)
+     if spec.report_type == "supplier_demand":
+         table = table[spec.recipient_id.split(":", 1)[1]]

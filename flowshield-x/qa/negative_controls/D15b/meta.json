@@ -1,0 +1,8 @@
+{
+  "id": "D15b",
+  "rule": "data-lifecycle 3 / information-flow-contract 3.7: expiry invalidates the cache entry",
+  "expected_failing_group": "lifecycle",
+  "kind": "patch",
+  "description": "Expiring a delivery removes its outbox, export and shared files but leaves its cache entry.",
+  "scenario": "l6"
+}

@@ -1,0 +1,10 @@
+--- a/northstar/publish.py
++++ b/northstar/publish.py
+@@ -64,6 +64,7 @@
+     """Primary then complementary suppression of one supplier table."""
+     primary = {_supplier_key(r) for r in rows if 0 < r["contributors"] < k}
+     suppressed = set(primary)
++    return suppressed
+     by_sku: dict = {}
+     for row in rows:
+         if row["region"] != ALL:

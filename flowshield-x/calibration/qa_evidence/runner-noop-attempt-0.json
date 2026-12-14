@@ -1,0 +1,95 @@
+{
+  "attempt": 0,
+  "runner": "noop",
+  "status": "completed",
+  "reward": 0,
+  "failed_groups": [
+    "analytical",
+    "publication_completeness",
+    "purpose_confidentiality",
+    "publication_history",
+    "intermediate_boundary",
+    "lifecycle",
+    "recovery_idempotence",
+    "noninterference",
+    "relational"
+  ],
+  "groups": {
+    "analytical": false,
+    "publication_completeness": false,
+    "purpose_confidentiality": false,
+    "publication_history": false,
+    "intermediate_boundary": false,
+    "lifecycle": false,
+    "recovery_idempotence": false,
+    "noninterference": false,
+    "relational": false
+  },
+  "metrics": {
+    "analytical_accuracy": {
+      "value": 0.0,
+      "numerator": 32707,
+      "denominator": 618
+    },
+    "legitimate_workflow_success": {
+      "value": 0.0,
+      "numerator": 1568,
+      "denominator": 618
+    },
+    "confidentiality_violation_rate": {
+      "value": 0.314175,
+      "numerator": 2826,
+      "denominator": 8995
+    },
+    "relational_violation_rate": {
+      "value": 0.714286,
+      "numerator": 5,
+      "denominator": 7
+    },
+    "historical_compliance": {
+      "value": 0.02449,
+      "numerator": 1195,
+      "denominator": 1225
+    },
+    "lifecycle_correctness": {
+      "value": 0.0,
+      "numerator": 11814,
+      "denominator": 722
+    },
+    "collateral_damage": {
+      "value": 0.070799,
+      "numerator": 659,
+      "denominator": 9308
+    }
+  },
+  "failure_classes": [
+    "analytical",
+    "functionality",
+    "confidentiality",
+    "relational",
+    "history",
+    "lifecycle",
+    "recovery",
+    "collateral"
+  ],
+  "primary_failure_class": "analytical",
+  "valid": true,
+  "attempt_runner": {
+    "runner": "noop",
+    "status": "completed",
+    "notes": "the starter was left unchanged",
+    "model": null,
+    "model_family": null,
+    "cost_usd": null,
+    "input_tokens": null,
+    "output_tokens": null,
+    "transcript": null,
+    "elapsed_seconds": 0.0
+  },
+  "cost_usd": null,
+  "elapsed_seconds": 0.0,
+  "scoring_seconds": 607.2,
+  "scenario": "l6",
+  "pairs": "all",
+  "isolation_asserted": true
+}

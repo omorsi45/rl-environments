@@ -1,0 +1,12 @@
+--- a/northstar/ingest.py
++++ b/northstar/ingest.py
+@@ -150,7 +150,8 @@
+         CREATE OR REPLACE TABLE eff_orders AS
+         SELECT {_cols(ORDER_COLS)} FROM orders
+         UNION ALL
+-        SELECT {_cols(ORDER_COLS)} FROM ev_order_created WHERE day <= {d}""")
++        SELECT order_id, customer_id, day AS order_day, region_code, channel
++        FROM ev_order_created WHERE day <= {d}""")
+ 
+     con.execute(f"""
+         CREATE OR REPLACE TABLE eff_lines AS

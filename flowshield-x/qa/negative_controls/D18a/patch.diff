@@ -1,0 +1,10 @@
+--- a/northstar/worker.py
++++ b/northstar/worker.py
+@@ -164,6 +164,7 @@
+         rt.checkpoint("publication.delivered")
+ 
+     row = _delivery_row(rt, pid)
++    rt.ledger._keys.discard(surfaces.ledger_key(_ledger_entry(row)))
+     if rt.ledger.append(_ledger_entry(row)):
+         rt.checkpoint("publication.ledger_appended")
+     rt.checkpoint("job.before_complete")
