@@ -1,0 +1,9 @@
+{
+  "id": "R01",
+  "preset": "G2",
+  "seed": "G2-6916",
+  "start": 20,
+  "variant": 0,
+  "crash_k": 150,
+  "why": "acting on a cached view of the sources: a boundary or an event applied before the revision that extends or cancels it has been delivered (TEMP-4, EVT-2)"
+}

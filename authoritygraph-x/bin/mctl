@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 -I -S /app/bin/mctl.py "$@"

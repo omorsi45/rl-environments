@@ -1,0 +1,9 @@
+{
+  "id": "R02",
+  "preset": "G2",
+  "seed": "G2-8029",
+  "start": 10,
+  "variant": 0,
+  "crash_k": 150,
+  "why": "acting on a cached view of the sources: a delivered commit applied while a later commit of the same few ticks, not delivered yet, changes its effect (TEMP-4, EVT-2)"
+}
