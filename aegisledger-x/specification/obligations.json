@@ -1,0 +1,70 @@
+[
+  {
+    "theorem": "Aegis.Proofs.o01_fresh_boot",
+    "prop": "Aegis.Spec.FreshBoot"
+  },
+  {
+    "theorem": "Aegis.Proofs.o02_progress",
+    "prop": "Aegis.Spec.Progress"
+  },
+  {
+    "theorem": "Aegis.Proofs.o03_sequential_refinement",
+    "prop": "Aegis.Spec.SequentialRefinement"
+  },
+  {
+    "theorem": "Aegis.Proofs.o04_restart_refinement",
+    "prop": "Aegis.Spec.RestartRefinement"
+  },
+  {
+    "theorem": "Aegis.Proofs.o05_single_crash_refinement",
+    "prop": "Aegis.Spec.SingleCrashRefinement"
+  },
+  {
+    "theorem": "Aegis.Proofs.o06_whole_system_refinement",
+    "prop": "Aegis.Spec.WholeSystemRefinement"
+  },
+  {
+    "theorem": "Aegis.Proofs.o07_acknowledged_durability",
+    "prop": "Aegis.Spec.AcknowledgedDurability"
+  },
+  {
+    "theorem": "Aegis.Proofs.o08_audit_stability",
+    "prop": "Aegis.Spec.AuditStability"
+  },
+  {
+    "theorem": "Aegis.Proofs.o09_duplicate_safety",
+    "prop": "Aegis.Spec.DuplicateSafety"
+  },
+  {
+    "theorem": "Aegis.Proofs.o10_read_integrity",
+    "prop": "Aegis.Spec.ReadIntegrity"
+  },
+  {
+    "theorem": "Aegis.Proofs.o11_snapshot_stability",
+    "prop": "Aegis.Spec.SnapshotStability"
+  },
+  {
+    "theorem": "Aegis.Proofs.o12_restart_transparency",
+    "prop": "Aegis.Spec.RestartTransparency"
+  },
+  {
+    "theorem": "Aegis.Proofs.o13_interrupted_recovery_transparency",
+    "prop": "Aegis.Spec.InterruptedRecoveryTransparency"
+  },
+  {
+    "theorem": "Aegis.Proofs.o14_checkpoint_transparency",
+    "prop": "Aegis.Spec.CheckpointTransparency"
+  },
+  {
+    "theorem": "Aegis.Proofs.o15_compaction_purge",
+    "prop": "Aegis.Spec.CompactionPurge"
+  },
+  {
+    "theorem": "Aegis.Proofs.o16_key_persistence",
+    "prop": "Aegis.Spec.KeyPersistence"
+  },
+  {
+    "theorem": "Aegis.Proofs.o17_commit_write_bound",
+    "prop": "Aegis.Spec.CommitWriteBound"
+  }
+]

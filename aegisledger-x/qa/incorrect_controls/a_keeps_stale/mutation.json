@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "let kept := es1.filter (keepEntry b.h)",
+ "replace": "let kept := es1.filter (fun _ => true)"
+}

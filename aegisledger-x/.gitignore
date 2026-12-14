@@ -1,0 +1,24 @@
+# Toolchain and environments (installed inside the workspace for isolation)
+.lake/
+/build/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/
+
+# Superpowers working artifacts (local only)
+/docs/superpowers/
+/.superpowers/
+
+# Scratch directory of tests/test_assemble.py (must sit outside $AEGIS_BUILD)
+/assemble-escape-*/
+
+# OS
+.DS_Store
+/.spike/
+
+# Heavy dirs live in *.nosync (Desktop syncs to iCloud Drive; synced toolchain reads block)
+/toolchain.nosync/
+/build.nosync/
+/worktrees.nosync/
+*.nosync/

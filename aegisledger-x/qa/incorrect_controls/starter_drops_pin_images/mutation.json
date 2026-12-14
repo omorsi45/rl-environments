@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "   m.base.pinImgs ++ ((jpins m).filter (· < c)).map (fun s => (s, stateAt m s)),\n",
+ "replace": "   [],\n"
+}

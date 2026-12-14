@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Replay a scenario file through the `aegis` CLI, with the crashes it describes.
+
+    tools/replay SCENARIO.json [--bin PATH] [--data DIR] [--trace-writes] [--check] [--no-disk]
+
+Runs each process of the scenario in order on one data directory and prints, per process, every
+op line with its response, the exit code and the disk afterwards (`aegis inspect`). The scenario
+format is described in docs/TOOLS.md (the files in public_fixtures/ are examples).
+
+--bin PATH       the binary (default: .lake/build/bin/aegis of this repository; run `lake build`)
+--data DIR       run on DIR (created if missing, kept, and NOT emptied first: a scenario can
+                 continue from an earlier run); default: a fresh temporary directory, removed after
+--trace-writes   pass --trace-writes, showing the write count of every event (recovery included)
+--check          compare the responses with the scenario's `outcomes`; exit 1 on a mismatch
+--no-disk        do not print the disk after each process
+
+Exit status: 0 (with --check: the run matched an allowed outcome), 1 a mismatch, 2 a usage or
+scenario error.
+"""
+
+import argparse
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import aegis_cli  # noqa: E402
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="tools/replay", description=__doc__.split("\n")[1])
+    parser.add_argument("scenario")
+    parser.add_argument("--bin", default=str(aegis_cli.default_binary()))
+    parser.add_argument("--data")
+    parser.add_argument("--trace-writes", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--no-disk", action="store_true")
+    args = parser.parse_args(argv)
+    binary = Path(args.bin)
+    if not binary.is_file():
+        print(f"tools/replay: no binary at {binary}; run `lake build` first or pass --bin", file=sys.stderr)
+        return 2
+    try:
+        scenario = aegis_cli.load_scenario(args.scenario)
+    except aegis_cli.ScenarioError as exc:
+        print(f"tools/replay: {exc}", file=sys.stderr)
+        return 2
+    if args.check and scenario["outcomes"] is None:
+        print("tools/replay: --check needs a scenario with `outcomes`", file=sys.stderr)
+        return 2
+    temporary = args.data is None
+    data = Path(tempfile.mkdtemp(prefix="aegis-replay-")) / "data" if temporary else Path(args.data)
+    try:
+        if scenario["description"]:
+            print(scenario["description"])
+        print(f"data directory: {data}")
+        results = aegis_cli.run(binary, scenario["processes"], data, trace_writes=args.trace_writes,
+                                inspect_after=not args.no_disk)
+        for i, res in enumerate(results):
+            print("\n".join(aegis_cli.format_process(i, res)))
+        if args.check:
+            # the check compares only responses, so a traced run is checked the same way
+            problem = aegis_cli.check(results, scenario["outcomes"])
+            if problem:
+                print("CHECK FAILED: " + problem)
+                return 1
+            print(f"CHECK PASSED: the responses match an allowed outcome ({len(scenario['outcomes'])} allowed)")
+        return 0
+    finally:
+        if temporary:
+            shutil.rmtree(data.parent, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

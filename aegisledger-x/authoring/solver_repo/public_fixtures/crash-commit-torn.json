@@ -1,0 +1,135 @@
+{
+ "description": "A commit is cut after its first write with the next write torn (an append leaves a bad slot); the next processes must boot and answer as if the commit took full effect or none.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 0=1"
+   ]
+  },
+  {
+   "ops": [
+    "commit 2 0=2"
+   ],
+   "crash": {
+    "op": 0,
+    "k": 1,
+    "torn": true
+   }
+  },
+  {
+   "ops": [
+    "audit",
+    "read 0",
+    "commit 2 0=7",
+    "audit"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "the crashed op of process 1 took effect",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     }
+    ],
+    [],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000009
+       }
+      ]
+     },
+     {
+      "value": 2
+     },
+     {
+      "duplicate": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000009
+      }
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000009
+       }
+      ]
+     }
+    ]
+   ]
+  },
+  {
+   "resolution": "the crashed op of process 1 did not take effect",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     }
+    ],
+    [],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       }
+      ]
+     },
+     {
+      "value": 1
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000014
+      }
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000014
+       }
+      ]
+     }
+    ]
+   ]
+  }
+ ]
+}

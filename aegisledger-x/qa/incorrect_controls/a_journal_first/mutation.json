@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "(.ok, [.replace 0 (encodeBase b), .replace 1 j], ⟨b, j⟩)",
+ "replace": "(.ok, [.replace 1 j, .replace 0 (encodeBase b)], ⟨b, j⟩)"
+}

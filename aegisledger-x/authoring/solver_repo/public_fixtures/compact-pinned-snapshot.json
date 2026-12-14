@@ -1,0 +1,110 @@
+{
+ "description": "Pinned snapshots stay readable after a later process compacts past them, also after a restart; an unpinned point below the horizon is unavailable.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 0=1",
+    "snapshot",
+    "commit 2 0=2",
+    "snapshot",
+    "commit 3 0=3"
+   ]
+  },
+  {
+   "ops": [
+    "compact 3",
+    "readat 1 0",
+    "readat 2 0",
+    "readat 0 0",
+    "readat 3 0"
+   ]
+  },
+  {
+   "ops": [
+    "readat 1 0",
+    "readat 2 0",
+    "audit"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "no crash",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "snapshotted": 1
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000009
+      }
+     },
+     {
+      "snapshotted": 2
+     },
+     {
+      "committed": {
+       "seq": 3,
+       "txn": 3,
+       "digest": 3000013
+      }
+     }
+    ],
+    [
+     {
+      "ok": true
+     },
+     {
+      "value": 1
+     },
+     {
+      "value": 2
+     },
+     {
+      "unavailable": true
+     },
+     {
+      "value": 3
+     }
+    ],
+    [
+     {
+      "value": 1
+     },
+     {
+      "value": 2
+     },
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000009
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3000013
+       }
+      ]
+     }
+    ]
+   ]
+  }
+ ]
+}

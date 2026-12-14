@@ -1,0 +1,154 @@
+{
+ "description": "A torn commit, then two recoveries that are themselves interrupted, then a clean one: the later answers are those of the commit applied or not, and the pinned snapshot is intact.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 0=4",
+    "snapshot",
+    "commit 2 0=5,1=1"
+   ]
+  },
+  {
+   "ops": [
+    "commit 3 0=6"
+   ],
+   "crash": {
+    "op": 0,
+    "k": 1,
+    "torn": true
+   }
+  },
+  {
+   "recover": {
+    "k": 0,
+    "torn": false
+   }
+  },
+  {
+   "recover": {
+    "k": 0,
+    "torn": true
+   }
+  },
+  {
+   "recover": {
+    "k": null,
+    "torn": false
+   }
+  },
+  {
+   "ops": [
+    "audit",
+    "readat 1 0",
+    "read 0"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "the crashed op of process 1 took effect",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000008
+      }
+     },
+     {
+      "snapshotted": 1
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000018008229
+      }
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000008
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000018008229
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3000016
+       }
+      ]
+     },
+     {
+      "value": 4
+     },
+     {
+      "value": 6
+     }
+    ]
+   ]
+  },
+  {
+   "resolution": "the crashed op of process 1 did not take effect",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000008
+      }
+     },
+     {
+      "snapshotted": 1
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2000018008229
+      }
+     }
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000008
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2000018008229
+       }
+      ]
+     },
+     {
+      "value": 4
+     },
+     {
+      "value": 5
+     }
+    ]
+   ]
+  }
+ ]
+}

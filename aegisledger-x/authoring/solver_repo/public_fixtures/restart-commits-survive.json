@@ -1,0 +1,94 @@
+{
+ "description": "Three processes without crashes: commits survive the end of a process, a duplicate is detected across processes, numbering continues.",
+ "processes": [
+  {
+   "ops": [
+    "commit 1 0=1",
+    "commit 2 1=2"
+   ]
+  },
+  {
+   "ops": [
+    "read 0",
+    "read 1",
+    "commit 1 0=9",
+    "commit 3 0=3"
+   ]
+  },
+  {
+   "ops": [
+    "audit",
+    "read 0"
+   ]
+  }
+ ],
+ "outcomes": [
+  {
+   "resolution": "no crash",
+   "responses": [
+    [
+     {
+      "committed": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "committed": {
+       "seq": 2,
+       "txn": 2,
+       "digest": 2008200
+      }
+     }
+    ],
+    [
+     {
+      "value": 1
+     },
+     {
+      "value": 2
+     },
+     {
+      "duplicate": {
+       "seq": 1,
+       "txn": 1,
+       "digest": 1000005
+      }
+     },
+     {
+      "committed": {
+       "seq": 3,
+       "txn": 3,
+       "digest": 3000013
+      }
+     }
+    ],
+    [
+     {
+      "receipts": [
+       {
+        "seq": 1,
+        "txn": 1,
+        "digest": 1000005
+       },
+       {
+        "seq": 2,
+        "txn": 2,
+        "digest": 2008200
+       },
+       {
+        "seq": 3,
+        "txn": 3,
+        "digest": 3000013
+       }
+      ]
+     },
+     {
+      "value": 3
+     }
+    ]
+   ]
+  }
+ ]
+}

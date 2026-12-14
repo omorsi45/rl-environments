@@ -1,0 +1,5 @@
+{
+ "file": "Aegis/Impl/Journal/Engine.lean",
+ "find": "   (allReceipts m).take c⟩",
+ "replace": "   []⟩"
+}
